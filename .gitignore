@@ -4,3 +4,5 @@
 /indar_starfield.xml
 # ancienne copie locale du code, remplacée par l historique git
 /sauvegarde/
+# shaders extraits du jeu par flcli shaders (propriété de Daybreak) : jamais publiés
+/shaders_jeu/
