@@ -30,6 +30,7 @@ Commandes :
   eco <jeu> <Nom> <numéro>          tuiles où un écosystème domine (position x, z du jeu)
   blocs <jeu> <fichier.cnkN>        décompresse un chunk dans <fichier.cnkN>.bin (dossier courant)
   magic <jeu>                       signatures des assets dont le nom est inconnu
+  shaders <jeu> <dossier> [filtre]  extrait les shaders DX11 du jeu (.dxbc), désassemblés par fxc (.asm)
   couleurs <jeu> <modele>...        canaux de la couleur des sommets (balancement des plantes)
   audit <jeu> [Nom...]              ce qui manque au décor des cartes (toutes sans Nom)
   fbx <fichier.fbx>                 squelette et animation d'un FBX (export Mixamo...)
@@ -917,8 +918,147 @@ fn main() -> Result<()> {
                 audit_zone(&gd, z)?;
             }
         }
+        "shaders" => {
+            // shaders <jeu> <dossier> [filtre] : effets DX11 du jeu, un sous-dossier par effet
+            let Some(dir) = args.get(2) else { bail!("{USAGE}") };
+            let filter = args.get(3).map(|s| s.to_ascii_lowercase()).unwrap_or_default();
+            extract_shaders(&gd, &PathBuf::from(dir), &filter)?;
+        }
         c => bail!("commande inconnue : {c}\n{USAGE}"),
     }
+    Ok(())
+}
+
+/// Signature des effets DX11 du jeu : assets sans nom dans la namelist, qui portent le nom de
+/// l'effet (chaîne terminée par un zéro) à l'octet 0x78, puis ses shaders compilés, chacun un
+/// conteneur `DXBC` dont la taille totale est à l'octet 24.
+///
+/// Les archives gardent aussi d'anciens effets DirectX 9 (`fx_2_0`, signature `01 09 FF FE`) :
+/// le jeu, passé à DirectX 11, ne s'en sert plus.
+const DX11_EFFECT_MAGIC: [u8; 4] = [0x00, 0x00, 0x03, 0x01];
+const DX11_EFFECT_NAME_AT: usize = 0x78;
+
+/// Nom de l'effet, s'il est lisible (lettres, chiffres, `_`, au moins deux caractères).
+fn effect_name(data: &[u8]) -> Option<String> {
+    let rest = data.get(DX11_EFFECT_NAME_AT..)?;
+    let end = rest.iter().position(|&b| b == 0)?;
+    let name = std::str::from_utf8(&rest[..end]).ok()?;
+    (name.len() >= 2 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')).then(|| name.to_string())
+}
+
+/// Conteneurs `DXBC` d'un effet.
+fn dxbc_blobs(data: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(p) = data[i..].windows(4).position(|w| w == b"DXBC") {
+        let start = i + p;
+        let size = data
+            .get(start + 24..start + 28)
+            .map_or(0, |b| u32::from_le_bytes(b.try_into().unwrap()) as usize);
+        if size > 32 && start + size <= data.len() {
+            out.push(&data[start..start + size]);
+            i = start + size;
+        } else {
+            i = start + 4;
+        }
+    }
+    out
+}
+
+/// Étage et modèle d'un shader (`ps_4_0`, `vs_5_0`…), lus dans son morceau `SHDR` ou `SHEX`.
+fn dxbc_profile(blob: &[u8]) -> Option<String> {
+    let u32_at = |o: usize| blob.get(o..o + 4).map(|b| u32::from_le_bytes(b.try_into().unwrap()));
+    let chunks = u32_at(28)? as usize;
+    for k in 0..chunks.min(64) {
+        let off = u32_at(32 + 4 * k)? as usize;
+        let tag = blob.get(off..off + 4)?;
+        if tag == b"SHDR" || tag == b"SHEX" {
+            let version = u32_at(off + 8)?;
+            let stage = match version >> 16 {
+                0 => "ps",
+                1 => "vs",
+                2 => "gs",
+                3 => "hs",
+                4 => "ds",
+                5 => "cs",
+                _ => "xs",
+            };
+            return Some(format!("{stage}_{}_{}", (version >> 4) & 0xF, version & 0xF));
+        }
+    }
+    None
+}
+
+/// `fxc.exe` du SDK Windows (variable `FXC`, sinon la version la plus récente du SDK 10).
+fn find_fxc() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("FXC").map(PathBuf::from).filter(|p| p.exists()) {
+        return Some(p);
+    }
+    let root = PathBuf::from(std::env::var_os("ProgramFiles(x86)")?).join("Windows Kits").join("10").join("bin");
+    let mut found: Vec<PathBuf> = std::fs::read_dir(root)
+        .ok()?
+        .flatten()
+        .map(|e| e.path().join("x64").join("fxc.exe"))
+        .filter(|p| p.exists())
+        .collect();
+    // dossiers nommés par version (10.0.26100.0…) : comparer les nombres, pas le texte
+    found.sort_by_key(|p| {
+        let v = p.parent().and_then(|p| p.parent()).and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("");
+        v.split('.').map(|n| n.parse::<u32>().unwrap_or(0)).collect::<Vec<_>>()
+    });
+    found.pop()
+}
+
+fn extract_shaders(gd: &GameData, dir: &std::path::Path, filter: &str) -> Result<()> {
+    let fxc = find_fxc();
+    if fxc.is_none() {
+        eprintln!("fxc.exe introuvable (SDK Windows, ou variable FXC) : seuls les .dxbc seront écrits");
+    }
+    let mut used = std::collections::HashSet::new();
+    let (mut effects, mut shaders, mut listings) = (0, 0, 0);
+    let mut hashes: Vec<_> = gd.index.entries.keys().copied().collect();
+    hashes.sort_unstable();
+    for h in hashes {
+        if gd.index.names.contains_key(&h) {
+            continue;
+        }
+        let Ok(data) = gd.index.read_entry(&gd.index.entries[&h]) else { continue };
+        if !data.starts_with(&DX11_EFFECT_MAGIC) {
+            continue;
+        }
+        let blobs = dxbc_blobs(&data);
+        if blobs.is_empty() {
+            continue;
+        }
+        let name = effect_name(&data).unwrap_or_else(|| format!("{h:016X}"));
+        if !name.to_ascii_lowercase().contains(filter) {
+            continue;
+        }
+        // deux effets du même nom : le second prend aussi le hash de son asset
+        let folder = if used.insert(name.clone()) { name.clone() } else { format!("{name}_{h:016X}") };
+        let out = dir.join(&folder);
+        std::fs::create_dir_all(&out)?;
+        for (i, blob) in blobs.iter().enumerate() {
+            let profile = dxbc_profile(blob).unwrap_or_else(|| "inconnu".into());
+            let path = out.join(format!("{i:03}_{profile}.dxbc"));
+            std::fs::write(&path, blob)?;
+            shaders += 1;
+            if let Some(fxc) = &fxc {
+                // `-Fc` refuse certains dossiers : le listing est lu sur la sortie standard
+                let r = std::process::Command::new(fxc).arg("-nologo").arg("-dumpbin").arg(&path).output();
+                match r {
+                    Ok(o) if o.status.success() && !o.stdout.is_empty() => {
+                        std::fs::write(path.with_extension("asm"), &o.stdout)?;
+                        listings += 1;
+                    }
+                    _ => eprintln!("  fxc n'a pas pu lire {}", path.display()),
+                }
+            }
+        }
+        println!("{folder:<48} {:>3} shaders", blobs.len());
+        effects += 1;
+    }
+    println!("{effects} effets, {shaders} shaders, {listings} désassemblés -> {}", dir.display());
     Ok(())
 }
 

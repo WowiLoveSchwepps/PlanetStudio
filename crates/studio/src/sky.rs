@@ -125,7 +125,7 @@ pub struct Fog {
 }
 
 /// Luminosité du soleil du jeu qui correspond à l'intensité 1 du studio (plein jour ≈ 12 à 14).
-const SUN_REFERENCE: f32 = 12.0;
+pub const SUN_REFERENCE: f32 = 12.0;
 
 /// Lumière principale d'une carte à une heure donnée (soleil ou lune).
 #[derive(Clone, Debug, PartialEq)]

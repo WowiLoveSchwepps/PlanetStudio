@@ -286,14 +286,13 @@ son empreinte.
     ou à une distance donnée, et flou de l'arrière-plan en % de la hauteur de l'image (même
     rendu quelle que soit la taille d'export) ;
   - trois ambiances toutes prêtes : **Neutre** (l'image telle que rendue), **Cinéma** et
-    **Jeu (live)**. Cette dernière est calée sur des captures d'Indar du serveur live (désert,
-    canyons, savane au coucher), comparées à des rendus du studio aux mêmes heures : étalonnage
-    du jeu selon l'heure, +0,5 IL, contraste 1,08, saturation 1,2, température −0,2, teinte +0,9
-    (magenta). Le jeu n'écrête pas le sable du désert (le studio neutre le brûle) et son image
-    tire vers le rose-lavande : sol rouge-orangé, ombres violacées, ciel pervenche. Elle va avec
-    le ciel, le brouillard et le voile de la carte, et l'ambiance Indar.
+    **Jeu (live)**. Cette dernière prend le rendu des tons et l'étalonnage du jeu selon l'heure,
+    plus +0,5 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au
+    coucher). Le contraste, la saturation et la teinte restent neutres. Le jeu n'écrête pas le
+    sable du désert (le studio neutre le brûle). Elle va avec le ciel, le brouillard et le voile
+    de la carte, et l'ambiance Indar.
 
-    ![Indar : studio avant, studio « Jeu (live) », jeu](docs/comparaison_indar_live.jpg)
+    ![Indar : studio avant, studio « Jeu (live) » (version 0.4, avec l'ancien Reinhard), jeu](docs/comparaison_indar_live.jpg)
 - <a id="materiaux-du-jeu"></a>**Matériaux du jeu** : en plus de la couleur (`_C`), le rendu utilise les cartes du jeu :
   - `_N`, le relief (normal map) : coutures, plaques, rivets ;
   - `_S`, la brillance : métal, brillance et occlusion des reflets ;
@@ -899,10 +898,14 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   La même section donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
   du jeu » (post-traitement) :
   - `<Exposure WhitePoint>` : 11,3 en plein jour sur Indar, 4,8 à l'aube et au coucher, 4,5 la
-    nuit. Le studio en fait le point blanc d'un Reinhard étendu, `x (1 + x / W²) / (1 + x)` :
-    les tons moyens ne bougent pas, mais un point blanc bas rend les hautes lumières plus
-    claires (ciel du coucher lumineux au-dessus d'un sol sombre). C'est notre lecture de ce
-    nom ; les captures du jeu lui donnent raison.
+    nuit. Comme dans le jeu (ses shaders d'éclairage divisent la lumière par `g_whitePoint`),
+    le studio divise la lumière par ce point blanc, une fois ramenée aux unités du jeu (une
+    intensité 1 du studio vaut 12). Il applique ensuite la courbe du `tonemap.fx` du jeu. Elle
+    porte sur le logarithme de la luminance, `x = 0,4 log2 L`, et vaut
+    `0,5 + 0,5 x / (1 + |x|^p)^(1/p)`, avec p = 3 dans les ombres et 4,5 dans les lumières. La
+    teinte est gardée ; au-dessus du gris, les couleurs chaudes glissent vers le jaune, puis
+    vers le blanc avec x². Le point blanc fait donc office d'exposition : bas la nuit, il
+    éclaircit l'image.
   - `<ColorGrading>` : tables `colorkey` par heure (RGB, 256 × 16 : x = tranche de bleu × 16 +
     rouge, y = vert), mêlées entre deux clés. Sur Indar, `colorkey_mildcontrast.tga` de 8 h à
     19 h 30 (courbe en S légère : −0,04 dans les ombres, +0,02 dans les lumières) et

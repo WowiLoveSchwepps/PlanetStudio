@@ -106,7 +106,8 @@ struct PostU {
     full_vp: mat4x4<f32>,
     full_inv: mat4x4<f32>,
     guide: vec4<f32>,
-    // étalonnage du jeu : x actif, y part de la seconde table, z point blanc, w tables présentes
+    // étalonnage du jeu : x actif, y part de la seconde table, z facteur qui ramène la lumière
+    // aux unités du jeu et la divise par son point blanc, w tables présentes
     game: vec4<f32>,
     // saleté de l'objectif : x force, y normalisation du bloom (somme des niveaux ramenée à 1),
     // z celle du niveau large qui l'éclaire, w bombé de la visière
@@ -542,6 +543,29 @@ fn soft_shoulder(c: vec3<f32>) -> vec3<f32> {
     return min(c, vec3<f32>(t)) + (1.0 - t) * (1.0 - exp(-x / (1.0 - t)));
 }
 
+// Rendu des tons du jeu (`tonemap.fx` du jeu DirectX 11, lu dans son code compilé). L'entrée
+// est la lumière déjà divisée par le point blanc de l'heure (les shaders d'éclairage du jeu
+// divisent par `g_whitePoint`) : 1 y donne le gris 0,5 (linéaire).
+// 1. une courbe en S sur le logarithme de la luminance (x = 0,4 · log2 L : un diaphragme vaut
+//    0,4), x / (1 + |x|^p)^(1/p), plus douce dans les ombres (p = 3) que dans les lumières
+//    (p = 4,5) ; la couleur est mise à l'échelle sans changer de teinte, puis écrêtée ;
+// 2. au-dessus du gris (x > 0), les couleurs vives et chaudes glissent vers le jaune ;
+// 3. puis tout tend vers le blanc avec x² : le blanc est atteint à 2^2,5 ≈ 5,7 × le gris. C'est
+//    ce qui pâlit le sable du désert sans l'écrêter.
+fn game_tonemap(c_in: vec3<f32>) -> vec3<f32> {
+    let c = max(c_in, vec3<f32>(0.001));
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let x = 0.4 * log2(l);
+    let p = select(4.5, 3.0, x < 0.0);
+    let t = 0.5 + 0.5 * x / pow(1.0 + pow(abs(x), p), 1.0 / p);
+    var o = clamp(c * (t / l), vec3<f32>(0.0), vec3<f32>(1.0));
+    let hi = clamp(x, 0.0, 1.0);
+    let d = o - vec3<f32>((o.r + o.g + o.b) / 3.0);
+    let warm = (dot(o, vec3<f32>(0.28, 0.22, -0.5)) + 0.5) * hi;
+    o = o + 3.0 * warm * dot(d, d) * (vec3<f32>(1.0, 1.0, 0.0) - o);
+    return clamp(o + hi * hi * (vec3<f32>(1.0) - o), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 // ACES approché (Narkowicz) : contrasté, assombrit nettement les tons très sombres (une scène
 // de nuit demande alors +0,5 à +1 IL)
 fn aces(c: vec3<f32>) -> vec3<f32> {
@@ -677,10 +701,10 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     // étalonnage : exposition et balance des blancs en lumière linéaire, puis rendu des tons
     c = max(c * pu.grade.x * pu.grade2.rgb, vec3<f32>(0.0));
     if (pu.game.x > 0.5) {
-        // comme le jeu : Reinhard étendu, dont le point blanc (la lumière rendue blanche) suit
-        // l'heure de la carte, puis la table d'étalonnage de l'heure, sur l'image encodée sRGB
-        let w2 = pu.game.z * pu.game.z;
-        c = min(c * (1.0 + c / w2) / (1.0 + c), vec3<f32>(1.0));
+        // comme le jeu : lumière divisée par le point blanc de l'heure (`game.z` : la ramène aux
+        // unités du jeu, puis la divise), sa courbe, puis la table d'étalonnage de l'heure, sur
+        // l'image encodée sRGB
+        c = game_tonemap(c * pu.game.z);
         if (pu.game.w > 0.5) {
             let s = to_srgb(c);
             c = from_srgb(mix(lut_read(s, 0.0), lut_read(s, 1.0), pu.game.y));
@@ -836,24 +860,15 @@ impl PostFx {
         }
     }
 
-    /// Rendu « jeu » : calé sur des captures d'Indar du serveur live (désert, canyons, savane au
-    /// coucher), à heure et lieu comparables, avec le ciel, le brouillard et le voile de la carte.
-    /// Le jeu pâlit ses hautes lumières sans les écrêter (sable du désert), et son image tire vers
-    /// le rose-lavande : sol rouge-orangé, ombres violacées, ciel pervenche. Le rendu des tons et
-    /// l'étalonnage sont ceux du jeu à l'heure du ciel (`game_grading`) ; le Reinhard du jeu
-    /// assombrit et désature les tons moyens, d'où l'exposition et la saturation relevées. Pas de
-    /// vignettage ni de grain, absents du jeu.
+    /// Rendu « jeu » : le rendu des tons et l'étalonnage du jeu à l'heure du ciel de la carte
+    /// (`game_grading`), à utiliser avec le ciel, le brouillard et le voile de la carte. Le
+    /// contraste, la saturation et la teinte restent neutres : ils compensaient le Reinhard qui
+    /// tenait lieu de la courbe du jeu avant qu'on la lise dans son shader. Les +0,5 IL viennent
+    /// de captures d'Indar du serveur live : l'échelle entre la lumière du studio et celle du jeu
+    /// n'est pas encore connue pour toutes les sources (ciel, lampes). Pas de vignettage ni de
+    /// grain, absents du jeu.
     pub fn game() -> Self {
-        Self {
-            exposure: 0.5,
-            tonemap: ToneMap::Soft,
-            game_grading: true,
-            contrast: 1.08,
-            saturation: 1.2,
-            temperature: -0.2,
-            tint: 0.9,
-            ..Self::default()
-        }
+        Self { exposure: 0.5, game_grading: true, ..Self::default() }
     }
 
     /// Multiplicateurs de la balance des blancs (luminosité conservée).
@@ -1500,7 +1515,8 @@ impl PostTargets {
             game: [
                 if fx.game_grading { 1.0 } else { 0.0 },
                 settings.lut_mix.clamp(0.0, 1.0),
-                settings.white_point.max(0.1),
+                // une intensité 1 du studio vaut `SUN_REFERENCE` dans le jeu
+                crate::sky::SUN_REFERENCE / settings.white_point.max(0.1),
                 if settings.luts { 1.0 } else { 0.0 },
             ],
             lens: [
