@@ -19,6 +19,7 @@ mod decor;
 mod environment;
 mod export;
 mod ffmpeg;
+mod fx;
 mod update;
 mod keymap;
 mod loader;

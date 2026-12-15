@@ -7,6 +7,9 @@
 //! Le panorama obtenu sert à deux choses :
 //! - l'éclairage diffus, réduit à 9 harmoniques sphériques (convolution en cosinus) ;
 //! - les reflets, lus dans des niveaux de mip de plus en plus flous selon la rugosité.
+//!
+//! Avec un décor, l'ambiance vient plutôt du ciel de la carte à l'heure choisie ([`from_sky`],
+//! repris de PlanetSideLocal) ; le brouillard du jeu y prend aussi sa couleur.
 
 use anyhow::{Context, Result};
 use forgelight::{dds, GameData};
@@ -240,8 +243,11 @@ pub fn preset_by_name(name: &str) -> Option<usize> {
 pub struct EnvMap {
     pub width: u32,
     pub height: u32,
-    /// niveaux de mip, RGBA8 sRGB (flou croissant)
+    /// niveaux de mip (flou croissant), RGBA8 sRGB, ou RGBA16F si `float`
     pub mips: Vec<Vec<u8>>,
+    /// demi-flottants (ciel de la carte) : le soleil bas y dépasse 1, et 8 bits feraient des
+    /// paliers dans le brouillard, qui lit ces niveaux
+    pub float: bool,
     /// éclairement diffus divisé par π (9 coefficients RGB), voir [`sh_basis`]
     pub sh: [[f32; 3]; 9],
     /// exposition commune à toutes les ambiances (le dôme du jeu y a le niveau moyen du studio)
@@ -404,6 +410,174 @@ fn with_sky(terrain: &Pano, dome: &Pano) -> Pano {
     Pano { w: terrain.w, h: terrain.h, px }
 }
 
+impl EnvMap {
+    /// Premier niveau en RGBA8 sRGB (contrôle visuel).
+    pub fn preview(&self) -> Vec<u8> {
+        if !self.float {
+            return self.mips[0].clone();
+        }
+        let half = |p: &[u8]| half::f16::from_le_bytes([p[0], p[1]]).to_f32();
+        self.mips[0]
+            .chunks_exact(8)
+            .flat_map(|p| [linear_to_srgb(half(p)), linear_to_srgb(half(&p[2..])), linear_to_srgb(half(&p[4..])), 255])
+            .collect()
+    }
+}
+
+/// Part de brume de la sonde du ciel (voir [`from_sky`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProbeFog {
+    /// multiplicateur de la densité du brouillard
+    pub density: f32,
+    /// force de la brume dans la sonde (1 : comme le jeu, 0 : sans)
+    pub strength: f32,
+}
+
+const SKY_W: usize = 512;
+const SKY_H: usize = 256;
+
+/// Direction d'un cap et d'une hauteur (degrés).
+fn heading_dir(heading: f32, pitch: f32) -> [f32; 3] {
+    let (h, p) = (heading.to_radians(), pitch.to_radians());
+    [p.cos() * h.sin(), p.sin(), p.cos() * h.cos()]
+}
+
+/// Brume rendue dans la sonde du ciel, comme le jeu : en mode sonde (`g_skyRenderMode` ≠ 0),
+/// `Cloud.fx` dessine ses nuages sans test de profondeur et `fog.fx` met la profondeur à celle
+/// du ciel. La sonde (`g_skyLightSampler`) contient donc sa propre brume, que le brouillard
+/// relit ensuite (et l'éclairage d'ambiance, `globalLight.fx`). Rendue à chaque image, elle
+/// converge vers le point fixe de `fog.fx` appliqué au ciel, par canal :
+/// P = ((1 − f) D + f · lum · phase · soleil) / (1 − f · lum),
+/// où D est le dôme, f la part de brume d'un rayon du ciel (distance (`FadeRange` proche +
+/// lointain) / 2, densité selon l'altitude, œil au plancher) et lum la luminance de la couleur
+/// du brouillard. Le soleil diffusé (orange au lever et au coucher) s'y accumule : sans elle,
+/// la brume d'Indar à 19 h 30 sortait deux fois trop sombre et gris-bleu.
+fn fog_in_probe(pano: &mut Pano, sky: &crate::sky::Sky, pf: ProbeFog) {
+    let (Some(f), Some(s)) = (&sky.fog, &sky.sun) else { return };
+    let density = f.density * pf.density.max(0.0);
+    let kb = pf.strength.clamp(0.0, 1.0);
+    if density <= 0.0 || !f.in_probe || kb <= 0.0 {
+        return;
+    }
+    let fc = f.color;
+    let lum = 0.299 * fc[0] + 0.587 * fc[1] + 0.114 * fc[2];
+    let mn = fc[0].min(fc[1]).min(fc[2]);
+    let chroma = fc.map(|c| c - mn);
+    let sd = heading_dir(s.heading, s.pitch);
+    let sun = s.color.map(|c| c * s.intensity);
+    let dist = (f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5;
+    let (w, h) = (pano.w, pano.h);
+    for y in 0..h {
+        for x in 0..w {
+            let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            // œil au plancher : e0 = 1
+            let kk = d[1].max(0.0) * dist * f.gradient;
+            let avg = if kk > 0.01 { (1.0 - (-kk).exp()) / kk } else { 1.0 };
+            let fs = (1.0 - (-density * dist * avg).exp()) * kb;
+            let ca = d[0] * sd[0] + d[1] * sd[1] + d[2] * sd[2];
+            let a8 = (ca * 0.5 + 0.5).powi(8);
+            let mie = 0.809_524 * (a8 * a8 + 0.25);
+            let mie2 = 0.409_091 * (a8 + 0.5);
+            let ray = 0.1875 * (ca * ca + 1.0);
+            let r = fs * lum;
+            let px = &mut pano.px[y * w + x];
+            for c in 0..3 {
+                let k = (chroma[c] * 2.0 - 1.0).powi(2);
+                let phase = mie2 + k * (mie + chroma[c] * (ray - mie) - mie2);
+                px[c] = ((1.0 - fs) * px[c] + r * phase * sun[c]) / (1.0 - r).max(1e-3);
+            }
+        }
+    }
+}
+
+/// Direction d'un texel du dôme du ciel et de la sonde : colonne u = cap / 360° (voir
+/// `sky_color` dans `render.rs`), une demi-image plus loin que [`direction`].
+fn dome_direction(u: f32, v: f32) -> [f32; 3] {
+    direction(u + 0.5, v)
+}
+
+/// Ambiance d'une carte, d'après son ciel à l'heure choisie (repris de PlanetSideLocal) : le dôme
+/// et son auréole, le relief lointain du continent (`<Probe>` du ciel) éclairé par le soleil et
+/// ce dôme, et la brume. Dans les unités du studio (1 = plein soleil), avec le dôme tel que le
+/// studio l'affiche : l'exposant HDR de son alpha n'est pas lu. Même repère que les autres
+/// panoramas (u = 0,5 vers +Z).
+pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap {
+    let (w, h) = (SKY_W, SKY_H);
+    let mut pano = match sky.image.to_rgba() {
+        Ok(i) => Pano::from_image(&i).resized(w, h),
+        Err(_) => Pano { w, h, px: vec![[0.5, 0.6, 0.8, 1.0]; w * h] },
+    };
+    let aureole = sky.aureole().zip(sky.sun.as_ref());
+    for y in 0..h {
+        for x in 0..w {
+            let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
+            // comme `dome_exposure` et `horizon_lift` de `render.rs`
+            let t = (d[1].max(0.0) / 0.6).min(1.0);
+            let lift = sky.horizon_lift + (1.0 - sky.horizon_lift) * t * t * (3.0 - 2.0 * t);
+            let px = &mut pano.px[y * w + x];
+            for c in px.iter_mut().take(3) {
+                *c *= sky.dome_exposure * lift;
+            }
+            if let Some(((tail, core), s)) = &aureole {
+                // (hauteur bornée à 1°, comme le disque)
+                let sd = heading_dir(s.heading, s.pitch.clamp(1.0, 90.0));
+                let k = crate::sky::aureole_profile(d, sd, crate::sky::GLARE[1], crate::sky::GLARE[2]);
+                for c in 0..3 {
+                    px[c] += (tail[c] + (core[c] - tail[c]) * k) * k;
+                }
+            }
+        }
+    }
+    // sonde du continent : relief lointain, éclairé par le soleil d'après ses normales et par le ciel
+    let load = |n: &str| game.load_texture(n).ok().and_then(|i| i.to_rgba().ok());
+    if let Some((cn, nn)) = &sky.probe {
+        if let Some(ci) = load(cn) {
+            let color = Pano::from_image(&ci).resized(w, h);
+            let normal = nn.as_deref().and_then(load).map(|n| {
+                let raw = n.mips[0].chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]].map(|v| v as f32 / 255.0)).collect();
+                Pano { w: n.width as usize, h: n.height as usize, px: raw }.resized(w, h)
+            });
+            let (sun_dir, sun) = match &sky.sun {
+                Some(s) => (heading_dir(s.heading, s.pitch), s.color.map(|c| c * s.intensity)),
+                None => ([0.0, 1.0, 0.0], [0.0; 3]),
+            };
+            // éclairement du ciel seul (moyenne de l'hémisphère haut)
+            let mut sky_irr = [0.0f32; 3];
+            for p in &pano.px[..w * h / 2] {
+                for k in 0..3 {
+                    sky_irr[k] += p[k] / (w * h / 2) as f32;
+                }
+            }
+            for (i, p) in pano.px.iter_mut().enumerate() {
+                let c = color.px[i];
+                if c[3] < 0.01 {
+                    continue;
+                }
+                let ndl = match &normal {
+                    Some(n) => {
+                        let d = [0, 1, 2].map(|k| n.px[i][k] * 2.0 - 1.0);
+                        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().max(1e-4);
+                        ((d[0] * sun_dir[0] + d[1] * sun_dir[1] + d[2] * sun_dir[2]) / len).max(0.0)
+                    }
+                    None => sun_dir[1].max(0.0),
+                };
+                // convention du jeu (`globalLight`) : radiance = couleur × (soleil × N·L + ciel
+                // moyen), sans division par π
+                for k in 0..3 {
+                    let lit = c[k] * (sun[k] * ndl + sky_irr[k]);
+                    p[k] += (lit - p[k]) * c[3];
+                }
+            }
+        }
+    }
+    fog_in_probe(&mut pano, sky, fog);
+    // du repère du dôme à celui des panoramas du studio : une demi-image
+    for row in pano.px.chunks_exact_mut(w) {
+        row.rotate_left(w / 2);
+    }
+    finish_as(&pano, 1.0, true)
+}
+
 /// Facteur qui ramène l'éclairement moyen d'un panorama au niveau du studio.
 fn exposure(p: &Pano) -> f32 {
     let (mut sum, mut wsum) = (0.0f32, 0.0f32);
@@ -423,6 +597,10 @@ fn exposure(p: &Pano) -> f32 {
 }
 
 fn finish(p: &Pano, scale: f32) -> EnvMap {
+    finish_as(p, scale, false)
+}
+
+fn finish_as(p: &Pano, scale: f32, float: bool) -> EnvMap {
     // projection sur les harmoniques sphériques
     let mut l = [[0.0f32; 3]; 9];
     let d_omega = (2.0 * PI / p.w as f32) * (PI / p.h as f32);
@@ -473,12 +651,15 @@ fn finish(p: &Pano, scale: f32) -> EnvMap {
     let mips = levels
         .iter()
         .map(|(_, _, px)| {
+            if float {
+                return px.iter().flat_map(|c| [c[0], c[1], c[2], 1.0]).flat_map(|f| half::f16::from_f32(f).to_le_bytes()).collect();
+            }
             px.iter()
                 .flat_map(|c| [linear_to_srgb(c[0]), linear_to_srgb(c[1]), linear_to_srgb(c[2]), 255])
                 .collect()
         })
         .collect();
-    EnvMap { width: p.w as u32, height: p.h as u32, mips, sh: l, scale }
+    EnvMap { width: p.w as u32, height: p.h as u32, mips, float, sh: l, scale }
 }
 
 #[cfg(test)]

@@ -1599,6 +1599,8 @@ impl StudioApp {
                     );
                     self.config.game_path = Some(self.game_path.trim().to_string());
                     self.config.save();
+                    // bruit des champs de force, même sans décor
+                    self.renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
                     self.game = Some(gd);
                     self.game_setup = false;
                     // démarrage : rouvre le dernier projet, si l'on n'a encore rien commencé
@@ -6450,6 +6452,16 @@ impl eframe::App for StudioApp {
                             .on_hover_text(tr!("Lumière d'ambiance (en mode Studio : dôme et remplissage)", "Ambient light (in Studio mode: dome and fill)"))
                             .changed();
                     });
+                    if self.decor.applied.as_ref().is_some_and(|a| a.sky && a.sky_light) && self.renderer.decor_visible {
+                        ui.label(
+                            egui::RichText::new(tr!(
+                                "La lumière vient du ciel de la carte (menu Décor) : seule l'intensité compte ici.",
+                                "Light comes from the map sky (Scenery menu): only the intensity applies here."
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    }
                     ui.horizontal(|ui| {
                         ui.label(tr!("Fond", "Background"));
                         amb_changed |= ui

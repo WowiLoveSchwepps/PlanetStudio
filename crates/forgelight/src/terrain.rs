@@ -11,8 +11,11 @@
 //! - sommets par côté d'un quart (u32, 65), puis une grille de hauteurs (u32 + 4 octets par
 //!   point : i16 hauteur, 2 × u8) ;
 //! - indices (u32 + u16 chacun), relatifs au premier sommet du lot ;
-//! - sommets (u32 + 12 octets chacun) : x, y (i16, 0 à 64 dans le quart), hauteur lointaine,
-//!   hauteur proche (i16, en 1/32 m) et une couleur (4 × u8) ;
+//! - sommets (u32 + 12 octets chacun) : x, y (i16, 0 à 64 dans le quart), hauteur proche,
+//!   hauteur lointaine (i16, en 1/32 m) et une couleur (4 × u8). Le shader `TerrainLodTile` du
+//!   jeu prend la première de près et glisse vers la seconde (relief lissé, raccord avec le
+//!   niveau suivant) avec la distance ; la première suit le maillage fin du `.cnk0` à 1-2 cm près,
+//!   la seconde s'en écarte de 0,2-0,3 m en moyenne et de plusieurs mètres par endroits ;
 //! - lots de rendu (u32 + 16 octets : premier indice, nombre d'indices, premier sommet, nombre
 //!   de sommets), un par quart (les suivants sont vides).
 //!
@@ -27,8 +30,10 @@ use anyhow::{ensure, Context, Result};
 pub struct TerrainVertex {
     pub x: i16,
     pub y: i16,
-    pub height_far: i16,
+    /// octets 4-5 : hauteur de près (relief détaillé, celle à dessiner)
     pub height_near: i16,
+    /// octets 6-7 : hauteur de loin (relief lissé vers lequel le jeu fond le sommet au loin)
+    pub height_far: i16,
     pub color: [u8; 4],
 }
 
@@ -125,7 +130,7 @@ impl Chunk {
             .chunks_exact(12)
             .map(|c| {
                 let s = |o: usize| i16::from_le_bytes([c[o], c[o + 1]]);
-                TerrainVertex { x: s(0), y: s(2), height_far: s(4), height_near: s(6), color: [c[8], c[9], c[10], c[11]] }
+                TerrainVertex { x: s(0), y: s(2), height_near: s(4), height_far: s(6), color: [c[8], c[9], c[10], c[11]] }
             })
             .collect();
         let nb = r.u32()? as usize;

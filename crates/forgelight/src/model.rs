@@ -72,6 +72,11 @@ pub mod slot {
 /// bouclier, donnée par la palette de l'acteur (TR : rouge, NC : bleu, VS : violet).
 pub const FORCEFIELD_COLOR: u32 = -1_823_134_255i32 as u32;
 
+fn is_forcefield_material(definition: &str) -> bool {
+    let m = definition.to_ascii_lowercase();
+    m.starts_with("forcefield") || m == "additiveglow"
+}
+
 #[derive(Clone, Debug)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
@@ -117,6 +122,9 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
+    /// champs de force : paramètres numériques du matériau, palette de l'acteur comprise
+    /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
+    pub params: Vec<(u32, Vec<f32>)>,
 }
 
 impl Mesh {
@@ -129,6 +137,7 @@ impl Mesh {
             .chain(self.terrain_detail.iter().map(|d| &d.0))
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
             .chain(self.water_textures())
+            .chain(self.glow_textures().into_iter().flatten())
     }
 
     /// Eau : textures de ses emplacements (rides, tourbillons, mousse, algues), sans les
@@ -149,6 +158,12 @@ impl Mesh {
         })
     }
 
+    /// Paramètre numérique du matériau (voir [`Self::params`]).
+    pub fn param(&self, name: &str) -> Option<&[f32]> {
+        let h = crate::hash::jenkins(name.as_bytes());
+        self.params.iter().find(|(k, _)| *k == h).map(|(_, v)| v.as_slice())
+    }
+
     /// Texture d'un emplacement du matériau.
     pub fn slot_texture(&self, slot: u32) -> Option<&String> {
         self.texture_slots.iter().find(|(k, _)| *k == slot).map(|(_, t)| t)
@@ -158,8 +173,16 @@ impl Mesh {
     /// stand de tir de la VR (`AdditiveGlow`, couleur `blue.dds` unie et motifs de balayage) en
     /// est un aussi : peint de sa couleur, il couvrait le stand d'un voile bleu opaque.
     pub fn is_forcefield(&self) -> bool {
-        let m = self.material_definition.to_ascii_lowercase();
-        m.starts_with("forcefield") || m == "additiveglow"
+        is_forcefield_material(&self.material_definition)
+    }
+
+    /// Textures `Color1` à `Color3` du matériau `AdditiveGlow` ; celle du maillage à défaut.
+    pub fn glow_textures(&self) -> [Option<&String>; 3] {
+        ["Color1", "Color2", "Color3"].map(|n| {
+            self.slot_texture(crate::hash::jenkins(n.as_bytes()))
+                .or(self.diffuse.as_ref())
+                .filter(|_| self.material_definition.eq_ignore_ascii_case("AdditiveGlow"))
+        })
     }
 
     pub fn accepts_decal(&self) -> bool {
@@ -228,12 +251,15 @@ fn guess_layout(mesh: &RawMesh) -> InputLayout {
     InputLayout { name: "(devinée)".into(), entries }
 }
 
-/// Choisit la texture de couleur parmi les textures d'un matériau.
 /// Texture de remplissage mise dans un emplacement inutilisé (`norm.dds` : relief plat, 32 px).
 pub fn is_placeholder_texture(name: &str) -> bool {
     name.eq_ignore_ascii_case("norm.dds")
 }
 
+/// Choisit la texture de couleur parmi les textures d'un matériau. Les textures de remplissage
+/// ne sont jamais la couleur : l'écran de `Common_Props_CommunicationsRoom_Monitor`
+/// (`BumpRigidHologram2SidedBlend`) liste `norm.dds` avant son atlas d'écrans, et s'affichait
+/// en aplat blanc.
 fn pick_diffuse(textures: &[String]) -> Option<String> {
     let lower: Vec<String> = textures.iter().map(|t| t.to_ascii_lowercase()).collect();
     for suf in ["_c.dds", "_d.dds", "_diffuse.dds", "_color.dds"] {
@@ -245,7 +271,7 @@ fn pick_diffuse(textures: &[String]) -> Option<String> {
     textures
         .iter()
         .zip(&lower)
-        .find(|(_, l)| !bad.iter().any(|b| l.contains(b)))
+        .find(|(t, l)| !is_placeholder_texture(t) && !bad.iter().any(|b| l.contains(b)))
         .map(|(t, _)| t.clone())
 }
 
@@ -476,6 +502,7 @@ impl Model {
             // l'emplacement du matériau prime : sur les décors, la liste contient aussi des
             // textures de détail (`Shared_*_C.dds`) qui ne sont pas la couleur de base
             let in_slot = |s: u32| texture_slots.iter().find(|(k, _)| *k == s).map(|(_, t)| t.clone());
+            let forcefield = is_forcefield_material(&def_name);
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -504,6 +531,14 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
+                params: mat.filter(|_| forcefield).map_or(Vec::new(), |m| {
+                    m.params
+                        .iter()
+                        .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))
+                        .map(|p| (p.name_hash, p.data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>()))
+                        .filter(|(_, v)| v.iter().all(|x| x.is_finite()))
+                        .collect()
+                }),
             });
         }
         Ok(Self {

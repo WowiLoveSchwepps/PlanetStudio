@@ -57,6 +57,16 @@ impl Default for DecorState {
     }
 }
 
+/// Ce qu'un réglage du ciel fait relire.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SkyReload {
+    No,
+    /// le ciel et son ambiance, sans toucher au soleil
+    Probe,
+    /// aussi le soleil et l'intensité de l'ambiance, s'ils suivent l'heure
+    All,
+}
+
 impl StudioApp {
     /// Lance le chargement d'un décor (remplace le précédent à son arrivée).
     pub(super) fn request_decor(&mut self, settings: DecorSettings) {
@@ -171,7 +181,7 @@ impl StudioApp {
         let Some(a) = &self.decor.applied else { return };
         let mut s = a.clone();
         (s.sky, s.sky_hour, s.sun_follows) = (true, hour.rem_euclid(24.0), true);
-        self.apply_sky_settings(s, true);
+        self.apply_sky_settings(s, SkyReload::All);
     }
 
     /// Ciel de la carte : affiché ou non, heure (dôme, et soleil s'il la suit), brouillard.
@@ -182,7 +192,10 @@ impl StudioApp {
             return;
         };
         let mut s = a.clone();
-        let (mut reload, mut fog_changed) = (false, false);
+        // `probe` : la brume change, l'ambiance du ciel est recalculée
+        let (mut reload, mut fog_changed, mut probe) = (false, false, false);
+        let mult = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{v:.2}×");
+        let released = |r: &egui::Response| r.drag_stopped() || (r.changed() && !r.dragged());
         ui.horizontal(|ui| {
             reload |= ui
                 .checkbox(&mut s.sky, tr!("Ciel de la carte", "Map sky"))
@@ -211,7 +224,22 @@ impl StudioApp {
                 )
                 .changed();
             ui.horizontal(|ui| {
-                fog_changed |= ui
+                reload |= ui
+                    .checkbox(&mut s.sky_light, tr!("Lumière ambiante du ciel", "Ambient light from the sky"))
+                    .on_hover_text(
+                        tr!(
+                            "La lumière d'ambiance et les reflets viennent du ciel de la carte à cette heure \
+                             (dôme, relief lointain, brume), à la place de l'ambiance choisie dans \
+                             « Éclairage ». Son intensité se règle toujours là-bas.",
+                            "Ambient light and reflections come from the map sky at this hour \
+                             (dome, distant terrain, haze), replacing the ambiance chosen in \
+                             “Lighting”. Its intensity is still set there."
+                        ),
+                    )
+                    .changed();
+            });
+            ui.horizontal(|ui| {
+                probe |= ui
                     .checkbox(&mut s.fog, tr!("Brouillard", "Fog"))
                     .on_hover_text(
                         tr!(
@@ -222,24 +250,39 @@ impl StudioApp {
                         ),
                     )
                     .changed();
-                fog_changed |= ui
-                    .add_enabled(
-                        s.fog,
-                        egui::Slider::new(&mut s.fog_density, 0.0..=4.0).text(tr!("densité", "density")).custom_formatter(|v, _| format!("{v:.2}×")),
-                    )
-                    .changed();
+                let r = ui.add_enabled(
+                    s.fog,
+                    egui::Slider::new(&mut s.fog_density, 0.0..=4.0).text(tr!("densité", "density")).custom_formatter(mult),
+                );
+                fog_changed |= r.changed();
+                probe |= released(&r);
+            });
+            ui.collapsing(tr!("Nuages, brume et sol", "Clouds, haze and ground"), |ui| {
+                let mut slider = |v: &mut f32, max: f32, text: &str, hint: &str| {
+                    let r = ui.add(egui::Slider::new(v, 0.0..=max).text(text).custom_formatter(mult)).on_hover_text(hint);
+                    fog_changed |= r.changed();
+                    released(&r)
+                };
+                slider(&mut s.cumulus, 8.0, tr!("cumulus", "cumulus"), tr!("Nuages en boules (1× : ceux du jeu)", "Puffy clouds (1×: the game's own)"));
+                slider(&mut s.stratus, 8.0, tr!("stratus", "stratus"), tr!("Voile de nuages hauts (1× : celui du jeu)", "High cloud veil (1×: the game's own)"));
+                slider(&mut s.clouds_light, 4.0, tr!("clarté des nuages", "cloud brightness"), tr!("Couleur des nuages multipliée (1× : celle du jeu)", "Cloud color multiplied (1×: the game's own)"));
+                slider(&mut s.ground_saturation, 2.0, tr!("couleurs du sol", "ground colors"), tr!("Saturation du terrain (0 : gris, 1× : celle du jeu)", "Terrain saturation (0: gray, 1×: the game's own)"));
+                // (relue par la sonde : appliquée à la fin du glisser)
+                probe |= slider(&mut s.fog_sky, 1.0, tr!("brume dans la lumière", "haze in the light"), tr!("Part de la brume dans la lumière du ciel et dans la couleur du brouillard (1× : comme le jeu)", "Share of the haze in the sky light and in the fog color (1×: as in the game)"));
             });
             ui.horizontal(|ui| {
                 fog_changed |= ui
                     .checkbox(&mut s.sun_rays, tr!("Rayons du soleil", "Sun rays"))
                     .on_hover_text(
                         tr!(
-                            "Brouillard ombré : l'air éclairé par le soleil s'illumine, coupé par l'ombre des \
+                            "Brouillard ombré : la brume éclairée par le soleil est coupée par l'ombre des \
                              arbres, des bâtiments et des personnages (surtout face au soleil). Seulement dans la \
-                             zone des ombres du décor.",
-                            "Shadowed fog: sunlit air glows, cut by the shadows of trees, buildings \
+                             zone des ombres du décor. Avec le brouillard, 1× est le rendu du jeu ; \
+                             au-delà, l'air s'éclaire davantage.",
+                            "Shadowed fog: sunlit haze is cut by the shadows of trees, buildings \
                              and characters (mostly when facing the sun). Only within the \
-                             scenery's shadow area."
+                             scenery's shadow area. With fog on, 1× is the game's look; above that, \
+                             the air glows more."
                         ),
                     )
                     .changed();
@@ -253,6 +296,35 @@ impl StudioApp {
                     .changed();
             });
         });
+        if s.zone.eq_ignore_ascii_case("Indar") {
+            ui.horizontal(|ui| {
+                let look = ui.button(tr!("Ambiance d'Indar personnelle", "Personal Indar look")).on_hover_text(tr!(
+                    "Réglages faits dans PlanetSideLocal : image plus claire et plus chaude, brume plus dense, \
+                     gros cumulus, sol plus coloré. Change aussi l'exposition et la température du \
+                     post-traitement.",
+                    "Settings made in PlanetSideLocal: brighter and warmer picture, denser haze, \
+                     big cumulus clouds, more colorful ground. Also changes the post-processing \
+                     exposure and temperature."
+                ));
+                let game = ui
+                    .button(tr!("Comme le jeu", "As in the game"))
+                    .on_hover_text(tr!("Revient au ciel, au brouillard et au rendu des tons du jeu", "Back to the game's sky, fog and tone mapping"));
+                if look.clicked() || game.clicked() {
+                    let base = crate::post::PostFx::game();
+                    let fx = &mut self.post_fx;
+                    (fx.game_grading, fx.exposure, fx.temperature) = (true, base.exposure, base.temperature);
+                    if look.clicked() {
+                        s.set_indar_look();
+                        fx.exposure += crate::decor::indar_look::EXPOSURE;
+                        fx.temperature = crate::decor::indar_look::TEMPERATURE;
+                    } else {
+                        s.set_game_look();
+                    }
+                    self.renderer.post_settings.fx = self.post_fx;
+                    reload = true;
+                }
+            });
+        }
         ui.horizontal(|ui| {
             fog_changed |= ui
                 .checkbox(&mut s.lamps, tr!("Lampes du décor", "Scenery lamps"))
@@ -274,23 +346,37 @@ impl StudioApp {
                 )
                 .changed();
         });
-        if !reload && !fog_changed && Some(&s) == self.decor.applied.as_ref() {
+        fog_changed |= ui
+            .checkbox(&mut s.effects, tr!("Effets du décor", "Scenery effects"))
+            .on_hover_text(tr!(
+                "Effets animés que le jeu accroche à ses objets : fumées, vapeurs, geysers, spores, étincelles, \
+                 faisceaux, hologrammes, balises, et leurs lumières. Ils suivent la timeline : lancez la \
+                 lecture pour les voir bouger ; l'export vidéo montre exactement les mêmes.",
+                "Animated effects the game attaches to its objects: smoke, steam, geysers, spores, sparks, \
+                 beams, holograms, beacons, and their lights. They follow the timeline: start playback to \
+                 see them move; the video export shows exactly the same ones."
+            ))
+            .changed();
+        if !reload && !probe && !fog_changed && Some(&s) == self.decor.applied.as_ref() {
             return;
         }
+        let reload = if reload { SkyReload::All } else if probe { SkyReload::Probe } else { SkyReload::No };
         self.apply_sky_settings(s, reload);
     }
 
-    /// Applique des réglages du ciel ; `reload` relit le ciel (heure, affichage, soleil qui suit).
-    fn apply_sky_settings(&mut self, s: crate::decor::DecorSettings, reload: bool) {
+    /// Applique des réglages du ciel.
+    fn apply_sky_settings(&mut self, s: crate::decor::DecorSettings, reload: SkyReload) {
         // le brouillon suit (rechargement depuis la fenêtre)
         let d = &mut self.decor.draft;
         (d.sky, d.sky_hour, d.sun_follows, d.fog, d.fog_density) = (s.sky, s.sky_hour, s.sun_follows, s.fog, s.fog_density);
         (d.sun_rays, d.sun_rays_strength) = (s.sun_rays, s.sun_rays_strength);
-        (d.lamps, d.lamps_strength) = (s.lamps, s.lamps_strength);
+        (d.lamps, d.lamps_strength, d.effects) = (s.lamps, s.lamps_strength, s.effects);
+        (d.sky_light, d.fog_sky, d.ground_saturation) = (s.sky_light, s.fog_sky, s.ground_saturation);
+        (d.cumulus, d.stratus, d.clouds_light) = (s.cumulus, s.stratus, s.clouds_light);
         self.decor.applied = Some(s.clone());
         self.renderer.set_fog_settings(&s);
         self.force_render = true;
-        if !reload {
+        if reload == SkyReload::No {
             return;
         }
         let sky = match (&self.game, s.sky) {
@@ -301,7 +387,8 @@ impl StudioApp {
             self.status = trf!("Ciel : {}", "Sky: {}", k.file);
         }
         self.renderer.set_sky(sky.as_ref());
-        if s.sun_follows {
+        // (une brume changée ne touche ni au soleil ni à l'ambiance réglés à la main)
+        if s.sun_follows && reload == SkyReload::All {
             if let Some(sun) = sky.as_ref().and_then(|k| k.sun.as_ref()) {
                 self.apply_sky_sun(sun);
             }
@@ -400,7 +487,8 @@ impl StudioApp {
     pub(super) fn apply_sky_sun(&mut self, sun: &crate::sky::Sun) {
         self.set_sun(sun.state());
         let mut amb = self.amb_at(self.frame);
-        amb.intensity = sun.ambient();
+        // (le ciel de la carte est déjà sombre la nuit)
+        amb.intensity = if self.renderer.sky_light { 1.0 } else { sun.ambient() };
         self.set_amb(amb);
         self.editing = false;
     }

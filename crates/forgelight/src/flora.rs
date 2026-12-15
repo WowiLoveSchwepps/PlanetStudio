@@ -58,6 +58,9 @@ pub struct FloraTile {
     /// maillage fin du terrain de la tuile (un sommet par mètre au plus près) : sommets (x, z
     /// dans la tuile de 0 à 64 m, hauteur en m) et triangles, que les plantes désignent
     pub vertices: Vec<[f32; 3]>,
+    /// couleur de chaque sommet (octets B, V, R, A, octets 12 à 15 du sommet) : la couleur
+    /// d'ensemble du terrain fin, que le shader de terrain du jeu incruste du détail
+    pub colors: Vec<[u8; 4]>,
     pub triangles: Vec<[u32; 3]>,
     /// carte de mélange des écosystèmes de la tuile (DDS), vide si absente
     pub blend_dds: Vec<u8>,
@@ -154,7 +157,7 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
         let o = r.p;
         r.skip(len)?;
         let tail = d[o..o + len].to_vec();
-        tiles.push(FloraTile { x, y, ecos, vertices: Vec::new(), triangles: Vec::new(), blend_dds, tail });
+        tiles.push(FloraTile { x, y, ecos, vertices: Vec::new(), colors: Vec::new(), triangles: Vec::new(), blend_dds, tail });
     }
     // maillage fin : sommets par côté (u32), grille de hauteurs (u32 + 4 octets chacune),
     // indices (u32 + u16), sommets (u32 + 16 octets : x, z de 0 à 64, hauteur lointaine et
@@ -176,6 +179,7 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
             [s(0), s(2), s(6) * crate::terrain::HEIGHT_SCALE]
         })
         .collect();
+    let cols: Vec<[u8; 4]> = d[r.p..r.p + nv * 16].chunks_exact(16).map(|c| [c[12], c[13], c[14], c[15]]).collect();
     r.p += nv * 16;
     let nb = r.u32()? as usize;
     for k in 0..nb.min(tiles.len()) {
@@ -187,6 +191,7 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
             continue;
         }
         tiles[k].vertices = verts[vo..vo + vc].to_vec();
+        tiles[k].colors = cols[vo..vo + vc].to_vec();
         tiles[k].triangles = indices[io..io + ic].chunks_exact(3).map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
     }
     Ok(tiles)

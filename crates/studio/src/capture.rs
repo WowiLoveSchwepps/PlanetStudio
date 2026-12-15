@@ -20,6 +20,9 @@
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
 //!   [--no-sky] [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
 //!   le soleil et l'ambiance suivent aussi l'heure) [--no-fog] [--fog-density facteur]
+//!   [--no-sky-light] (garde l'ambiance de --ambiance au lieu de celle du ciel de la carte)
+//!   [--indar-perso] (ambiance d'Indar de PlanetSideLocal ; après --look)
+//!   [--no-effects] (sans les effets animés des objets du décor ni leurs lumières)
 //!   [--no-sun-rays] [--sun-rays facteur] (rayons du soleil : l'air éclairé, coupé par les ombres)
 //!   [--particles auto|aucune|feuilles|sable|neige|papillons] [--particles-density facteur] [--particles-size facteur]
 //!   [--wind facteur] [--wind-dir degrés] (particules d'ambiance ; « auto » suit le continent du décor)
@@ -81,8 +84,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut sun_given = false;
     let mut no_fog = false;
     let mut fog_density = 1.0f32;
-    let mut renderer_haze = 1.0f32;
-    let mut renderer_glow = 1.0f32;
+    let mut sky_light = true;
+    let mut effects = true;
+    let mut indar_look = false;
     let mut decor_lights = 1.0f32;
     let mut sun_rays = 1.0f32;
     let mut decor_ground: Option<f32> = None;
@@ -105,8 +109,14 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--no-fog" => no_fog = true,
             "--fog-density" => fog_density = it.next().context("--fog-density FACTEUR")?.parse()?,
-            "--haze" => renderer_haze = it.next().context("--haze FACTEUR")?.parse()?,
-            "--sun-glow" => renderer_glow = it.next().context("--sun-glow FACTEUR")?.parse()?,
+            "--no-sky-light" => sky_light = false,
+            "--no-effects" => effects = false,
+            "--indar-perso" => {
+                indar_look = true;
+                fx.game_grading = true;
+                fx.exposure += crate::decor::indar_look::EXPOSURE;
+                fx.temperature = crate::decor::indar_look::TEMPERATURE;
+            }
             "--no-sun-rays" => sun_rays = 0.0,
             "--decor-lights" => decor_lights = it.next().context("--decor-lights FORCE")?.parse()?,
             "--sun-rays" => sun_rays = it.next().context("--sun-rays FACTEUR")?.parse()?,
@@ -328,6 +338,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (device, queue) = pollster::block_on(adapter.request_device(&desc, None))?;
     let mut renderer = Renderer::from_device(device, queue);
     renderer.detect_sample_counts(&adapter);
+    renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
 
     lighting_for(&mut renderer, &lighting, &sun, &amb, light, bake_frame.unwrap_or(anim_time * 30.0));
     let env = crate::environment::build(&gd, lighting.ambiance)?;
@@ -366,6 +377,11 @@ pub fn run(args: &[String]) -> Result<()> {
         s.sky_hour = sky_hour;
         s.fog = !no_fog;
         s.fog_density = fog_density;
+        s.sky_light = sky_light;
+        s.effects = effects;
+        if indar_look {
+            s.set_indar_look();
+        }
         s.sun_rays = sun_rays > 0.0;
         s.sun_rays_strength = sun_rays.max(0.0);
         s.lamps = decor_lights > 0.0;
@@ -388,14 +404,40 @@ pub fn run(args: &[String]) -> Result<()> {
             t0.elapsed().as_secs_f32(),
             if data.failed.is_empty() { String::new() } else { format!(", {} acteurs illisibles", data.failed.len()) }
         );
+        let fx = &data.effects;
+        println!(
+            "effets : {} fichiers, {} émetteurs, {} objets, {} zones au hasard, {} lumières, {} maillages, {} pièces non dessinées",
+            fx.files.len(),
+            fx.files.iter().map(|f| f.emitters.len()).sum::<usize>(),
+            fx.files.iter().map(|f| f.anchors.len()).sum::<usize>(),
+            fx.random.len(),
+            fx.lights.len(),
+            fx.instances.len(),
+            fx.skipped
+        );
+        // EFFETS=1 : où jouent les effets (repère du studio)
+        if std::env::var_os("EFFETS").is_some() {
+            for f in &fx.files {
+                let p = f.anchors.first().map(|a| a[3]);
+                println!("  {} : {} émetteurs, {} objets, premier à {p:?}", f.file, f.emitters.len(), f.anchors.len());
+            }
+            for a in &fx.random {
+                println!("  au hasard : {a:?}");
+            }
+            for l in &fx.lights {
+                println!("  lumière : {l:?}");
+            }
+        }
         crate::decor::upload(&mut renderer, &data);
+        // CIEL_PNG=fichier.png : enregistre l'ambiance tirée du ciel (contrôle visuel)
+        if let (Some(e), Some(p)) = (data.sky.as_ref().and_then(|k| k.env.as_ref()), std::env::var_os("CIEL_PNG")) {
+            crate::app::write_png(std::path::Path::new(&p), e.width, e.height, &e.preview())?;
+        }
         ground_flora = data.ground_flora.take();
-        renderer.haze_scale = renderer_haze.max(0.0);
-        renderer.sun_glow = renderer_glow.max(0.0);
         if sky_sun && !sun_given {
             if let Some(sky_sun) = data.sky.as_ref().and_then(|k| k.sun.as_ref()) {
                 lighting.set_sun_state(sky_sun.state());
-                lighting.intensity = sky_sun.ambient();
+                lighting.intensity = if sky_light { 1.0 } else { sky_sun.ambient() };
                 println!("soleil du ciel à {sky_hour} h : {:?}", sky_sun.state());
                 lighting_for(&mut renderer, &lighting, &sun, &amb, light, bake_frame.unwrap_or(anim_time * 30.0));
             }

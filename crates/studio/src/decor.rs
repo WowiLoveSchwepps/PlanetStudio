@@ -105,6 +105,37 @@ pub struct DecorSettings {
     /// force des lampes (1 = réglage d'origine)
     #[serde(default = "one")]
     pub lamps_strength: f32,
+    /// l'ambiance de la scène vient du ciel de la carte à son heure (voir
+    /// `environment::from_sky`), à la place du panorama choisi. Absent des anciens projets, qui
+    /// gardent leur éclairage.
+    #[serde(default)]
+    pub sky_light: bool,
+    /// part de la brume dans cette ambiance et dans la couleur du brouillard (1 = comme le jeu)
+    #[serde(default = "one")]
+    pub fog_sky: f32,
+    /// multiplicateurs des nuages (1 = ceux du jeu) : cumulus, stratus, clarté
+    #[serde(default = "one")]
+    pub cumulus: f32,
+    #[serde(default = "one")]
+    pub stratus: f32,
+    #[serde(default = "one")]
+    pub clouds_light: f32,
+    /// saturation du terrain (1 = celle du jeu)
+    #[serde(default = "one")]
+    pub ground_saturation: f32,
+    /// effets animés des objets et des zones de la carte (voir [`crate::fx`]) et leurs lumières.
+    /// Absent des anciens projets, qui gardent leur image (balises et bâtons lumineux simplifiés).
+    #[serde(default)]
+    pub effects: bool,
+}
+
+/// Ambiance d'Indar de PlanetSideLocal, réglée à la main sur des captures du jeu (à 11 h 12) : un
+/// préréglage au choix, le rendu du jeu restant celui par défaut.
+pub mod indar_look {
+    /// exposition en plus (diaphragmes) : × 1,88
+    pub const EXPOSURE: f32 = 0.91;
+    /// balance des blancs : la plus chaude du studio, un peu moins que l'original
+    pub const TEMPERATURE: f32 = 1.0;
 }
 
 impl Default for DecorSettings {
@@ -126,11 +157,38 @@ impl Default for DecorSettings {
             sun_rays_strength: 1.0,
             lamps: true,
             lamps_strength: 1.0,
+            sky_light: true,
+            fog_sky: 1.0,
+            cumulus: 1.0,
+            stratus: 1.0,
+            clouds_light: 1.0,
+            ground_saturation: 1.0,
+            effects: true,
         }
     }
 }
 
 impl DecorSettings {
+    /// Brume de la sonde du ciel, d'après les réglages du brouillard.
+    pub fn probe_fog(&self) -> crate::environment::ProbeFog {
+        crate::environment::ProbeFog { density: if self.fog { self.fog_density } else { 0.0 }, strength: self.fog_sky }
+    }
+
+    /// Réglages du ciel de l'ambiance d'Indar de PlanetSideLocal (voir [`indar_look`]).
+    pub fn set_indar_look(&mut self) {
+        (self.sky, self.sky_light, self.fog) = (true, true, true);
+        (self.fog_density, self.fog_sky) = (3.33, 0.75);
+        (self.cumulus, self.stratus, self.clouds_light) = (5.0, 1.1, 1.14);
+        self.ground_saturation = 1.39;
+    }
+
+    /// Ciel, brouillard, nuages et terrain comme dans le jeu.
+    pub fn set_game_look(&mut self) {
+        (self.fog_density, self.fog_sky) = (1.0, 1.0);
+        (self.cumulus, self.stratus, self.clouds_light) = (1.0, 1.0, 1.0);
+        self.ground_saturation = 1.0;
+    }
+
     /// Origine du studio dans le monde du jeu.
     pub fn origin(&self) -> Vec3 {
         Vec3::new(self.center[0], self.ground.unwrap_or(0.0), self.center[1])
@@ -151,10 +209,17 @@ pub struct DecorData {
     pub sky: Option<crate::sky::Sky>,
     /// lumières placées dans le rayon (lampes, projecteurs)
     pub lights: Vec<crate::render::DecorLight>,
+    /// lampes des bâtons lumineux, approchées : remplacées par celles des effets du jeu quand ils
+    /// sont affichés
+    pub stick_lights: Vec<crate::render::DecorLight>,
+    /// effets animés du décor
+    pub effects: crate::fx::Effects,
     /// balises lumineuses des antennes et des tours (position, échelle), voir [`beacons`]
     pub beacons: Vec<(Vec3, f32)>,
     /// balancement des plantes de la carte (`<Sway>` de son ciel)
     pub sway: crate::sky::Sway,
+    /// bruit 3D du jeu (vent des plantes, nuages), voir `sky::noise_volume`
+    pub noise: Option<Vec<u8>>,
     /// flore du sol, posée ensuite autour de la caméra (`None` : végétation désactivée)
     pub ground_flora: Option<GroundFlora>,
 }
@@ -204,6 +269,7 @@ fn lightstick_light(actor: &str, inst: &forgelight::zone::Instance, origin: Vec3
         range: range * scale,
         color: Vec3::from(c.map(|v| crate::sky::srgb_to_linear(v as f32))) * intensity,
         spot: None,
+        game_law: None,
     })
 }
 
@@ -343,6 +409,14 @@ pub fn load(
         }
     }
 
+    // effets : leurs objets (hologrammes…) sont des modèles comme les autres
+    let mut effects = crate::fx::load(game, &zone, &settings);
+    for (n, m) in std::mem::take(&mut effects.models) {
+        if !models.iter().any(|(k, _)| *k == n) {
+            models.push((n, m));
+        }
+    }
+
     // textures (en parallèle), réduites à MAX_COMPRESSED_TEXTURE (MAX_TEXTURE si décompressées)
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
@@ -392,6 +466,10 @@ pub fn load(
     let mut textures = textures;
     let mut models = models;
     let has_terrain = !terrain.quads.is_empty();
+    if has_terrain && !effects.random.is_empty() {
+        let pts = terrain.quads.iter().flat_map(|q| &q.model.meshes).flat_map(|m| &m.vertices);
+        effects.ground = crate::fx::Ground::new(settings.radius.max(200.0), pts.map(|v| Vec3::from(v.position) - origin));
+    }
     textures.extend(terrain.details);
     for t in terrain.quads {
         instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: t.near, tint: None });
@@ -401,7 +479,7 @@ pub fn load(
         models.push((t.name, Arc::new(t.model)));
     }
     let sky = if settings.sky { load_sky(game, &settings) } else { None };
-    let mut lights: Vec<crate::render::DecorLight> = zone
+    let lights: Vec<crate::render::DecorLight> = zone
         .lights
         .iter()
         .filter(|l| {
@@ -410,10 +488,10 @@ pub fn load(
         })
         .map(|l| crate::render::DecorLight::from_zone(l, origin))
         .collect();
-    lights.extend(stick_lights);
     let beacons = beacons(game, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);
-    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, beacons, sway, ground_flora })
+    let noise = crate::sky::noise_volume(game);
+    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora })
 }
 
 // ---------------------------------------------------------------- flore du sol
@@ -607,9 +685,9 @@ impl GroundFlora {
 
 /// Ciel de la carte à l'heure réglée (`None`, avec un message, s'il est illisible).
 pub fn load_sky(game: &GameData, settings: &DecorSettings) -> Option<crate::sky::Sky> {
-    crate::sky::load(game, &settings.zone, settings.sky_hour)
-        .map_err(|e| eprintln!("ciel : {e:#}"))
-        .ok()
+    let mut sky = crate::sky::load(game, &settings.zone, settings.sky_hour).map_err(|e| eprintln!("ciel : {e:#}")).ok()?;
+    sky.env = Some(crate::environment::from_sky(game, &sky, settings.probe_fog()));
+    Some(sky)
 }
 
 // ---------------------------------------------------------------- terrain
@@ -992,6 +1070,7 @@ fn terrain_model(name: &str, texture: &str, normal: Option<&str>, mesh: forgelig
             color: None,
             detail_repeat: 1.0,
             water_tint: None,
+            params: Vec::new(),
         }],
         skeleton: Default::default(),
         bounds_min: lo,
@@ -1217,7 +1296,9 @@ pub fn upload(renderer: &mut crate::render::Renderer, data: &DecorData) {
     renderer.set_decor(&data.instances, data.settings.ground.unwrap_or(0.0));
     renderer.add_decor_beacons(&data.beacons);
     renderer.set_decor_sway(Some(data.sway));
-    renderer.set_decor_lights(&data.lights);
+    renderer.set_noise(data.noise.as_deref());
+    renderer.set_decor_lights(&data.lights, &data.stick_lights);
+    renderer.set_effects(&data.effects);
     renderer.decor_visible = data.settings.visible;
     renderer.set_sky(data.sky.as_ref());
     renderer.set_fog_settings(&data.settings);
@@ -1274,6 +1355,23 @@ pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Un projet enregistré avant la lumière du ciel garde son ambiance ; un nouveau décor la prend.
+    #[test]
+    fn old_project_light() {
+        let s: DecorSettings = serde_json::from_str(r#"{"zone":"Indar","center":[1.0,2.0],"radius":250.0}"#).unwrap();
+        assert!(!s.sky_light && DecorSettings::default().sky_light);
+        assert_eq!((s.cumulus, s.stratus, s.clouds_light, s.fog_sky, s.ground_saturation), (1.0, 1.0, 1.0, 1.0, 1.0));
+        // le préréglage d'Indar se défait
+        let mut p = DecorSettings::default();
+        p.set_indar_look();
+        assert_eq!(p.probe_fog(), crate::environment::ProbeFog { density: 3.33, strength: 0.75 });
+        p.set_game_look();
+        assert_eq!(p, DecorSettings::default());
+        // sans brouillard, pas de brume dans la lumière du ciel
+        p.fog = false;
+        assert_eq!(p.probe_fog().density, 0.0);
+    }
 
     #[test]
     fn mips_are_limited() {

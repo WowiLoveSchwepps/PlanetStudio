@@ -1,7 +1,7 @@
 //! Ciel des cartes : le dôme peint par le jeu pour chaque continent, et son brouillard.
 //!
 //! Chaque carte a un fichier `sky_<carte>.xml` (absent de la namelist, retrouvé par son nom),
-//! sauf Amerish, dont le jeu live affiche un autre ciel (voir [`LIVE_SKIES`]).
+//! sauf Indar, Amerish et Hossin, dont le jeu live affiche un autre ciel (voir [`LIVE_SKIES`]).
 //! - La section `<Dome>` liste, heure par heure, la texture du dôme :
 //!   `<Texture Time="13:00" File="sky_Indar_Dome_1200.tga" EvComp="1.2"/>`.
 //!   La texture (128 × 256) est équirectangulaire : le haut de l'image est le zénith, le milieu
@@ -10,8 +10,8 @@
 //!   au-dessus d'une altitude plancher (`Distribution` : `Density` par mètre, `Gradient` par
 //!   mètre d'altitude, `Floor` en mètres du jeu, par heure), distance où il commence (`Range`)
 //!   et distance où le décor se fond entièrement dans le ciel (`FadeRange`).
-//! - La section `<Post>` donne le voile de l'air (`<Haze Distance Strength>`), qui pâlit le dôme
-//!   et le lointain vers l'horizon.
+//! - La section `<Post>` donne aussi un voile de l'air (`<Haze Distance Strength>`), que le shader
+//!   `fog` du jeu ne lit pas : le studio ne s'en sert plus, ni du `<Range>` du brouillard.
 //! - La section `<SunLight>` donne la lumière principale par heure : direction (`Heading`,
 //!   `Pitch` en degrés) et couleur × `Brightness`. La nuit, c'est la lune (bleutée et faible).
 //! - `<Includes>` cite deux autres fichiers (partagés entre cartes : Hossin, Oshur et le
@@ -53,14 +53,48 @@ const FALLBACK_ZONE: &str = "Indar";
 /// Son ciel de nuit (dôme, nuages éclairés, lune et étoiles) sortait bien plus lumineux que sur
 /// les captures du jeu live, alors que le sol éclairé par la lune leur correspondait : la couche
 /// du ciel est assombrie la nuit (voir [`night_sky_scale`]).
-const LIVE_SKIES: &[LiveSky] = &[LiveSky {
-    zone: "Amerish",
-    hash: 0x3490_e7b6_cf24_9cf5,
-    offset: 12.0,
-    night_dome: 0.1,
-    night_horizon: 0.5,
-    night_astres: 0.4,
-}];
+///
+/// Hossin : `sky_hossin.xml` est un ciel provisoire (dômes, sonde et étoiles d'Indar, nuages
+/// d'Amerish). Le jeu live affiche celui d'un fichier sans nom de `data_x64_0.pack2` : dômes
+/// `sky_Hossin_Dome_*`, étalonnage `sky_Hossin_colorkey_*`, sonde de la jungle
+/// (`sky_Hossin_c.dds`), nuages et étoiles d'Hossin, brouillard bleu-vert fondu dans le ciel
+/// entre 1 200 et 1 250 m. Même cycle que le studio (pas de décalage).
+///
+/// Indar : `sky_indar.xml` est un ancien ciel. Le jeu live affiche celui d'un fichier sans nom de
+/// `data_x64_0.pack2` (sonde `indar_canyons`, mêmes dômes `sky_Indar_Dome_*`) : pas de `<Lens>`
+/// (l'ancien a `SunStr` 0,03, cinq fois la valeur d'Amerish sur laquelle le halo est calé : à
+/// l'aube, tout le ciel autour du soleil sortait blanc), étalonnage `indar_canyons_colorkey_*`
+/// (violet la nuit), brouillard d'aube et de crépuscule plus dense (0,0035) posé à 200 m,
+/// `FadeRange` 3 200 à 4 500 m, soleil levé dès 3 h (cap 2°, −5°) jusqu'à 13 h (92°, 60°). Dans sa
+/// propre section `<Satellites>`, un « système nébuleuse » de 10 astres tirés des cases basses
+/// d'`indar_planets.dds` (noyau galactique blanc, anneau violet, fumée, poussière, à l'ouest vers
+/// 43° de hauteur), vu la nuit dans le jeu ; soleil, lune, étoiles et planètes viennent
+/// d'`indar_starfield.xml`, inclus. Une capture du jeu à l'aube (2026-12-05, plateforme d'avions
+/// d'une tour en (−790, 277), soleil juste au-dessus des collines) : disque net dans un voile
+/// rose-mauve, lointain noyé dans la brume, aucun éblouissement ; l'ancien ciel y mettait un ciel
+/// blanc-orangé brûlé sur 60°. Deux autres ciels live d'Indar existent (sonde
+/// `indar_highlands`, brouillard mauve, avec `<Lens>` ; et un ciel d'essai, nuages
+/// `TestCloudDensity`) ; l'étalonnage de nuit et la nébuleuse des canyons avaient déjà été
+/// retenus d'après des captures de nuit du jeu (ajoutés à l'ancien ciel jusqu'au 2026-12-05).
+const LIVE_SKIES: &[LiveSky] = &[
+    LiveSky { zone: "Indar", hash: 0x2dc4_7199_4736_3e85, offset: 0.0, night_dome: 1.0, night_horizon: 1.0, night_astres: 1.0 },
+    LiveSky { zone: "Amerish", hash: 0x3490_e7b6_cf24_9cf5, offset: 12.0, night_dome: 0.1, night_horizon: 0.5, night_astres: 0.4 },
+    LiveSky { zone: "Hossin", hash: 0x846a_5e58_9613_e65f, offset: 0.0, night_dome: 1.0, night_horizon: 1.0, night_astres: 1.0 },
+];
+
+/// Brouillard des cartes dont le ciel n'en a pas (ou plus) : (carte, `Density` par m,
+/// `Gradient` par m, `Floor` en m, puis `FadeRange` `Near`, `Far` en m), remplace la
+/// `<Distribution>` et le `<FadeRange>` du fichier, à toute heure.
+///
+/// Hossin : le ciel live a une densité nulle, alors que le jeu noie le continent dans une brume
+/// qui flotte dans l'air (pas posée sur l'eau) : vu d'avion, les arbres à 150 m sont voilés aux
+/// deux cinquièmes, à 400 m aux trois quarts, les reliefs au-delà d'un kilomètre presque
+/// effacés ; sous le pont d'une base sur pilotis, les piliers à 30 m sont déjà voilés d'un
+/// tiers. Densité calée sur ces images, au niveau de l'eau ; `Gradient` et `Floor` du ciel live
+/// (0,012 par m depuis 0 m : deux fois moins dense à 60 m, trois fois moins à 100 m). `FadeRange` de l'ancien `sky_hossin.xml` (2 000 à 5 000 m) : avec celui du ciel
+/// live (1 200 à 1 250 m), la distance du brouillard s'arrêtait à 1,2 km et, vu d'en haut, le
+/// relief au-delà se découpait net sur le ciel.
+const FOG_OVERRIDES: &[(&str, [f32; 5])] = &[("Hossin", [0.015, 0.012, 0.0, 2000.0, 5000.0])];
 
 /// Ciel du jeu live (voir [`LIVE_SKIES`]).
 struct LiveSky {
@@ -103,10 +137,11 @@ fn night_sky_scale(xml: &str, hour: f32, noon_hour: f32, night: f32) -> f32 {
     night + (1.0 - night) * t
 }
 
-/// Brouillard d'une carte à une heure donnée.
+/// Brouillard d'une carte à une heure donnée (shader `fog` du jeu, voir `fog_terms` dans
+/// `render.rs`). Le `<Range>` et le `<Haze>` du fichier ne servent pas à ce shader.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fog {
-    /// couleur (linéaire)
+    /// couleur (`g_fogColor` : valeurs du fichier / 255, sans décodage sRGB)
     pub color: [f32; 3],
     /// densité par mètre au plancher et en dessous
     pub density: f32,
@@ -114,14 +149,11 @@ pub struct Fog {
     pub gradient: f32,
     /// altitude du plancher (mètres du jeu)
     pub floor: f32,
-    /// distance où le brouillard commence (m)
-    pub start: f32,
-    /// le décor se fond dans le ciel entre ces deux distances (m)
+    /// `<FadeRange>` (m) : la distance comptée par le brouillard s'arrête au milieu
     pub fade: [f32; 2],
-    /// voile de l'air (`<Post><Haze>`) : force et distance caractéristique (m). Il pâlit le ciel
-    /// bleu du dôme et les reliefs lointains vers l'horizon : 0,5 sur Indar (39 % du ciel voilé),
-    /// 1,5 sur Esamir et Nexus (78 %). Force nulle (ou distance nulle, Koltyr) : pas de voile.
-    pub haze: [f32; 2],
+    /// brume du ciel du jeu, rendue aussi dans la sonde du ciel (voir `environment::fog_in_probe`) ;
+    /// faux pour un brouillard remplacé par [`FOG_OVERRIDES`], calé sans elle
+    pub in_probe: bool,
 }
 
 /// Luminosité du soleil du jeu qui correspond à l'intensité 1 du studio (plein jour ≈ 12 à 14).
@@ -189,14 +221,80 @@ pub struct Clouds {
     pub texture: String,
     /// poids des canaux : cumulus R, G, B et stratus A
     pub weights: [f32; 4],
-    /// couleur (linéaire)
+    /// couleur (`g_color` : valeurs du fichier / 255, comme la couleur du soleil)
     pub color: [f32; 3],
-    /// exposant appliqué aux cumulus (plus grand : nuages plus nets, plus rares)
+    /// exposant de l'éclairage des cumulus (`g_cumulusContrast`)
     pub contrast: f32,
+    /// bruit 3D qui ronge les cumulus : répétitions (`CumulusAnimationTiling`), vitesse
+    /// (`CumulusAnimationSpeed`), force (`Animation Intensity`)
+    pub anim: [f32; 3],
+    /// liseré lumineux vers le soleil : épaisseur, luminosité (`SilverLining`)
+    pub silver: [f32; 2],
     /// répétitions des cumulus et des stratus
     pub tiling: [f32; 2],
     /// défilement (répétitions par seconde)
     pub scroll: [f32; 2],
+}
+
+/// Sommet d'un maillage du ciel : position (m, autour de la caméra), normale, UV.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct SkyVtx {
+    pub pos: [f32; 3],
+    pub nrm: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+/// Réglages d'un matériau hologramme (`BumpRigidHologram`, shader `BumpRigidHologram.fx` et
+/// `Hologram.fxh` du jeu), lus dans le `.dme`. Le shader du jeu, désassemblé :
+/// - texture `t` lue aux UV × (`HoloTilingRateU`, `V`) + (`ScrollU`, `V`) × secondes ;
+/// - couleur = (t.rgb × `HoloColor`)^`HoloContrast` × `HoloHottness` / `ReduceBloom`
+///   × 2^(8 t.a − 4), directement en unités de l'image (× point blanc puis ÷ point blanc par
+///   `ApplyExposure`, comme dans `Cloud`) ;
+/// - opacité = sat(t.a + 2 (`HoloOpacity` − 0,5)) × bruit × lignes × bord × (1 − brouillard),
+///   où bruit = sat((n(uv × `HoloNoiseTiling` + (0, s)) + n(uv × tiling − (0, s))) × `HoloNoise`)
+///   (s = secondes × `HoloNoiseSpeed`, n = `noise.dds` ; + 1 si `HoloNoise` ≥ 1), lignes =
+///   sat(fract(y du modèle × `HoloScanSpacing` + secondes × `HoloScanSpeed`)
+///   + `HoloScanIntensity`) et bord = sat(|regard · normale × `HoloPow`|^`HoloEdge`) ;
+/// - brouillard : couleur → celle du brouillard, opacité × (1 − brouillard) ;
+/// - mélange additif (`SrcBlend` = SrcAlpha, `DestBlend` = One), sans culling ni profondeur
+///   écrite.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Holo {
+    pub color: [f32; 3],
+    pub contrast: f32,
+    pub hottness: f32,
+    pub reduce_bloom: f32,
+    pub opacity: f32,
+    pub tiling: [f32; 2],
+    pub scroll: [f32; 2],
+    /// `HoloNoise`, `HoloNoiseTiling`, `HoloNoiseSpeed`
+    pub noise: [f32; 3],
+    /// `HoloPow`, `HoloEdge`
+    pub edge: [f32; 2],
+    /// `HoloScanIntensity`, `HoloScanSpacing`, `HoloScanSpeed`
+    pub scan: [f32; 3],
+}
+
+/// Maillage du ciel (`<Mesh File>`), un par matériau. Aurore d'Esamir : trois matériaux
+/// hologrammes :
+/// - voiles (`Esamir_Sky_AuroraSmears_C.dds`, 6 grands carrés de 1,9 à 3 km, atlas de 8 photos
+///   d'aurore) : contraste 2, `HoloHottness` 15, bord 5 (s'effacent vus de biais) ;
+/// - rideaux (`Esamir_Sky_AuroraRibbon_C.dds`, 2 848 sommets, de 47 à 800 m de haut, jusqu'à
+///   1,3 km) : vert en bas, rouge en haut, plis verticaux dans l'alpha, défilement
+///   `ScrollU` 0,003 ;
+/// - filaments (`Common_Props_Sky_Lighting_C.dds`, 72 880 sommets, de 230 à 580 m) : couleur
+///   cyan (0,07, 0,79, 0,78) au contraste 7,5, une seule bande claire dans la texture qui défile
+///   (`ScrollV` 0,05 : une impulsion toutes les 20 s).
+///
+/// `HoloNoise` 0,03 (voiles, rideaux) borne leur opacité à 6 % au plus (bruit lent : tuilage
+/// 0,005, vitesse 0,01) ; sans ce facteur, leur couleur (jusqu'à ×16 par l'alpha) les rendrait
+/// éblouissants.
+pub struct SkyMesh {
+    pub verts: Vec<SkyVtx>,
+    pub idx: Vec<u32>,
+    pub texture: String,
+    pub holo: Holo,
 }
 
 /// Ciel d'une carte à une heure donnée.
@@ -209,7 +307,7 @@ pub struct Sky {
     /// astres, du plus lointain au plus proche
     pub satellites: Vec<Satellite>,
     pub clouds: Option<Clouds>,
-    /// textures des astres et des nuages
+    /// textures des astres, des nuages et des maillages
     pub textures: Vec<(String, dds::Image)>,
     /// exposition et étalonnage du jeu à cette heure
     pub grading: Option<Grading>,
@@ -218,9 +316,197 @@ pub struct Sky {
     /// assombrissement de l'air la nuit (1 le jour, voir [`night_sky_scale`]) : il vaut aussi pour
     /// les rayons de la lune, qui faisaient sinon une plaque claire au bord de la carte d'ombre
     pub night_air: f32,
+    /// part de nuit de l'heure d'après le soleil (voir [`lamp_night`])
+    pub lamp_night: f32,
     /// luminosité du bas du dôme relativement au zénith (1 le jour) : la nuit sur Amerish,
     /// l'horizon est assombri moins que le zénith (voir `LiveSky::night_horizon`)
     pub horizon_lift: f32,
+    /// sonde d'ambiance du continent (`<Probe>`) : panoramas couleur et normales
+    pub probe: Option<(String, Option<String>)>,
+    /// maillages du ciel (aurore d'Esamir), textures dans `textures`
+    pub meshes: Vec<SkyMesh>,
+    /// opacité des maillages à cette heure : la nuit seulement (voir [`night_part`])
+    pub mesh_opacity: f32,
+    /// bruit des hologrammes (`noise.dds`, `g_noiseSampler`), en RGBA
+    pub holo_noise: Option<dds::Image>,
+    /// halo d'objectif du soleil (`<Lens>`), absent si le ciel n'en a pas
+    pub lens: Option<Lens>,
+    /// sonde du ciel (voir `environment::from_sky`), ajoutée par `decor::load_sky`
+    pub env: Option<crate::environment::EnvMap>,
+}
+
+/// Halo d'objectif du jeu (`<Lens Enabled="true">`). Le shader du jeu n'est pas dans les
+/// archives : PlanetSideLocal en fait une approximation, calée sur une capture du jeu (voir
+/// [`GLARE`]). Sur cette capture (coucher d'Amerish), le ciel est blanc-rose sur une vingtaine
+/// de degrés autour du soleil et rose jusqu'au bord de l'image, mais les aiguilles rocheuses
+/// devant le soleil restent nettes et sombres : la lueur est dans le ciel (auréole ajoutée au
+/// dôme et à l'ambiance, donc à la brume lointaine : `sky_color`, `environment::from_sky`).
+///
+/// `<Haze SunStr>` : voile de lumière autour du soleil, proportionnel à sa radiance (0,006 sur
+/// le ciel live d'Amerish, 0,01 sur Esamir et Nexus, 0,03 sur les anciens ciels d'Oshur et de la
+/// VR ; les ciels live d'Indar et d'Hossin n'ont pas de `<Lens>`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lens {
+    pub sun_str: f32,
+}
+
+/// Forme de l'auréole du soleil, calée sur une capture du jeu au coucher sur Amerish (ciel live,
+/// `SunStr` 0,006, `<SunLight>` 255, 161, 161 × 9) : gain × lumière du soleil × `SunStr`, puis
+/// largeurs en hauteur et en azimut (radians, voir [`aureole_profile`]).
+pub const GLARE: [f32; 3] = [1300.0, 0.3, 1.0];
+
+/// Part de la lueur selon la hauteur du soleil (degrés) : 1 à l'horizon, e^(−hauteur / 8°) au-dessus,
+/// fondue à 0 entre −2° et −8° sous l'horizon (soleil couché : la nuit d'Esamir, −10°, n'en a pas).
+///
+/// La seule référence est un coucher (soleil à ~2°). Telle quelle à toute heure, la lueur
+/// blanchissait tout le ciel à midi sur toutes les cartes (soleil à 30–60°, lumière plus forte),
+/// ce que le jeu ne montre pas ; une lueur de soleil bas (plus d'air traversé) s'éteint quand il
+/// monte : 0,29 à 10°, 0,08 à 20°, 0,02 à 30°. La lune, haute la nuit, n'en fait presque pas.
+pub fn low_sun(pitch: f32) -> f32 {
+    (-pitch.max(0.0) / 8.0).exp() * ((pitch + 8.0) / 6.0).clamp(0.0, 1.0)
+}
+
+impl Sky {
+    /// Auréole du soleil dans le ciel (voir [`GLARE`]) : couleur de la queue, couleur du centre
+    /// (radiance du jeu ÷ [`SUN_REFERENCE`] : l'échelle du studio). Intensité : celle de la lumière
+    /// du soleil (`<SunLight>` couleur × `Brightness`) × `SunStr` × gain. Teinte : au centre celle
+    /// du disque (`<Satellite><Sun/>`), loin celle de la lumière. Sur la capture du jeu au coucher
+    /// d'Amerish, le ciel est blanc-chaud près du soleil (disque 255, 243, 209) et rose plus loin
+    /// (lumière 255, 161, 161).
+    pub fn aureole(&self) -> Option<([f32; 3], [f32; 3])> {
+        let (l, s) = (self.lens?, self.sun.as_ref()?);
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let k = luma(s.color) * s.intensity * l.sun_str * GLARE[0] * low_sun(s.pitch);
+        // (couleurs linéaires : celle du soleil est décodée ici, celle du disque l'est déjà)
+        let norm = |c: [f32; 3]| c.map(|v| v / luma(c).max(1e-4) * k);
+        let light = s.color.map(|v| srgb_to_linear(v * 255.0));
+        let disc = self.satellites.iter().find(|x| x.sun).map_or(light, |x| x.color);
+        (k > 1e-4).then(|| (norm(light), norm(disc)))
+    }
+}
+
+/// Profil de l'auréole du ciel dans la direction `d` (unitaire), soleil en `s` : ellipse plus
+/// large en azimut (`wa`) qu'en hauteur (`we`), 1 / (1 + x²)². Sur la capture du jeu, la lueur
+/// s'étale le long de l'horizon (blanc-pêche encore à 45° du soleil) alors que le haut du ciel, à
+/// 35° au-dessus, reste rose saturé. Même formule dans `sun_aureole` (`render.rs`).
+pub fn aureole_profile(d: [f32; 3], s: [f32; 3], we: f32, wa: f32) -> f32 {
+    let (ed, es) = (d[1].clamp(-1.0, 1.0).asin(), s[1].clamp(-1.0, 1.0).asin());
+    let mut daz = d[0].atan2(d[2]) - s[0].atan2(s[2]);
+    daz -= (daz / std::f32::consts::TAU).round() * std::f32::consts::TAU;
+    let x = daz * ((ed + es) * 0.5).cos() / wa.max(1e-4);
+    let y = (ed - es) / we.max(1e-4);
+    let k = 1.0 / (1.0 + x * x + y * y);
+    k * k
+}
+
+/// Section `<Lens>` d'un ciel (`None` si absente ou `Enabled="false"`).
+pub fn lens_of(xml: &str) -> Option<Lens> {
+    let start = xml.find("<Lens")?;
+    let head = *tags(&xml[start..], "Lens").first()?;
+    if attr(head, "Enabled").is_some_and(|v| v.trim().eq_ignore_ascii_case("false")) {
+        return None;
+    }
+    let body = &xml[start..xml[start..].find("</Lens>").map_or(xml.len(), |e| start + e)];
+    let sun_str = tags(body, "Haze").first().and_then(|t| attr(t, "SunStr"))?.trim().parse().ok()?;
+    Some(Lens { sun_str })
+}
+
+/// Retire les commentaires `<!-- … -->` d'un fichier XML.
+fn strip_comments(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(i) = rest.find("<!--") {
+        out.push_str(&rest[..i]);
+        rest = rest[i..].find("-->").map_or("", |j| &rest[i + j + 3..]);
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Part de nuit d'une heure d'après `<TimeOfDay>` (`Dawn`, `Day`, `Dusk`, `Night` : heures de
+/// début) : 1 de `Night` à `Dawn`, 0 de `Day` à `Dusk`, en fondu entre les deux (aube,
+/// crépuscule). Sans `<TimeOfDay>` complet : 1 (toujours affiché).
+///
+/// Les maillages du ciel (aurore d'Esamir) n'y sont montrés que la nuit : le fichier les cite sans
+/// heure et le shader du jeu ne les règle pas sur le soleil, ce qui les laissait en taches vertes
+/// sur le ciel bleu de midi.
+pub fn night_part(xml: &str, hour: f32) -> f32 {
+    let tod = section(xml, "TimeOfDay");
+    let at = |tag: &str| tags(tod, tag).first().and_then(|t| attr(t, "StartTime")).and_then(parse_hour);
+    let (Some(dawn), Some(day), Some(dusk), Some(night)) = (at("Dawn"), at("Day"), at("Dusk"), at("Night")) else { return 1.0 };
+    // heures écoulées depuis `from`, sur 24 h
+    let since = |from: f32| (hour - from).rem_euclid(24.0);
+    let ramp = |from: f32, to: f32| since(from) / (to - from).rem_euclid(24.0).max(1e-3);
+    if since(night) < (dawn - night).rem_euclid(24.0) {
+        1.0
+    } else if since(dawn) < (day - dawn).rem_euclid(24.0) {
+        1.0 - ramp(dawn, day)
+    } else if since(dusk) < (night - dusk).rem_euclid(24.0) {
+        ramp(dusk, night)
+    } else {
+        0.0
+    }
+}
+
+/// Part de nuit pour les lumières d'effets, d'après la luminosité de `<SunLight>` : t = 0 au soleil
+/// le plus faible du fichier (la lune), 1 à midi ; 1 − lissé(t) de 0,25 à 0,75. 0 sans soleil dans
+/// le fichier.
+pub fn lamp_night(xml: &str, hour: f32, noon_hour: f32) -> f32 {
+    let t = night_sky_scale(xml, hour, noon_hour, 0.0);
+    let x = ((t - 0.25) / 0.5).clamp(0.0, 1.0);
+    1.0 - x * x * (3.0 - 2.0 * x)
+}
+
+/// Fichiers des `<Mesh File>` d'un ciel (hors commentaires).
+pub fn mesh_files(xml: &str) -> Vec<String> {
+    tags(&strip_comments(xml), "Mesh").into_iter().filter_map(|t| attr(t, "File").map(str::to_string)).collect()
+}
+
+/// Maillages hologrammes d'un `.dme` du ciel.
+fn load_sky_meshes(game: &GameData, file: &str) -> Result<Vec<SkyMesh>> {
+    let model = game.load_dme(file)?;
+    let dme = forgelight::dme::Dme::parse(&game.read(file)?)?;
+    let mut out = Vec::new();
+    for (i, m) in model.meshes.iter().enumerate() {
+        if !m.material_definition.to_ascii_lowercase().starts_with("bumprigidhologram") || m.indices.is_empty() {
+            eprintln!("ciel : {file}, maillage {i} ({}) ignoré", m.material_definition);
+            continue;
+        }
+        let Some(texture) = m.diffuse.clone() else { continue };
+        // un matériau par maillage, dans l'ordre
+        let params: Vec<(u32, Vec<f32>)> = dme
+            .materials
+            .get(i)
+            .map(|mat| {
+                mat.params
+                    .iter()
+                    .filter(|p| p.ty == 3 && matches!(p.data.len(), 4 | 8 | 12 | 16))
+                    .map(|p| (p.name_hash, p.data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let get = |name: &str| {
+            let (a, b) = (forgelight::hash::jenkins(name.as_bytes()), forgelight::hash::jenkins(name.to_ascii_uppercase().as_bytes()));
+            params.iter().find(|(h, _)| *h == a || *h == b).map(|(_, v)| v.clone())
+        };
+        let f = |name: &str, d: f32| get(name).and_then(|v| v.first().copied()).filter(|v| v.is_finite()).unwrap_or(d);
+        let c = get("HoloColor").filter(|v| v.len() >= 3).unwrap_or(vec![1.0; 3]);
+        let holo = Holo {
+            color: [c[0], c[1], c[2]],
+            contrast: f("HoloContrast", 1.0),
+            hottness: f("HoloHottness", 1.0),
+            reduce_bloom: f("ReduceBloom", 1.0).max(1e-3),
+            opacity: f("HoloOpacity", 1.0),
+            tiling: [f("HoloTilingRateU", 1.0), f("HoloTilingRateV", 1.0)],
+            scroll: [f("ScrollU", 0.0), f("ScrollV", 0.0)],
+            noise: [f("HoloNoise", 0.0), f("HoloNoiseTiling", 1.0), f("HoloNoiseSpeed", 0.0)],
+            edge: [f("HoloPow", 1.0), f("HoloEdge", 0.0)],
+            scan: [f("HoloScanIntensity", 1.0), f("HoloScanSpacing", 0.0), f("HoloScanSpeed", 0.0)],
+        };
+        let verts = m.vertices.iter().map(|v| SkyVtx { pos: v.position, nrm: v.normal, uv: v.uv }).collect();
+        out.push(SkyMesh { verts, idx: m.indices.clone(), texture, holo });
+    }
+    Ok(out)
 }
 
 /// Correction d'exposition du dôme (`EvComp`, en IL) qui correspond à sa luminosité d'origine
@@ -410,19 +696,24 @@ pub fn fog_at(xml: &str, hour: f32) -> Option<Fog> {
     let fog = section(xml, "Fog");
     let dist = interp(&keyed(fog, "Distribution", &["Density", "Gradient", "Floor"]), hour)?;
     let color = interp(&keyed(fog, "Color", &["R", "G", "B"]), hour).unwrap_or(vec![200.0, 200.0, 200.0]);
-    let range = interp(&keyed(fog, "Range", &["Near", "Far"]), hour).unwrap_or(vec![0.0, 0.0]);
     let fade = interp(&keyed(fog, "FadeRange", &["Near", "Far"]), hour).unwrap_or(vec![2000.0, 3000.0]);
-    // `<Haze>` de `<Post>` (celui de `<Lens>`, sans `Distance`, ne compte pas)
-    let haze = interp(&keyed(section(xml, "Post"), "Haze", &["Strength", "Distance"]), hour).unwrap_or(vec![0.0, 1000.0]);
     Some(Fog {
-        color: [srgb_to_linear(color[0]), srgb_to_linear(color[1]), srgb_to_linear(color[2])],
+        // `g_fogColor` : la couleur du fichier, sur 0..1
+        color: [color[0], color[1], color[2]].map(|v| (v / 255.0).clamp(0.0, 1.0)),
         density: dist[0].max(0.0),
         gradient: dist[1].max(0.0),
         floor: dist[2],
-        start: range[0].max(0.0),
         fade: [fade[0].min(fade[1]), fade[1]],
-        haze: if haze[1] > 0.0 { [haze[0].max(0.0), haze[1]] } else { [0.0, 1000.0] },
+        in_probe: true,
     })
+}
+
+/// Applique [`FOG_OVERRIDES`] au brouillard d'une carte.
+fn fog_override(zone: &str, mut f: Fog) -> Fog {
+    if let Some((_, [density, gradient, floor, near, far])) = FOG_OVERRIDES.iter().find(|(z, _)| z.eq_ignore_ascii_case(zone)) {
+        (f.density, f.gradient, f.floor, f.fade, f.in_probe) = (*density, *gradient, *floor, [*near, *far], false);
+    }
+    f
 }
 
 /// Soleil de la section `<SunLight>` à une heure donnée.
@@ -451,6 +742,28 @@ const SATELLITE_REFERENCE: f32 = 12.0;
 /// Fichiers cités par `<Includes>`.
 pub fn includes(xml: &str) -> Vec<String> {
     tags(section(xml, "Includes"), "Include").into_iter().filter_map(|t| attr(t, "File").map(str::to_string)).collect()
+}
+
+/// Case `uv` d'un astre rendue carrée en pixels dans une texture `w` × `h`.
+///
+/// `amerish_starfield.xml` (et ses variantes sans nom) a repris les cases de
+/// `indar_starfield.xml`, faites pour `indar_planets.dds` (1 024 × 2 048 : 2 colonnes, 4 rangées,
+/// `VScale` 0,25), mais sur `esamir_planets.dds` (1 024 × 1 024 : 2 × 2). Lues telles quelles, le
+/// soleil était la moitié basse de la planète bleue, étirée en « U », bien plus sombre. Sur une
+/// capture du jeu au coucher, le soleil d'Amerish est un disque rond et blanc : la lune blanche
+/// (case 0,5 / 0,5 de 0,5 × 0,5). Les cases d'un astre non carrées en pixels sont donc
+/// recalées en hauteur (décalage et échelle `V` ×2 ici) ; Indar et Esamir ne changent pas. Les
+/// fonds d'étoiles (texture répétée) ne sont pas touchés.
+fn square_cell(uv: [f32; 4], w: u32, h: u32) -> [f32; 4] {
+    let [u0, v0, su, sv] = uv;
+    if su > 1.0 || sv > 1.0 || su <= 0.0 || sv <= 0.0 || w == 0 || h == 0 {
+        return uv;
+    }
+    let k = (su * w as f32) / (sv * h as f32);
+    if (k - 1.0).abs() < 0.01 || v0 * k + sv * k > 1.0 + 1e-4 {
+        return uv;
+    }
+    [u0, v0 * k, su, sv * k]
 }
 
 /// Astres de la section `<Satellites>` à une heure donnée, du plus lointain au plus proche.
@@ -511,11 +824,29 @@ pub fn clouds_at(xml: &str, hour: f32) -> Option<Clouds> {
     Some(Clouds {
         texture,
         weights: [w[0], w[1], w[2], w[3]].map(|v| v.max(0.0)),
-        color: [col[0], col[1], col[2]].map(srgb_to_linear),
-        contrast: one("CumulusContrast", "Power", 1.0).max(0.1),
+        color: [col[0], col[1], col[2]].map(|v| v / 255.0),
+        contrast: one("CumulusContrast", "Power", 2.5).clamp(0.1, 9.9),
+        anim: [one("CumulusAnimationTiling", "Frequency", 1.0), one("CumulusAnimationSpeed", "Speed", 0.0), one("Animation", "Intensity", 0.0)],
+        silver: [one("SilverLining", "Thickness", 1.0), one("SilverLining", "Brightness", 1.0)],
         tiling: [one("CumulusTiling", "Frequency", 3.0), one("StratusTiling", "Frequency", 1.0)],
         scroll: [scroll[0], scroll[1]],
     })
+}
+
+/// Côté du volume de [`noise_volume`].
+pub const NOISE_SIZE: u32 = 64;
+
+/// Bruit 3D du jeu (`perlinNoise3D_Equalized.dds`) : volume 64³ en niveaux de gris (8 bits) et ses
+/// 7 mips, à la suite (64³, 32³ … 1). Les nuages (`g_PerlinNoise3DTexture`) et le vent des plantes
+/// (`FoliageNoiseTexture`) lisent le même.
+pub fn noise_volume(game: &GameData) -> Option<Vec<u8>> {
+    let d = game.read("perlinNoise3D_Equalized.dds").ok()?;
+    let total: usize = (0..7).map(|l| (64usize >> l).pow(3)).sum();
+    if d.len() < 128 + total {
+        return None;
+    }
+    let u = |o: usize| u32::from_le_bytes(d[o..o + 4].try_into().unwrap());
+    (&d[..4] == b"DDS " && (u(12), u(16), u(24), u(88)) == (64, 64, 64, 8)).then(|| d[128..128 + total].to_vec())
 }
 
 /// Textures du dôme d'une carte : (heure, fichier), triées par heure.
@@ -528,10 +859,45 @@ pub fn dome_schedule(xml: &str) -> Vec<(f32, String)> {
     out
 }
 
-/// Texture en vigueur à une heure : la dernière commencée (celle de la veille avant la première).
-pub fn dome_at(schedule: &[(f32, String)], hour: f32) -> Option<&str> {
+/// Fondu du dôme comme le shader `SkyDome` du jeu (`skyLerp`) : texture commencée, suivante et
+/// part de la suivante (0 à l'heure de la première, 1 à celle de la seconde).
+pub fn dome_lerp(schedule: &[(f32, String)], hour: f32) -> Option<(&str, &str, f32)> {
     let hour = hour.rem_euclid(24.0);
-    schedule.iter().rev().find(|(h, _)| *h <= hour).or(schedule.last()).map(|(_, f)| f.as_str())
+    let (first, last) = (schedule.first()?, schedule.last()?);
+    let (a, b, ha, hb) = match schedule.iter().position(|k| k.0 > hour) {
+        Some(0) => (last, first, last.0 - 24.0, first.0),
+        Some(i) => (&schedule[i - 1], &schedule[i], schedule[i - 1].0, schedule[i].0),
+        None => (last, first, last.0, first.0 + 24.0),
+    };
+    let t = if hb > ha { ((hour - ha) / (hb - ha)).clamp(0.0, 1.0) } else { 0.0 };
+    Some((a.1.as_str(), b.1.as_str(), t))
+}
+
+/// Mélange de deux dômes comme `SkyDome` : couleur (lue en sRGB, donc linéaire) et alpha (exposant
+/// HDR) interpolés avant le décodage 2^(16 a − 8). L'`EvComp` de chaque texture, ajouté à son
+/// alpha (÷ 16) dans le shader, s'interpole de même : il reste dans `dome_exposure`.
+fn blend_domes(a: &dds::Image, b: &dds::Image, t: f32) -> Result<dds::Image> {
+    let (a, b) = (a.to_rgba()?, b.to_rgba()?);
+    let (w, h) = (a.width as usize, a.height as usize);
+    let (bw, bh) = (b.width as usize, b.height as usize);
+    let enc = |v: f32| {
+        let v = v.clamp(0.0, 1.0);
+        let s = if v <= 0.003_130_8 { v * 12.92 } else { 1.055 * v.powf(1.0 / 2.4) - 0.055 };
+        (s * 255.0).round() as u8
+    };
+    let mut px = vec![0u8; w * h * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let pa = &a.mips[0][(y * w + x) * 4..][..4];
+            let pb = &b.mips[0][((y * bh / h) * bw + x * bw / w) * 4..][..4];
+            let o = &mut px[(y * w + x) * 4..][..4];
+            for k in 0..3 {
+                o[k] = enc(srgb_to_linear(pa[k] as f32) * (1.0 - t) + srgb_to_linear(pb[k] as f32) * t);
+            }
+            o[3] = (pa[3] as f32 * (1.0 - t) + pb[3] as f32 * t).round() as u8;
+        }
+    }
+    Ok(dds::Image::rgba(w as u32, h as u32, vec![px]))
 }
 
 /// Lit le ciel d'une carte à une heure donnée (ciel d'Indar si la carte n'a pas le sien).
@@ -539,8 +905,17 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     let (xml, offset, [night_dome, night_horizon, night_astres]) = sky_xml(game, zone).with_context(|| format!("pas de ciel pour {zone}"))?;
     let hour = (hour + offset).rem_euclid(24.0);
     let noon = (DEFAULT_HOUR + offset).rem_euclid(24.0);
-    let file = dome_at(&dome_schedule(&xml), hour).with_context(|| format!("pas de dôme pour {zone}"))?.to_string();
-    let image = game.load_texture(&file).with_context(|| format!("ciel de {zone}"))?;
+    let schedule = dome_schedule(&xml);
+    let (file, next, t) = dome_lerp(&schedule, hour).with_context(|| format!("pas de dôme pour {zone}"))?;
+    let file = file.to_string();
+    let mut image = game.load_texture(&file).with_context(|| format!("ciel de {zone}"))?;
+    // fondu vers la texture suivante (`skyLerp` du jeu)
+    if t > 1e-3 && !next.eq_ignore_ascii_case(&file) {
+        match game.load_texture(next).and_then(|b| blend_domes(&image, &b, t)) {
+            Ok(m) => image = m,
+            Err(e) => eprintln!("ciel de {zone} : {next} : {e:#}"),
+        }
+    }
     // astres et nuages : dans les fichiers inclus
     let extra: String = includes(&xml)
         .iter()
@@ -548,10 +923,36 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         .map(|d| String::from_utf8_lossy(&d).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
-    let mut satellites = satellites_at(&extra, hour);
+    // astres des fichiers inclus, puis ceux du ciel lui-même (« nébuleuse » du ciel live d'Indar) :
+    // une seule section `<Satellites>` est lue, les deux y sont fusionnées
+    let own = section(&xml, "Satellites");
+    let mut satellites = if own.is_empty() {
+        satellites_at(&extra, hour)
+    } else {
+        satellites_at(&format!("<Satellites>{}\n{own}</Satellites>", section(&extra, "Satellites")), hour)
+    };
     let clouds = clouds_at(&extra, hour);
+    let mut meshes: Vec<SkyMesh> = Vec::new();
+    let mesh_opacity = night_part(&xml, hour);
+    // (le jour, ni maillage ni texture à charger)
+    for f in mesh_files(&xml).into_iter().filter(|_| mesh_opacity > 0.0) {
+        match load_sky_meshes(game, &f) {
+            Ok(m) => meshes.extend(m),
+            Err(e) => eprintln!("ciel de {zone} : {f} : {e:#}"),
+        }
+    }
+    let holo_noise = if meshes.is_empty() {
+        None
+    } else {
+        game.load_texture("noise.dds").and_then(|i| i.to_rgba()).map_err(|e| eprintln!("ciel de {zone} : noise.dds : {e:#}")).ok()
+    };
     let mut textures: Vec<(String, dds::Image)> = Vec::new();
-    let names: Vec<String> = satellites.iter().map(|s| s.texture.clone()).chain(clouds.iter().map(|c| c.texture.clone())).collect();
+    let names: Vec<String> = satellites
+        .iter()
+        .map(|s| s.texture.clone())
+        .chain(clouds.iter().map(|c| c.texture.clone()))
+        .chain(meshes.iter().map(|m| m.texture.clone()))
+        .collect();
     for name in names {
         if textures.iter().any(|(n, _)| n.eq_ignore_ascii_case(&name)) {
             continue;
@@ -563,9 +964,15 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     }
     let loaded = |t: &str| textures.iter().any(|(n, _)| n.eq_ignore_ascii_case(t));
     satellites.retain(|s| loaded(&s.texture));
+    for s in &mut satellites {
+        if let Some((_, img)) = textures.iter().find(|(n, _)| n.eq_ignore_ascii_case(&s.texture)) {
+            s.uv = square_cell(s.uv, img.width, img.height);
+        }
+    }
+    meshes.retain(|m| loaded(&m.texture));
     let mut clouds = clouds.filter(|c| loaded(&c.texture));
     let grading = grading_at(game, &xml, hour);
-    // ciel de nuit assombri : dôme et son horizon (brouillard, voile), nuages ; astres à part
+    // ciel de nuit assombri : dôme et son horizon (brouillard), nuages ; astres à part
     let k = night_sky_scale(&xml, hour, noon, night_dome);
     let ks = night_sky_scale(&xml, hour, noon, night_astres);
     let horizon_lift = night_sky_scale(&xml, hour, noon, night_horizon) / k.max(1e-4);
@@ -576,32 +983,57 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         c.color = c.color.map(|v| v * k);
     }
     let dome_exposure = dome_exposure_with_noon(&xml, hour, noon) * k;
-    Ok(Sky { file, image, fog: fog_at(&xml, hour), sun: sun_at(&xml, hour), satellites, clouds, textures, grading, dome_exposure, night_air: k, horizon_lift })
+    let probe_s = section(&xml, "Probe");
+    let probe = tags(probe_s, "ColorMap")
+        .first()
+        .and_then(|t| attr(t, "File"))
+        .map(|c| (c.to_string(), tags(probe_s, "NormalMap").first().and_then(|t| attr(t, "File")).map(str::to_string)));
+    Ok(Sky {
+        file,
+        image,
+        fog: fog_at(&xml, hour).map(|f| fog_override(zone, f)),
+        sun: sun_at(&xml, hour),
+        satellites,
+        clouds,
+        textures,
+        grading,
+        dome_exposure,
+        night_air: k,
+        lamp_night: lamp_night(&xml, hour, noon),
+        horizon_lift,
+        probe,
+        meshes,
+        mesh_opacity,
+        holo_noise,
+        lens: lens_of(&xml),
+        env: None,
+    })
 }
 
-/// Fichier de ciel d'une carte, son décalage horaire et sa luminosité de nuit (voir
-/// [`LIVE_SKIES`]) ; ciel d'Indar si
-/// la carte n'a pas le sien.
 /// Balancement des plantes de la carte : `<Wind><Sway …/>` de son ciel (« Flora Wind » ; le
-/// `<Wind X Y Z Scale>` qui l'entoure est le vent des particules). Le shader du jeu n'est pas
-/// dans les archives : le studio s'en sert ainsi (voir `sway_offset` dans `render.rs`) :
-/// des fronts de rafales espacés de `spacing` m avancent à `speed` m/s et penchent les plantes,
-/// `smoothing` adoucit (> 1) ou durcit (< 1) les rafales, `boil` fait frémir les feuilles et
-/// `strength` règle l'amplitude. Indar, Amerish, Hossin : 90 m, 14 m/s, force 1,09 ; Esamir :
-/// 150 m, 30 m/s, force 1 ; VR : frémissement 0,2.
+/// `<Wind X Y Z Scale>` qui l'entoure est le vent des particules). Réglages des shaders de
+/// plantes du jeu (`floraModelInstanced`, `FoliageInstanced`, `TrunkInstanced`, désassemblés ;
+/// voir `sway_offset` dans `render.rs`) : un bruit 3D (`perlinNoise3D_Equalized.dds`) lu
+/// aux coordonnées monde du sommet / `spacing` (étirées selon `wavefront` et la direction
+/// `dir`, en degrés), défilant à `speed` m/s dans la direction du vent et de `boil` par
+/// seconde en hauteur, adouci par le niveau de mip `smoothing` ; `strength` règle l'amplitude.
+/// Indar, Amerish, Hossin : 90 m, front ×4, 14 m/s, 180°, force 1,09 ; Esamir : 150 m, front
+/// ×1,2, 30 m/s, force 1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Sway {
     pub spacing: f32,
+    pub wavefront: f32,
     pub speed: f32,
     pub boil: f32,
     pub smoothing: f32,
     pub strength: f32,
+    pub dir: f32,
 }
 
 impl Default for Sway {
     /// valeurs d'Indar, d'Amerish et d'Hossin
     fn default() -> Self {
-        Self { spacing: 90.0, speed: 14.0, boil: 0.049, smoothing: 1.481, strength: 1.091 }
+        Self { spacing: 90.0, wavefront: 4.0, speed: 14.0, boil: 0.049, smoothing: 1.481, strength: 1.091, dir: 180.0 }
     }
 }
 
@@ -614,10 +1046,12 @@ fn parse_sway(xml: &str) -> Option<Sway> {
     let d = Sway::default();
     Some(Sway {
         spacing: f("Spacing", d.spacing),
+        wavefront: f("WavefrontScale", d.wavefront),
         speed: f("Speed", d.speed),
         boil: f("Boil", d.boil),
         smoothing: f("Smoothing", d.smoothing),
         strength: f("Strength", d.strength),
+        dir: f("Dir", d.dir),
     })
 }
 
@@ -626,6 +1060,21 @@ pub fn sway(game: &GameData, zone: &str) -> Sway {
     sky_xml(game, zone).and_then(|(xml, ..)| parse_sway(&xml)).unwrap_or_default()
 }
 
+/// Vent des particules de la carte (m/s) : `<Wind X Y Z Scale>` de son ciel ; celui d'Indar s'il n'en
+/// donne pas.
+pub fn particle_wind(game: &GameData, zone: &str) -> [f32; 3] {
+    sky_xml(game, zone).and_then(|(xml, ..)| parse_wind(&xml)).unwrap_or([2.099, 0.0, 0.0])
+}
+
+fn parse_wind(xml: &str) -> Option<[f32; 3]> {
+    let tag = tags(xml, "Wind").first()?.replace(" =", "=");
+    let f = |n: &str| attr(&tag, n).and_then(|v| v.trim().parse::<f32>().ok()).filter(|v| v.is_finite());
+    let k = f("Scale")?;
+    Some([f("X").unwrap_or(1.0) * k, f("Y").unwrap_or(0.0) * k, f("Z").unwrap_or(0.0) * k])
+}
+
+/// Fichier de ciel d'une carte, son décalage horaire et sa luminosité de nuit (voir
+/// [`LIVE_SKIES`]) ; ciel d'Indar si la carte n'a pas le sien.
 fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 3])> {
     let text = |d: Vec<u8>| String::from_utf8_lossy(&d).into_owned();
     let valid = |x: &String| !dome_schedule(x).is_empty();
@@ -667,12 +1116,14 @@ mod tests {
         let s = dome_schedule(XML);
         assert_eq!(s.len(), 5, "les textures hors <Dome> sont ignorées");
         assert_eq!(s[4], (22.5, "sky_Indar_Dome_00.tga".into()));
-        assert_eq!(dome_at(&s, 13.0), Some("sky_Indar_Dome_1200.tga"));
-        assert_eq!(dome_at(&s, 4.0), Some("sky_Indar_Dome_600.tga"));
-        assert_eq!(dome_at(&s, 21.5), Some("sky_Indar_Dome_1600.tga"));
-        assert_eq!(dome_at(&s, 23.9), Some("sky_Indar_Dome_00.tga"));
-        assert_eq!(dome_at(&s, 24.0 + 13.0), Some("sky_Indar_Dome_1200.tga"));
-        assert_eq!(dome_at(&[], 12.0), None);
+        // fondu `skyLerp` : vers la suivante, la veille avant la première
+        assert_eq!(dome_lerp(&s, 13.0), Some(("sky_Indar_Dome_1200.tga", "sky_Indar_Dome_1600.tga", 6.0 / 14.0)));
+        assert_eq!(dome_lerp(&s, 2.0), Some(("sky_Indar_Dome_00.tga", "sky_Indar_Dome_600.tga", 0.5)));
+        let (a, b, t) = dome_lerp(&s, 23.25).unwrap();
+        assert_eq!((a, b), ("sky_Indar_Dome_00.tga", "sky_Indar_Dome_00.tga"));
+        assert!((t - 0.75 / 1.5).abs() < 1e-5);
+        assert_eq!(dome_lerp(&s, 24.0 + 13.0), dome_lerp(&s, 13.0));
+        assert_eq!(dome_lerp(&[], 12.0), None);
         // EvComp interpolé : 21 h → +2 IL ; 14 h (entre 7 h, −2, et 21 h, +2) → 0 IL
         assert!((dome_exposure_at(XML, 21.0) - 2f32.powf(2.0 - DOME_EV_REFERENCE)).abs() < 1e-4);
         assert!((dome_exposure_at(XML, 14.0) - 2f32.powf(-DOME_EV_REFERENCE)).abs() < 1e-4);
@@ -691,8 +1142,8 @@ mod tests {
     fn schedule_unsorted_starts_late() {
         // la première texture commence après minuit : avant elle, c'est celle de la veille
         let s = dome_schedule(r#"<Dome><Texture Time="6:00" File="a.tga"/><Texture Time="20:00" File="b.tga"/></Dome>"#);
-        assert_eq!(dome_at(&s, 2.0), Some("b.tga"));
-        assert_eq!(dome_at(&s, 6.0), Some("a.tga"));
+        assert_eq!(dome_lerp(&s, 1.0), Some(("b.tga", "a.tga", 0.5)));
+        assert_eq!(dome_lerp(&s, 6.0), Some(("a.tga", "b.tga", 0.0)));
     }
 
     #[test]
@@ -725,9 +1176,13 @@ mod tests {
     fn fog() {
         let f = fog_at(XML, 13.0).unwrap();
         assert!((f.density - 0.00085).abs() < 1e-7 && f.floor == 50.0 && f.gradient == 0.004);
-        assert_eq!((f.start, f.fade), (100.0, [2200.0, 2500.0]));
-        assert!(f.color[0] > f.color[1] && f.color[1] > f.color[2], "{:?}", f.color);
-        assert_eq!(f.haze, [0.5, 1075.0], "voile de <Post>, pas celui de <Lens>");
+        assert_eq!(f.fade, [2200.0, 2500.0]);
+        // couleur du fichier / 255, sans décodage sRGB
+        assert!((f.color[0] - 240.0 / 255.0).abs() < 1e-5 && (f.color[2] - 50.0 / 255.0).abs() < 1e-5, "{:?}", f.color);
+        // Hossin : densité et fondu remplacés, hors de la sonde ; les autres cartes inchangées
+        let h = fog_override("hossin", f.clone());
+        assert_eq!((h.density, h.gradient, h.floor, h.fade, h.in_probe), (0.015, 0.012, 0.0, [2000.0, 5000.0], false));
+        assert_eq!(fog_override("Indar", f.clone()), f);
         // 21 h : à mi-chemin entre 19 h et 23 h
         let f = fog_at(XML, 21.0).unwrap();
         assert!((f.density - 0.001175).abs() < 1e-7 && (f.floor - 125.0).abs() < 1e-4, "{f:?}");
@@ -815,6 +1270,7 @@ mod tests {
         let c = clouds_at(xml, 12.0).unwrap();
         assert_eq!(c.weights, [0.1, 0.2, 0.0, 0.1]);
         assert_eq!((c.contrast, c.color), (2.0, [1.0, 0.0, 0.0]));
+        assert_eq!((c.anim, c.silver), ([1.0, 0.0, 0.0], [1.0, 1.0]));
         assert_eq!(clouds_at("<Sky/>", 12.0), None);
     }
 
@@ -823,8 +1279,51 @@ mod tests {
         let xml = r#"<Sky><Wind X="1.0" Y="0.0" Z="0.0" Scale="2.5"> <!-- Particle Wind -->
 		<Sway Spacing="90" WavefrontScale="4" Speed ="16" Boil="0.2" Dir="180" Smoothing="1" Strength="1.3"/> <!-- Flora Wind -->
 	</Wind></Sky>"#;
-        assert_eq!(parse_sway(xml), Some(Sway { spacing: 90.0, speed: 16.0, boil: 0.2, smoothing: 1.0, strength: 1.3 }));
+        assert_eq!(parse_sway(xml), Some(Sway { spacing: 90.0, wavefront: 4.0, speed: 16.0, boil: 0.2, smoothing: 1.0, strength: 1.3, dir: 180.0 }));
         assert_eq!(parse_sway("<Sky></Sky>"), None);
+    }
+
+    #[test]
+    fn square_cells() {
+        // cases d'Indar (atlas 1:2) sur l'atlas carré d'Esamir : recalées
+        assert_eq!(square_cell([0.5, 0.25, 0.5, 0.25], 1024, 1024), [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(square_cell([0.5, 0.0, 0.5, 0.25], 1024, 1024), [0.5, 0.0, 0.5, 0.5]);
+        // déjà carrées, ou fond d'étoiles répété : inchangées
+        assert_eq!(square_cell([0.5, 0.25, 0.5, 0.25], 1024, 2048), [0.5, 0.25, 0.5, 0.25]);
+        assert_eq!(square_cell([0.5, 0.5, 0.5, 0.5], 1024, 1024), [0.5, 0.5, 0.5, 0.5]);
+        assert_eq!(square_cell([0.0, 0.0, 8.0, 8.0], 512, 512), [0.0, 0.0, 8.0, 8.0]);
+    }
+
+    #[test]
+    fn sky_meshes() {
+        let xml = r#"<Sky><Transition Time="0.14" />
+	<Mesh File="Objects_Esamir_Sky_Aurora_LOD0.dme"/>
+    <!-- <Mesh File="Objects_Esamir_Sky_Storm_LOD0.dme"/>	 --></Sky>"#;
+        assert_eq!(mesh_files(xml), ["Objects_Esamir_Sky_Aurora_LOD0.dme"]);
+        assert!(mesh_files("<Sky/>").is_empty());
+        // heures d'Esamir : nuit de 20 h à 5 h, fondus de 5 h à 6 h et de 19 h à 20 h
+        let tod = r#"<TimeOfDay><Dawn StartTime="5:00" /><Day StartTime="6:00" />
+            <Dusk StartTime="19:00" /><Night StartTime="20:00" /></TimeOfDay>"#;
+        for (h, want) in [(0.0, 1.0), (22.0, 1.0), (4.9, 1.0), (5.5, 0.5), (13.0, 0.0), (19.25, 0.25), (20.0, 1.0), (6.0, 0.0)] {
+            assert!((night_part(tod, h) - want).abs() < 1e-4, "{h} h : {}", night_part(tod, h));
+        }
+        assert_eq!(night_part("<Sky/>", 13.0), 1.0);
+    }
+
+    /// Auréole : soleil bas seulement, la plus forte vers le soleil, étalée en azimut.
+    #[test]
+    fn aureole() {
+        assert_eq!(lens_of(XML), Some(Lens { sun_str: 0.03 }));
+        assert_eq!(lens_of(r#"<Lens Enabled="false"><Haze SunStr=".03"/></Lens>"#), None);
+        assert_eq!(lens_of("<Sky><Post/></Sky>"), None);
+        assert!(low_sun(0.0) == 1.0 && low_sun(30.0) < 0.03 && low_sun(-8.0) == 0.0);
+        let dir = |az: f32, el: f32| {
+            let (a, e) = (az.to_radians(), el.to_radians());
+            [e.cos() * a.sin(), e.sin(), e.cos() * a.cos()]
+        };
+        let p = |az, el| aureole_profile(dir(az, el), dir(170.0, 5.0), GLARE[1], GLARE[2]);
+        assert!((p(170.0, 5.0) - 1.0).abs() < 1e-4);
+        assert!(p(-160.0, 5.0) > p(170.0, 35.0), "plus large en azimut qu'en hauteur");
     }
 
     #[test]

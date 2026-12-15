@@ -65,7 +65,8 @@ pub struct ZoneObject {
 /// terminées par 0 : `PointLight_…`, `White`, `WarmLight`, `blue_ampstationlegs`…), type (u16 :
 /// 1 ponctuelle, 2 projecteur), 3 octets à 0, position et rotation (2 × 4 f32 : x, y, z, 1 ;
 /// lacet, tangage, roulis, 1, en radians comme les objets), portée (m) et intensité (2 × f32), couleur (4 octets A, R, V, B), 5 octets (le premier à 1 sur quelques lumières), cône
-/// (4 f32 : angles intérieur et extérieur en radians, angle entier, puis exposant ; valeurs par
+/// (4 f32 : angles entiers intérieur et extérieur en radians, exposant de la chute vers le bord
+/// (`g_falloff_power` du shader `spotLight`, 1 à 3,5, 2,1 le plus souvent), puis 0 ; valeurs par
 /// défaut π/4, π/3, 1 sur les ponctuelles), une chaîne (vide) et un identifiant (u32). Relu
 /// sur Amerish : 7 166 lumières, la section finit exactement où commence la suivante.
 #[derive(Clone, Debug)]
@@ -79,13 +80,17 @@ pub struct Light {
     pub rotation: Vec3,
     /// portée (m)
     pub range: f32,
-    /// second nombre après la portée : suit la taille de la lampe (0,12 pour un voyant, 1 pour une
-    /// lampe d'arche, 2,8 à 4 pour un grand projecteur), lu comme son intensité
+    /// second nombre après la portée : intensité (de 0,01 à 32), multipliée par la couleur pour
+    /// le `g_color` des shaders `pointLight` / `spotLight`
     pub inner_range: f32,
     /// couleur (sRGB 0..255)
     pub color: [u8; 3],
-    /// cône du projecteur : angles entiers intérieur et extérieur (radians), exposant
+    /// cône du projecteur : angles entiers intérieur et extérieur (radians), exposant de la chute
+    /// vers le bord (`g_falloff_power`)
     pub cone: [f32; 3],
+    /// projette une ombre : 1er des 5 octets après la couleur. Mis seulement sur des projecteurs
+    /// (de 0 à 30 par carte), les seules lampes que le jeu ombre (`g_spotLightShadowTexture`)
+    pub shadow: bool,
     pub id: u32,
 }
 
@@ -111,7 +116,8 @@ fn parse_lights(r: &mut Reader, end: usize) -> Result<Vec<Light>> {
         let range = r.f32()?;
         let inner_range = r.f32()?;
         let c = r.take(4)?;
-        r.take(5)?;
+        let flags = r.take(5)?;
+        let shadow = flags[0] == 1;
         let cone = r.vec4()?;
         r.cstr()?;
         let id = r.u32()?;
@@ -125,6 +131,7 @@ fn parse_lights(r: &mut Reader, end: usize) -> Result<Vec<Light>> {
             inner_range,
             color: [c[1], c[2], c[3]],
             cone: [cone[0], cone[1], cone[2]],
+            shadow,
             id,
         });
     }
@@ -147,6 +154,9 @@ pub struct Eco {
     /// répétitions de la texture de détail sur une tuile de 64 m
     pub detail_repeat: u32,
     pub blend_strength: f32,
+    /// spéculaire min, max, lissé min, max (`specMinMax` du shader de terrain : R et G de la
+    /// texture `_sbny` ramenés à ces bornes)
+    pub spec_min_max: [f32; 4],
     /// matériau physique (`grass`, `rockgrey`…)
     pub physics: String,
     /// couches de flore posées sur cet écosystème (instances dans les `.cnk0`)
@@ -211,7 +221,7 @@ fn parse_ecos(r: &mut Reader, end: usize) -> Result<Vec<Eco>> {
         let spec_blend_ny = r.cstr()?;
         let detail_repeat = r.u32()?;
         let blend_strength = r.f32()?;
-        r.take(16)?;
+        let spec_min_max = [r.f32()?, r.f32()?, r.f32()?, r.f32()?];
         let physics = r.cstr()?;
         let layers = r.u32()? as usize;
         anyhow::ensure!(layers <= 256, "{layers} couches de flore");
@@ -238,7 +248,7 @@ fn parse_ecos(r: &mut Reader, end: usize) -> Result<Vec<Eco>> {
                 tints,
             });
         }
-        ecos.push(Eco { index, name, color_nx, spec_blend_ny, detail_repeat, blend_strength, physics, flora });
+        ecos.push(Eco { index, name, color_nx, spec_blend_ny, detail_repeat, blend_strength, spec_min_max, physics, flora });
     }
     anyhow::ensure!(r.p == end, "écosystèmes : fin à {:#x}, attendue à {end:#x}", r.p);
     Ok(ecos)

@@ -42,12 +42,14 @@ struct Globals {
     // qualité : x rayon du filtrage des ombres (texels), y luminosité, z biais de mip des
     // textures, w filtrage bicubique des gros plans
     quality: vec4<f32>,
-    // brouillard : x actif, y densité (par m), z décroissance avec l'altitude (par m), w plancher (y du studio)
+    // brouillard du jeu : x actif, y `g_fogDensity` (par m), z `g_fogGradient` (par m), w
+    // `g_fogFloor` (y du studio)
     fog: vec4<f32>,
-    // x distance où il commence, y et z distances où le décor se fond dans le ciel ; w : le dôme
-    // près de l'horizon, relativement au zénith (nuit d'Amerish ; 0 ou 1 : tel quel)
+    // x distance où le brouillard cesse de s'épaissir (m, milieu de `FadeRange`), y et z distances
+    // où le décor se fond dans le ciel ; w : le dôme près de l'horizon, relativement au zénith
+    // (nuit d'Amerish ; 0 ou 1 : tel quel)
     fog2: vec4<f32>,
-    // couleur propre du brouillard (rgb) et sa part face à la couleur de l'horizon (a)
+    // `g_fogColor` (rgb, 0..1)
     fog_color: vec4<f32>,
     // ombres des personnages : projection du soleil cadrée sur eux seuls, couche 0
     char_vp: mat4x4<f32>,
@@ -59,10 +61,14 @@ struct Globals {
     // rayons du soleil : x densité de l'air (par m, 0 = coupés), y portée (m), z anisotropie de
     // la diffusion, w nombre de pas
     vol: vec4<f32>,
-    // voile de l'air (`<Haze>` du jeu) : x force (0 = aucun ; part voilée au loin et dans le
-    // ciel : 1 − exp(−force)), y distance caractéristique (m) ; z force du halo du soleil ;
-    // w luminosité du dôme (`EvComp` du jeu à l'heure du ciel, 0 = sans ciel de carte)
-    haze: vec4<f32>,
+    // ciel de la carte : x 1 s'il a une auréole, y unité de l'image du jeu dans celle du studio
+    // (point blanc / 12), z saturation du terrain, w luminosité du dôme (`EvComp` du jeu à l'heure
+    // du ciel, 0 = sans ciel de carte)
+    skyp: vec4<f32>,
+    // auréole du soleil : couleur de la queue (rgb), largeur en hauteur (radians) ; couleur du
+    // centre, largeur en azimut
+    glow: vec4<f32>,
+    glow_core: vec4<f32>,
     // sillages des personnages dans l'eau (voir `wake.rs`) : x nombre de personnages
     wake_n: vec4<f32>,
     // par personnage : centre (x, z), rayon d'effet (m), hauteur de l'eau
@@ -76,10 +82,13 @@ struct Globals {
     // par lumière, 3 vec4 : position, portée (m) ; couleur × force (linéaire), cosinus du demi-angle
     // intérieur (−2 : ponctuelle) ; direction du faisceau, cosinus du demi-angle extérieur
     lights: array<vec4<f32>, 384>,
-    // balancement des plantes (voir `sway_offset`) : direction du vent (x, z), amplitude (0 : sans),
-    // temps (s) ; espacement des rafales (m), leur vitesse (m/s), frémissement, lissage
+    // balancement des plantes (voir `sway_offset`) : défilement du bruit (x, hauteur, z, en
+    // périodes), force (0 : sans) ; espacement (m), front, direction (rad), niveau de mip
     sway: vec4<f32>,
     sway2: vec4<f32>,
+    // taille de l'image (pixels) ; z : part de l'ombre du décor comptée dans la brume (0 à 1),
+    // w : jusqu'où le rayon y est suivi (m)
+    screen: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var t_env: texture_2d<f32>;
@@ -87,12 +96,40 @@ struct Globals {
 // couche 0 : personnages seuls (cadrage serré) ; couche 1 : décor (zone large)
 @group(0) @binding(3) var t_shadow: texture_depth_2d_array;
 @group(0) @binding(4) var s_shadow: sampler_comparison;
-// dôme du ciel de la carte (même repère que le panorama d'ambiance)
+// dôme du ciel de la carte (colonne u = cap / 360°, voir `sky_color`)
 @group(0) @binding(5) var t_sky: texture_2d<f32>;
+// sonde du ciel de la carte (`environment::from_sky`), même repère que le panorama d'ambiance
+@group(0) @binding(6) var t_probe: texture_2d<f32>;
+// bruit 3D du jeu (`perlinNoise3D_Equalized`) : vent des plantes, nuages
+@group(0) @binding(7) var t_noise3: texture_3d<f32>;
+@group(0) @binding(8) var s_noise3: sampler;
 
+// Dôme du ciel. Colonne u = cap / 360° (cap du soleil des `<SunLight>`, `atan2(x, z)`) : les
+// lueurs d'aube et de coucher peintes dans les dômes y tombent sous le soleil (Indar : coucher à
+// u = 0,49 pour un cap de 176°, aube à u = 0,01 ; Esamir : aube à u = 0,89 pour −40° ; Amerish
+// live : coucher à u = 0,55 pour ~190°). Avec u = cap / 360° + 0,5, elles se levaient à l'opposé
+// du soleil. La texture boucle en u (cap négatif : u négatif).
 fn sky_color(d: vec3<f32>) -> vec3<f32> {
-    let uv = vec2<f32>(atan2(d.x, d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415927);
-    return textureSampleLevel(t_sky, s_env, uv, 0.0).rgb * g.quality.y * dome_exposure() * horizon_lift(d.y);
+    let uv = vec2<f32>(atan2(d.x, d.z) / 6.2831853, acos(clamp(d.y, -1.0, 1.0)) / 3.1415927);
+    let dome = textureSampleLevel(t_sky, s_env, uv, 0.0).rgb * dome_exposure() * horizon_lift(d.y);
+    return (dome + sun_aureole(d)) * g.quality.y;
+}
+
+// Auréole du soleil bas dans le ciel (`<Lens><Haze SunStr>`, approximation calée sur une capture
+// du jeu, voir `sky::Sky::aureole`) : couleur (de la queue vers le centre) × profil elliptique
+// (`sky::aureole_profile`)
+fn sun_aureole(d: vec3<f32>) -> vec3<f32> {
+    if (g.skyp.x < 0.5) { return vec3<f32>(0.0); }
+    let s = normalize(-g.light_dir.xyz);
+    let ed = asin(clamp(d.y, -1.0, 1.0));
+    let es = asin(clamp(s.y, -1.0, 1.0));
+    var daz = atan2(d.x, d.z) - atan2(s.x, s.z);
+    daz -= round(daz / 6.2831853) * 6.2831853;
+    let x = daz * cos((ed + es) * 0.5) / max(g.glow_core.w, 1e-4);
+    let y = (ed - es) / max(g.glow.w, 1e-4);
+    let k0 = 1.0 / (1.0 + x * x + y * y);
+    let k = k0 * k0;
+    return mix(g.glow.rgb, g.glow_core.rgb, k) * k;
 }
 
 // lampes et projecteurs du décor (lumières placées de la carte) : diffus et reflet, atténués
@@ -105,13 +142,28 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
         let a = g.lights[k * 3u];
         let d = a.xyz - p;
         let dist = length(d);
-        if (dist >= a.w) { continue; }
+        let range = abs(a.w);
+        if (dist >= range) { continue; }
         let b = g.lights[k * 3u + 1u];
         let s = g.lights[k * 3u + 2u];
         let l = d / max(dist, 1e-3);
-        var att = 1.0 - dist / a.w;
+        var att = 1.0 - dist / range;
         att = att * att;
-        if (b.w > -1.5) {
+        if (a.w < 0.0) {
+            // lumière d'effet : atténuation des shaders `pointLight` et `spotLight` du jeu (1/d²
+            // ramené à 0 au bout de la portée, × portée), et rebond sans direction la nuit
+            let ir = 1.0 / max(range, 1.1);
+            let fill = att * g.light_n.y;
+            att = min(max((1.0 / max(dist * dist, 1e-4) - ir * ir) / (1.0 - ir * ir), 0.0) / ir, 9999.0);
+            var reach = 1.0;
+            if (b.w > -1.5) {
+                // (la longueur de la direction porte l'exposant du faisceau)
+                let e = max(length(s.xyz), 1e-3);
+                reach = pow(clamp((dot(-l, s.xyz / e) - s.w) / max(b.w - s.w, 1e-4), 0.0, 1.0), e);
+            }
+            att = att * reach;
+            acc = acc + b.rgb * kd * (fill * reach);
+        } else if (b.w > -1.5) {
             att = att * smoothstep(s.w, b.w, dot(-l, s.xyz));
         }
         let ndl = max(dot(n, l), 0.0);
@@ -133,47 +185,132 @@ fn horizon_lift(y: f32) -> f32 {
 
 // luminosité du dôme à l'heure du ciel (`EvComp` du jeu) ; 1 sans ciel de carte
 fn dome_exposure() -> f32 {
-    return select(1.0, g.haze.w, g.haze.w > 0.0);
+    return select(1.0, g.skyp.w, g.skyp.w > 0.0);
 }
 
-// Brouillard en hauteur : densité constante sous le plancher, décroissance exponentielle
-// au-dessus, intégrée le long du rayon. Au loin, le décor se fond dans le ciel, là où le
-// terrain s'arrête.
+// Brouillard du jeu (shader `fog`, désassemblé par PlanetSideLocal) : couleur tirée de la sonde du
+// ciel dans la direction du regard (plus floue pour les canaux peu saturés de `g_fogColor`) et
+// diffusion du soleil selon l'angle, le tout à la luminosité de `g_fogColor` ; densité en hauteur
+// intégrée le long du rayon (`Density`, `Gradient`, `Floor`), distance bornée au milieu de
+// `FadeRange`.
+struct FogParts {
+    // soleil diffusé et lumière du ciel, à la luminosité de `g_fogColor`
+    sun: vec3<f32>,
+    sky: vec3<f32>,
+    // opacité, épaisseur optique, distance comptée (bornée)
+    f: f32,
+    od: f32,
+    dist: f32,
+};
+
+// sonde du ciel à la hauteur `h` (sinus de l'élévation) dans l'azimut de `d`
+fn probe_radiance_h(d: vec3<f32>, h: f32, lod: f32) -> vec3<f32> {
+    let u = atan2(d.x, d.z) / 6.2831853 + 0.5;
+    let v = acos(clamp(h, -1.0, 1.0)) / 3.1415927;
+    return textureSampleLevel(t_probe, s_env, vec2<f32>(u, v), lod).rgb;
+}
+
+fn fog_parts(dir: vec3<f32>, dist0: f32) -> FogParts {
+    // couleur
+    let fc = clamp(g.fog_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+    let chroma = fc - vec3<f32>(min(fc.r, min(fc.g, fc.b)));
+    let lum = dot(fc, vec3<f32>(0.299, 0.587, 0.114));
+    // niveaux du jeu (`log2(32 (chroma + 1)) − 2`) sur sa sonde de 256 px de large ; celle du
+    // studio en fait 512 (`environment::from_sky`), d'où un niveau de plus
+    let lod = log2(32.0 * (chroma + vec3<f32>(1.0))) - 1.0;
+    // le jeu lit aussi chaque canal plus près de l'horizon (`SampleSkyProbe`, fog.fx) : hauteur ×
+    // (0,75 − chroma / 4), même azimut
+    let hy = vec3<f32>(dir.y) * (vec3<f32>(0.75) - chroma * 0.25);
+    let probe = vec3<f32>(probe_radiance_h(dir, hy.r, lod.r).r, probe_radiance_h(dir, hy.g, lod.g).g, probe_radiance_h(dir, hy.b, lod.b).b);
+    let ca = dot(dir, normalize(-g.light_dir.xyz));
+    let a8 = pow(max(ca * 0.5 + 0.5, 0.0), 8.0);
+    let mie = 0.809524 * (a8 * a8 + 0.25);
+    let mie2 = 0.409091 * (a8 + 0.5);
+    let ray_ = 0.1875 * (ca * ca + 1.0);
+    let k = (chroma * 2.0 - vec3<f32>(1.0)) * (chroma * 2.0 - vec3<f32>(1.0));
+    let phase = vec3<f32>(mie2) + k * (vec3<f32>(mie) + chroma * (ray_ - mie) - vec3<f32>(mie2));
+    // densité
+    let dist = min(dist0, g.fog2.x);
+    let od = g.fog.y * dist * fog_mean(dir, dist);
+    return FogParts(phase * g.sun.rgb * lum, probe * lum, max(1.0 - exp(-od), 0.0), od, dist);
+}
+
+// densité moyenne du rayon jusqu'à `dist`, relativement au plancher (plus dense en dessous)
+fn fog_mean(dir: vec3<f32>, dist: f32) -> f32 {
+    let y0 = g.cam_pos.y;
+    let y1 = y0 + dir.y * dist;
+    let e0 = exp(min(-(y0 - g.fog.w) * g.fog.z, 20.0));
+    let e1 = exp(min(-(y1 - g.fog.w) * g.fog.z, 20.0));
+    let kk = (y1 - y0) * g.fog.z;
+    if (abs(kk) > 0.01) { return (e0 - e1) / kk; }
+    return e1;
+}
+
+// couleur (rgb, sans la luminosité réglée) et opacité du brouillard dans une direction
+fn fog_terms(dir: vec3<f32>, dist: f32) -> vec4<f32> {
+    if (g.fog.x < 0.5) { return vec4<f32>(0.0); }
+    let p = fog_parts(dir, dist);
+    return vec4<f32>(p.sun + p.sky, p.f);
+}
+
+// Part du brouillard éclairée par le soleil (variante ombrée du shader `fog` du jeu) : le rayon
+// est parcouru à travers la carte d'ombre du décor, la densité de chaque pas comptée éclairée ou
+// non ; hors de cette carte, tout est éclairé. Pas serrés près de l'œil (t = L·s²), où les rais se
+// voient. Le soleil diffusé est multiplié par (1 − e^(−épaisseur éclairée)) / (1 − e^(−totale)).
+fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
+    if (g.shadow.x < 0.5 || g.screen.z <= 0.0 || od < 0.005) { return 1.0; }
+    let len = min(dist, g.screen.w);
+    if (len <= 0.0) { return 1.0; }
+    let n = 16;
+    // décalage des pas : bruit de gradient entrelacé sur le pixel de l'écran
+    let clip = g.view_proj * vec4<f32>(wpos, 1.0);
+    let px = floor((clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5) * g.screen.xy);
+    let j = fract(52.982919 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+    var tot = 0.0;
+    var shade = 0.0;
+    for (var i = 0; i < n; i++) {
+        let s = (f32(i) + j) / f32(n);
+        let t = len * s * s;
+        let p = g.cam_pos.xyz + dir * t;
+        // densité × longueur du pas (dt = 2 L s / n)
+        let w = exp(min(-(p.y - g.fog.w) * g.fog.z, 20.0)) * (2.0 * len * s / f32(n));
+        tot += w;
+        var v = shadow_point(g.light_vp, 1, p, false);
+        if (g.char_shadow.x > 0.5) { v = v * shadow_point(g.char_vp, 0, p, false); }
+        shade += w * (1.0 - v);
+    }
+    // part d'ombre mesurée, sur le bout de rayon parcouru
+    let od_shade = min(g.fog.y * len * fog_mean(dir, len) * shade / max(tot, 1e-6), od);
+    let lit = clamp((1.0 - exp(-(od - od_shade))) / max(1.0 - exp(-od), 1e-5), 0.0, 1.0);
+    return mix(1.0, lit, g.screen.z);
+}
+
+// brouillard sur une surface, puis fondu du décor dans le ciel (lui aussi dans le brouillard), là
+// où le terrain s'arrête ; `sunlit` : part du soleil que la brume reçoit. Affine en `c`.
+fn fog_over(c: vec3<f32>, p: FogParts, sunlit: f32, dir: vec3<f32>, dist: f32) -> vec3<f32> {
+    let o = mix(c, (p.sun * sunlit + p.sky) * g.quality.y, p.f);
+    let k = smoothstep(g.fog2.y, g.fog2.z, dist);
+    if (k <= 0.0) { return o; }
+    let far = fog_terms(dir, 1.0e6);
+    return mix(o, mix(sky_color(dir), far.rgb * g.quality.y, far.a), k);
+}
+
 fn apply_fog(c: vec3<f32>, wpos: vec3<f32>) -> vec3<f32> {
     if (g.fog.x < 0.5) { return c; }
     let ray = wpos - g.cam_pos.xyz;
     let dist = length(ray);
     let dir = ray / max(dist, 1e-4);
-    let h0 = max(g.cam_pos.y - g.fog.w, 0.0);
-    let h1 = max(wpos.y - g.fog.w, 0.0);
-    let k = g.fog.z * (h1 - h0);
-    var avg = exp(-g.fog.z * h0);
-    if (abs(k) > 1e-3) { avg = (exp(-g.fog.z * h0) - exp(-g.fog.z * h1)) / k; }
-    // début (`Range Near`) adouci : au lieu de rien jusqu'à cette distance puis tout d'un coup
-    // (un bâtiment à 550 m net devant une montagne voilée à 650 m), le brouillard monte en
-    // douceur dès la caméra (quadratique, presque nul près des personnages) et rejoint
-    // `distance − début` à deux fois le début, puis le suit
-    let s = g.fog2.x;
-    var d_fog = max(dist - s, 0.0);
-    if (dist < 2.0 * s) { d_fog = dist * dist / (4.0 * s); }
-    let tau = g.fog.y * avg * d_fog;
-    // teinte : l'horizon dans la direction du regard, mêlé à la couleur du jeu ramenée à la
-    // luminosité de cet horizon (sombre la nuit, claire le jour)
-    let flat_dir = vec3<f32>(dir.x, 0.0, dir.z) + vec3<f32>(1e-5, 0.0, 0.0);
-    let hz = sky_color(normalize(flat_dir));
-    let own = g.fog_color.rgb * (luma(hz) / max(luma(g.fog_color.rgb), 1e-4));
-    let fc = mix(hz, own, g.fog_color.a);
-    let f_fog = 1.0 - exp(-tau);
-    var o = mix(c, fc, f_fog);
-    // voile de l'air : vers l'horizon pâle du dôme, de plus en plus fort avec la distance jusqu'à
-    // sa force, celle du ciel, si bien que le décor rejoint le ciel sans saut là où il s'y fond
-    let f_haze = 1.0 - exp(-g.haze.x * (1.0 - exp(-dist / max(g.haze.y, 1.0))));
-    o = mix(o, hz, f_haze);
-    // l'air voilé face au soleil prend son halo, comme le ciel (contre-jour délavé)
-    let glow = sun_glow(dir);
-    o = o + glow * (1.0 - (1.0 - f_fog) * (1.0 - f_haze));
-    let sky = mix(sky_color(dir), hz, 1.0 - exp(-g.haze.x)) + glow;
-    return mix(o, sky, smoothstep(g.fog2.y, g.fog2.z, dist));
+    return fog_over(c, fog_parts(dir, dist), 1.0, dir, dist);
+}
+
+// comme `apply_fog`, avec l'ombre que le décor fait dans la brume (surfaces opaques, ciel)
+fn apply_fog_shadowed(c: vec3<f32>, wpos: vec3<f32>) -> vec3<f32> {
+    if (g.fog.x < 0.5) { return c; }
+    let ray = wpos - g.cam_pos.xyz;
+    let dist = length(ray);
+    let dir = ray / max(dist, 1e-4);
+    let p = fog_parts(dir, dist);
+    return fog_over(c, p, fog_sunlit(dir, p.dist, p.od, wpos), dir, dist);
 }
 
 // rayons du soleil (« Fog Shadows » du jeu) : lumière du soleil diffusée par l'air le long du
@@ -203,17 +340,6 @@ fn sun_shafts(c: vec3<f32>, wpos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     let phase = (1.0 - a * a) / pow(max(1.0 + a * a - 2.0 * a * cs, 1e-4), 1.5);
     let scat = g.sun.rgb * g.quality.y * (g.vol.x * lit * dt * phase);
     return c * exp(-g.vol.x * len) + scat;
-}
-
-// Halo du soleil : la lumière diffusée vers l'avant par l'air (poussière, aérosols) éclaire le
-// ciel autour du disque, en fondu : un cœur serré (≈ 2°, que le bloom élargit), une auréole
-// (≈ 6°) et un halo large (≈ 25°). Teinte et force du soleil (orangé au coucher, faible et
-// bleuté autour de la lune). `g.haze.z` : force (0 = aucun halo).
-fn sun_glow(dir: vec3<f32>) -> vec3<f32> {
-    if (g.haze.z <= 0.0) { return vec3<f32>(0.0); }
-    let x = max(dot(dir, normalize(-g.light_dir.xyz)), 0.0);
-    let k = 0.5 * pow(x, 3000.0) + 0.12 * pow(x, 300.0) + 0.1 * pow(x, 16.0);
-    return g.sun.rgb * g.quality.y * (g.haze.z * k);
 }
 
 // soleil en un point de l'air (une seule lecture). `masked` : hors de la carte, 0 (le point ne
@@ -281,8 +407,10 @@ fn env_dir(d: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(c * d.x - s * d.z, d.y, s * d.x + c * d.z);
 }
 
-// panorama équirectangulaire : u = 0,5 vers +Z, v = 0 au zénith
+// panorama équirectangulaire : u = 0,5 vers +Z, v = 0 au zénith ; `env.x` 2 : la sonde du ciel de
+// la carte éclaire la scène
 fn env_radiance(d: vec3<f32>, lod: f32) -> vec3<f32> {
+    if (g.env.x > 1.5) { return probe_radiance_h(d, d.y, lod); }
     let u = atan2(d.x, d.z) / 6.2831853 + 0.5;
     let v = acos(clamp(d.y, -1.0, 1.0)) / 3.1415927;
     return textureSampleLevel(t_env, s_env, vec2<f32>(u, v), lod).rgb;
@@ -949,6 +1077,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         }
     }
 
+    // saturation du terrain (réglage du décor)
+    if (terrain && abs(g.skyp.z - 1.0) > 1e-3) {
+        base = max(mix(vec3<f32>(luma(base)), base, g.skyp.z), vec3<f32>(0.0));
+    }
+
     // _S : R métal, G brillance (plus forte sur l'œil que sur la peau : rugosité = 1 − G),
     // B émissif, A occlusion spéculaire
     // les feuillages n'ont ni métal ni émissif (leur _S ne suit pas cette convention : sans
@@ -1055,59 +1188,19 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         }
     }
     c = sun_shafts(c, i.wpos, i.clip.xy);
-    return vec4<f32>(apply_fog(c, i.wpos), out_a);
+    return vec4<f32>(apply_fog_shadowed(c, i.wpos), out_a);
 }
 
-// champ de force (boucliers des bases, portes IFF) : film translucide et lumineux à la
-// couleur du matériau (couleur de faction donnée par la palette de l'acteur, dans `mat.detail`),
-// avec un réseau d'hexagones, de fines lignes et des bords plus vifs vus de biais
-fn hex_edge(p: vec2<f32>) -> f32 {
-    let s = vec2<f32>(1.0, 1.7320508);
-    let a = p - floor(p / s) * s - s * 0.5;
-    let q = p - s * 0.5;
-    let b = q - floor(q / s) * s - s * 0.5;
-    let gv = select(b, a, dot(a, a) < dot(b, b));
-    let ag = abs(gv);
-    // 0 au centre d'une cellule, 0,5 sur son bord
-    return max(dot(ag, vec2<f32>(0.5, 0.8660254)), ag.x);
-}
+// Matériau lumineux (`Glow`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
+// est derrière, au gain du matériau (extra2.z) et à l'intensité des zones émissives. Le brouillard
+// l'atténue sans l'éclaircir (apply_fog est affine en la couleur). Les champs de force sont dans
+// `forcefield.wgsl`.
 @fragment
-fn fs_forcefield(i: VOut) -> @location(0) vec4<f32> {
-    // matériau lumineux (`Glow`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute
-    // à ce qui est derrière, au gain du matériau (extra2.z) et à l'intensité des zones émissives.
-    // Le brouillard l'atténue sans l'éclaircir (apply_fog est affine en la couleur).
-    if (mat.extra2.z > 0.0) {
-        let tex = textureSample(t_diffuse, s_tex, i.uv);
-        let e = tex.rgb * tex.a * mat.extra2.z * g.flags.y * g.quality.y;
-        let ce = apply_fog(e, i.wpos) - apply_fog(vec3<f32>(0.0), i.wpos);
-        return vec4<f32>(max(ce, vec3<f32>(0.0)), 0.0);
-    }
-    let v = normalize(g.cam_pos.xyz - i.wpos);
-    let n = normalize(i.normal);
-    let ndv = abs(dot(n, v));
-    let col = mat.detail.rgb;
-    // repère du plan de la surface, pour un motif à l'échelle du monde (cellules de 35 cm)
-    let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(n.y) > 0.9);
-    let t = normalize(cross(up, n));
-    let b = cross(n, t);
-    let p = vec2<f32>(dot(i.wpos, t), dot(i.wpos, b)) / 0.35;
-    // de loin, une cellule ne couvre que quelques pixels : le motif s'efface au lieu de scintiller
-    let fw = fwidth(p);
-    let fine = 1.0 - smoothstep(0.03, 0.12, max(fw.x, fw.y));
-    let hex = smoothstep(0.44, 0.5, hex_edge(p)) * fine;
-    // fines lignes parallèles au sol
-    let scan = pow(abs(sin(dot(i.wpos, b) * 9.0)), 40.0) * fine;
-    let fres = pow(1.0 - ndv, 3.0);
-    // bord du maillage (UV 0..1 des panneaux)
-    let e = min(min(i.uv.x, 1.0 - i.uv.x), min(i.uv.y, 1.0 - i.uv.y));
-    let inside = step(0.0, i.uv.x) * step(i.uv.x, 1.0) * step(0.0, i.uv.y) * step(i.uv.y, 1.0);
-    let rim = (1.0 - smoothstep(0.0, 0.02, e)) * inside;
-    let alpha = clamp(0.10 + hex * 0.14 + scan * 0.06 + fres * 0.4 + rim * 0.35, 0.0, 0.85);
-    let glow = 0.12 + hex * 0.5 + scan * 0.25 + fres * 0.9 + rim * 1.4;
-    var c = col * (alpha * 0.3 + glow * 0.7) * g.quality.y;
-    c = apply_fog(c, i.wpos);
-    // sortie prémultipliée : la couleur s'ajoute, l'alpha voile ce qui est derrière
-    return vec4<f32>(c, alpha);
+fn fs_self_lit(i: VOut) -> @location(0) vec4<f32> {
+    let tex = textureSample(t_diffuse, s_tex, i.uv);
+    let e = tex.rgb * tex.a * mat.extra2.z * g.flags.y * g.quality.y;
+    let ce = apply_fog(e, i.wpos) - apply_fog(vec3<f32>(0.0), i.wpos);
+    return vec4<f32>(max(ce, vec3<f32>(0.0)), 0.0);
 }
 
 // sol transparent qui ne montre que l'ombre des personnages
@@ -1164,6 +1257,8 @@ struct ShadowU {
     sway2: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> sg: ShadowU;
+@group(0) @binding(1) var t_noise3: texture_3d<f32>;
+@group(0) @binding(2) var s_noise3: sampler;
 @group(1) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 
 struct VIn {
@@ -1194,35 +1289,31 @@ fn vs_shadow_static(v: VIn, @builtin(instance_index) inst: u32) -> @builtin(posi
 "#;
 
 /// Balancement des plantes dans le vent, commun à [`SHADER`] et [`SHADOW_SHADER`] (les ombres
-/// suivent les feuilles). Le shader du jeu (`Foliage.efb`, `sway_depth.efb`) n'est pas dans les
-/// archives : le mouvement est reconstruit d'après les paramètres `<Sway>` du ciel de la carte
-/// (voir [`crate::sky::Sway`]) et le poids rangé dans la couleur des sommets.
+/// suivent les feuilles) : celui des shaders du jeu (`floraModelInstanced`, `FoliageInstanced`,
+/// `TrunkInstanced`), désassemblés par PlanetSideLocal.
 const SWAY_SHADER: &str = r#"
-// Décalage (repère du monde) d'un sommet de plante. `o` : origine de l'objet, qui donne la phase
-// de ses rafales et de son oscillation (l'objet plie d'un bloc) ; `p` : position du sommet, pour
-// le frémissement des feuilles ; `w` : poids du sommet (0 au pied), fois l'échelle de l'objet.
-// `s` : direction du vent (x, z), amplitude (m pour un poids de 1), temps (s) ; `s2` : espacement
-// des fronts de rafales (m), leur vitesse (m/s), frémissement (`Boil`), lissage (`Smoothing`).
+// Bruit 3D (`perlinNoise3D_Equalized`) lu à la position monde du sommet, x et z divisés par (1 + front × sin, cos de la direction),
+// le tout par l'espacement, décalé du défilement (s.xyz, vitesse × temps dans la direction du
+// vent, frémissement en hauteur), au niveau de mip `Smoothing` ; ramené à [−1, 1], la part
+// négative repliée (× −0,33) ; le sommet est poussé contre la direction (`Dir`) de
+// force × bruit × poids : rouge des sommets (feuillages, troncs, en m) ou demi-hauteur du
+// sommet au-dessus du pied (herbes, poids −1).
+// s : décalage x, hauteur, z (périodes), force ; s2 : espacement, front, direction (rad), mip
 fn sway_offset(o: vec3<f32>, p: vec3<f32>, w: f32, s: vec4<f32>, s2: vec4<f32>) -> vec3<f32> {
-    if (w <= 0.0 || s.z <= 0.0) {
+    if (w == 0.0 || s.w <= 0.0) {
         return vec3<f32>(0.0);
     }
-    let d = s.xy;
-    let t = s.w;
-    // rafales : des fronts espacés de `Spacing` m traversent la carte dans le sens du vent ;
-    // `Smoothing` > 1 les resserre (de longs moments calmes, des coups de vent plus brefs)
-    let ph = 6.2831853 * (dot(o.xz, d) - s2.y * t) / max(s2.x, 1.0);
-    // (pow de 0 n'est pas défini en WGSL : base gardée au-dessus de 0)
-    let gust = pow(max(0.5 + 0.5 * sin(ph), 1e-4), max(s2.w, 0.2));
-    // oscillation propre de chaque plante (retour élastique), à sa fréquence et sa phase
-    let seed = fract(sin(dot(o.xz, vec2<f32>(12.9898, 78.233))) * 43758.547);
-    let osc = sin(t * (1.1 + 0.8 * seed) + seed * 6.2831853);
-    let lean = (0.35 + 0.65 * gust + 0.2 * osc) * w * s.z;
-    // frémissement des feuilles : rapide, propre à chaque sommet, plus fort dans les rafales
-    let fl = sin(t * 6.5 + dot(p, vec3<f32>(2.1, 1.7, 2.9))) * w * s.z * (0.05 + s2.z) * (0.6 + 0.4 * gust);
-    let side = vec2<f32>(-d.y, d.x);
-    let xz = d * (lean + 0.4 * fl) + side * (0.6 * fl);
-    return vec3<f32>(xz.x, 0.0, xz.y);
+    let cs = vec2<f32>(cos(s2.z), sin(s2.z));
+    var dx = cs.y * s2.y + 1.0;
+    var dz = cs.x * s2.y + 1.0;
+    if (abs(dx) < 1e-3) { dx = 1e-3; }
+    if (abs(dz) < 1e-3) { dz = 1e-3; }
+    let q = vec3<f32>(p.x / dx, p.y, p.z / dz) / s2.x + s.xyz;
+    var n = textureSampleLevel(t_noise3, s_noise3, q, s2.w).r * 2.0 - 1.0;
+    if (n < 0.0) { n = n * -0.33; }
+    let amp = select(w, 0.5 * (p.y - o.y), w < 0.0);
+    let d = -cs * (s.w * n * amp);
+    return vec3<f32>(d.x, 0.0, d.y);
 }
 "#;
 
@@ -1233,22 +1324,22 @@ const DEFAULT_SHADOW_SIZE: u32 = 4096;
 const SKY_SHADER: &str = r#"
 struct SkyU {
     inv_view_proj: mat4x4<f32>,
-    view_proj: mat4x4<f32>,
+    // caméra dans le repère du jeu (m) ; w : 1 s'il y a des nuages
     eye: vec4<f32>,
-    // x : luminosité, y : temps (s), z : 1 s'il y a des nuages, w : éclairage des nuages
-    params: vec4<f32>,
-    // nuages : poids des cumulus R, G, B et du stratus A
+    // nuages : poids des cumulus R, G, B et du stratus A (`TextureDensityWeights`)
     cloud_w: vec4<f32>,
-    // couleur des nuages (linéaire), contraste des cumulus
+    // `g_color` (fichier / 255), `g_cumulusContrast`
     cloud_color: vec4<f32>,
     // répétitions des cumulus et du stratus, défilement u, v (par seconde)
     cloud_tiling: vec4<f32>,
+    // bruit 3D : répétitions, vitesse, force ; épaisseur du liseré
+    cloud_anim: vec4<f32>,
+    // luminosité du liseré ; yzw : vraie direction du soleil ou de la lune (sous l'horizon compris)
+    cloud_light: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: SkyU;
-@group(0) @binding(1) var t_sky: texture_2d<f32>;
-@group(0) @binding(2) var s_sky: sampler;
-@group(0) @binding(3) var t_clouds: texture_2d<f32>;
-@group(0) @binding(4) var s_repeat: sampler;
+@group(0) @binding(1) var t_cloud: texture_2d<f32>;
+@group(0) @binding(2) var s_repeat: sampler;
 
 // astre : direction (xyz) et largeur (w) ; case de texture ; couleur (rgb) ; rotation
 // (radians, x), part du ciel qu'il cache (y), disque du soleil (z, 1) et son contraste (w)
@@ -1277,15 +1368,9 @@ fn vs_sky(@builtin(vertex_index) i: u32) -> SOut {
 }
 
 // B-spline cubique en 4 lectures bilinéaires (au niveau de mip `lod`) : sans arêtes
-// comme `horizon_lift` du décor
-fn horizon_lift(y: f32) -> f32 {
-    let l = select(1.0, g.fog2.w, g.fog2.w > 0.0);
-    return mix(l, 1.0, smoothstep(0.0, 0.6, max(y, 0.0)));
-}
-
 fn cloud_bicubic(uv: vec2<f32>, lod: f32) -> vec4<f32> {
-    let l = i32(min(lod, f32(textureNumLevels(t_clouds) - 1u)));
-    let size = vec2<f32>(textureDimensions(t_clouds, l));
+    let l = i32(min(lod, f32(textureNumLevels(t_cloud) - 1u)));
+    let size = vec2<f32>(textureDimensions(t_cloud, l));
     let st = uv * size - 0.5;
     let i = floor(st);
     let f = st - i;
@@ -1300,52 +1385,140 @@ fn cloud_bicubic(uv: vec2<f32>, lod: f32) -> vec4<f32> {
     let h0 = (i - 0.5 + w1 / g0) / size;
     let h1 = (i + 1.5 + w3 / g1) / size;
     let lf = f32(l);
-    let a = textureSampleLevel(t_clouds, s_repeat, vec2<f32>(h0.x, h0.y), lf);
-    let b = textureSampleLevel(t_clouds, s_repeat, vec2<f32>(h1.x, h0.y), lf);
-    let c = textureSampleLevel(t_clouds, s_repeat, vec2<f32>(h0.x, h1.y), lf);
-    let d = textureSampleLevel(t_clouds, s_repeat, vec2<f32>(h1.x, h1.y), lf);
+    let a = textureSampleLevel(t_cloud, s_repeat, vec2<f32>(h0.x, h0.y), lf);
+    let b = textureSampleLevel(t_cloud, s_repeat, vec2<f32>(h1.x, h0.y), lf);
+    let c = textureSampleLevel(t_cloud, s_repeat, vec2<f32>(h0.x, h1.y), lf);
+    let d = textureSampleLevel(t_cloud, s_repeat, vec2<f32>(h1.x, h1.y), lf);
     return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
 }
 
-// même repère que le panorama d'ambiance : u = 0,5 vers +Z, v = 0 au zénith
+// ---------------------------------------------------------------- nuages du jeu (shader `Cloud`)
+//
+// Densité (`CloudBlend`) : cumulus = R, V, B de la texture pesés par `TextureDensityWeights`,
+// stratus = A × son poids. Cumulus projetés sur un plafond à 1 000 m, stratus à 8 000 m (valeurs
+// par défaut du shader), vus depuis la caméra. Le bruit de Perlin 3D (`CumulusAnimation…`) les
+// ronge et les fait bouillonner. Éclairage : 12 lectures de la densité vers le soleil donnent la
+// lumière qui traverse le nuage, plus un liseré (`SilverLining`) et une lueur près du soleil,
+// élevées à la puissance `CumulusContrast` ; la couleur va de l'ambiance (ciel flou dans la
+// direction du regard × `g_color`) au soleil × `g_color`, le stratus prenant le soleil × 10 ×
+// sa densité². Opacité : densités × 4, plus faibles loin du soleil, effacées sous l'horizon.
+// Toutes les transitions (plafond rabattu, rongement, rayons, horizon) sont des courbes
+// cubiques x² (3 − 2x) dans le shader du jeu.
+//
+// Composition (états de la passe du jeu) : le dôme n'écrit que ses couleurs (`writeAlpha` 0,
+// masque RGB), puis les nuages se mélangent en `SrcBlend` = InvDestAlpha, `DestBlend` = One :
+// l'alpha de l'image étant nul, leur couleur (déjà multipliée par leur opacité) S'AJOUTE au
+// dôme, sans le masquer. Leur opacité ne sert qu'à cacher ce qui est dessiné ensuite derrière
+// eux (astres).
+//
+// La lumière vient de la vraie direction du soleil ou de la lune, même sous l'horizon (la lune
+// d'Esamir est à −10° à minuit) ; l'éclairage du décor, lui, la garde au-dessus.
+
+const CUMULUS_HEIGHT: f32 = 1000.0;
+const STRATUS_HEIGHT: f32 = 8000.0;
+const HORIZON_FADE: f32 = 0.3;
+const LIGHTING_RADIUS: f32 = 2.5;
+const GODRAY_START: f32 = 0.2;
+const GODRAY_END: f32 = 0.8;
+const CLARITY: f32 = 1.0;
+
+// courbe des nuages du jeu (`Cloud.fxh`) : x² (3 − 2x)
+fn smooth3(x: f32) -> f32 {
+    return x * x * (3.0 - 2.0 * x);
+}
+
+fn cumulus_at(uv: vec2<f32>, lod: f32) -> f32 {
+    return dot(textureSampleLevel(t_cloud, s_repeat, uv, lod).rgb, u.cloud_w.rgb);
+}
+
+// couleur prémultipliée (unités du studio) et opacité des nuages dans la direction `v`
+fn clouds(v: vec3<f32>) -> vec4<f32> {
+    let t = g.quality2.w;
+    // hauteur et position du jeu (le studio ramène le lieu choisi à l'origine)
+    let eye = u.eye.xyz;
+    // vraie direction de l'astre (`g_sunLightDirWorldSpace`), sous l'horizon compris
+    let l = u.cloud_light.yzw;
+    let ls = l - v;
+    let dist2 = dot(ls, ls);
+    let dist = sqrt(dist2);
+    let vy = select(v.y, 1e-4, abs(v.y) < 1e-4);
+    let pr = v.xz / vy;
+    // plafond des cumulus, rabattu vers la caméra sous l'horizon
+    let hz = smooth3(clamp((v.y + 0.2) * 1.666667, 0.0, 1.0));
+    let p = (pr * max(CUMULUS_HEIGHT - eye.y, 0.0) * hz + eye.xz) / CUMULUS_HEIGHT;
+    let scroll = u.cloud_tiling.zw * t;
+    // bruit 3D : ronge les cumulus. Le shader du jeu lit la tranche `g_animationShift` (0,6 par
+    // défaut) ; le moteur la fait avancer selon `CumulusAnimationSpeed`, à un rythme absent des
+    // shaders : 1 % de la vitesse par seconde (à 1,8, la nuit d'Esamir, une tranche du volume
+    // de 64 par seconde). À vitesse × secondes, le volume défilait 2 fois par seconde : le voile
+    // des nuages scintillait.
+    let nuv = vec3<f32>(p.x * u.cloud_anim.x + scroll.x, 0.6 + u.cloud_anim.y * t * 0.01, p.y * u.cloud_anim.x + scroll.y);
+    let nz = textureSampleLevel(t_noise3, s_noise3, nuv, 0.0).r;
+    let erode = smooth3(clamp(2.0 * nz * u.cloud_anim.z * CLARITY, 0.0, 1.0));
+    let uv = p * u.cloud_tiling.x * 0.1 + scroll;
+    let sz = vec2<f32>(textureDimensions(t_cloud));
+    let gr = max(length(dpdx(uv) * sz), length(dpdy(uv) * sz));
+    let lod = max(log2(max(gr, 1e-6)), 0.0);
+    let d0raw = dot(cloud_bicubic(uv, floor(lod) + 1.0).rgb, u.cloud_w.rgb);
+    let d0 = clamp(d0raw - erode * d0raw, 0.0, 1.0);
+    // lumière qui traverse : 12 lectures vers le soleil
+    let toward = l.xz - v.xz;
+    let dir = toward / max(length(toward), 1e-5) * 0.0125 * min(dist2, 1.0);
+    let step = dir * max(1.0 - clamp(dist - 1.0, 0.0, 1.0), 0.5);
+    var sum = d0;
+    for (var k = 1; k < 12; k++) {
+        sum += cumulus_at(uv + step * f32(k), lod);
+    }
+    let m = sum / 12.0;
+    let tr = clamp(1.0 - m, 0.0, 1.0);
+    let lit1 = tr + pow(tr, u.cloud_anim.w + 1.0) * u.cloud_light.x * max(1.0 - dist * 0.5, 0.0);
+    let m4 = m * m * m * m;
+    let a = m4 + clamp(lit1 - m4, 0.0, 1.0);
+    let gf = clamp((2.0 * dist - GODRAY_START) / (GODRAY_END - GODRAY_START), 0.0, 1.0);
+    let b = lit1 + a * (1.0 - smooth3(gf));
+    let c = u.cloud_color.w;
+    let lit = pow(max(d0 * b * c * (10.0 - c) * 0.1, 0.0), c);
+    // stratus, caché par les cumulus
+    let us = (pr * STRATUS_HEIGHT + eye.xz) / STRATUS_HEIGHT * u.cloud_tiling.y + scroll * 0.5;
+    let gs = max(length(dpdx(us) * sz), length(dpdy(us) * sz));
+    let st = cloud_bicubic(us, max(floor(log2(max(gs, 1e-6))), 0.0) + 1.0).a * u.cloud_w.a;
+    let s = clamp(max(1.0 - 3.0 * d0, 0.0) * st, 0.0, 1.0);
+    // couleur : ambiance (ciel flou du regard) vers le soleil
+    let gcol = u.cloud_color.rgb;
+    let amb = probe_radiance_h(v, v.y * 0.75 / max(length(vec3<f32>(v.x, v.y * 0.75, v.z)), 1e-4), 6.0) * gcol;
+    // astre sous l'horizon (nuit d'Esamir : -10°) : il n'éclaire plus les nuages, sinon le terme
+    // des stratus (10 × s² × soleil) peint tout le ciel de leur couleur (vert la nuit), ce que le
+    // jeu ne montre pas ; fondu sur ±2° autour de l'horizon
+    let sun = g.sun.rgb * gcol * clamp((l.y + 0.035) / 0.07, 0.0, 1.0);
+    // (unités du studio : celles de l'image du jeu × point blanc / 12)
+    let wp = 12.0 * g.skyp.y;
+    // `lit` dépasse 1 dans les cumulus épais : le mélange du jeu (non borné) sort alors de
+    // l'intervalle. Avec l'astre coupé (couleur nulle), il devenait négatif et retirait du vert
+    // au ciel : taches violet sombre passagères la nuit d'Esamir. Borné à 0.
+    let col = min(max(mix(amb, sun, lit), vec3<f32>(0.0)) + s * s * sun * wp * 10.0, vec3<f32>(28.0 * g.skyp.y));
+    let alpha = clamp((s + d0) * (LIGHTING_RADIUS - dist) / LIGHTING_RADIUS * smooth3(clamp(v.y / HORIZON_FADE, 0.0, 1.0)) * 4.0, 0.0, 1.0);
+    return vec4<f32>(col * alpha, alpha);
+}
+
 @fragment
 fn fs_sky(i: SOut) -> @location(0) vec4<f32> {
     let w = u.inv_view_proj * vec4<f32>(i.ndc, 0.5, 1.0);
-    let d = normalize(w.xyz / w.w - u.eye.xyz);
-    let uv = vec2<f32>(atan2(d.x, d.z) / 6.2831853 + 0.5, acos(clamp(d.y, -1.0, 1.0)) / 3.1415927);
-    // niveau 0 imposé : pas de dérivées faussées par le raccord de atan2
-    // luminosité du dôme à l'heure (`EvComp` du jeu), comme `dome_exposure` du décor
-    let dome_ev = select(1.0, g.haze.w, g.haze.w > 0.0);
-    var c = textureSampleLevel(t_sky, s_sky, uv, 0.0).rgb * dome_ev * horizon_lift(d.y);
-    // nuages : la texture de densité projetée sur un plafond plat (plus serrée vers l'horizon),
-    // qui défile avec le temps de la timeline
-    let p = d.xz / (max(d.y, 0.0) + 0.12) * 0.12;
-    let t = u.params.y;
-    let uc = p * u.cloud_tiling.x + u.cloud_tiling.zw * t;
-    let us = p * u.cloud_tiling.y + u.cloud_tiling.zw * (t * 0.5);
-    // la texture est très agrandie : en bilinéaire, le contraste ferait apparaître la grille de
-    // ses pixels (et ses blocs de compression) ; lecture bicubique, un niveau de mip au-dessus
-    let sz = vec2<f32>(textureDimensions(t_clouds));
-    let gc = max(length(dpdx(uc) * sz), length(dpdy(uc) * sz));
-    let gs = max(length(dpdx(us) * sz), length(dpdy(us) * sz));
-    let tc = cloud_bicubic(uc, max(floor(log2(max(gc, 1e-6))), 0.0) + 1.0);
-    let ts = cloud_bicubic(us, max(floor(log2(max(gs, 1e-6))), 0.0) + 1.0);
-    let dens = dot(pow(tc.rgb, vec3<f32>(u.cloud_color.w)), u.cloud_w.rgb) + ts.a * u.cloud_w.a;
-    let a = (1.0 - exp(-dens * 8.0)) * smoothstep(0.0, 0.25, d.y) * u.params.z;
-    // les nuages prennent la lumière du soleil (ou de la lune) : vifs le jour, sombres la nuit
-    c = mix(c, u.cloud_color.rgb * u.params.w, clamp(a, 0.0, 1.0));
-    // voile de l'air (`<Haze>` du jeu), à sa pleine force : le bleu du dôme et les nuages
-    // pâlissent vers l'horizon dans cette direction, comme le décor lointain (`apply_fog`)
-    if (g.fog.x > 0.5 && g.haze.x > 0.0) {
-        let fd = normalize(vec3<f32>(d.x, 0.0, d.z) + vec3<f32>(1e-5, 0.0, 0.0));
-        let hz = textureSampleLevel(t_sky, s_sky, vec2<f32>(atan2(fd.x, fd.z) / 6.2831853 + 0.5, 0.5), 0.0).rgb * dome_ev * horizon_lift(d.y);
-        c = mix(c, hz, 1.0 - exp(-g.haze.x));
+    let d = normalize(w.xyz / w.w - g.cam_pos.xyz);
+    var c = sky_color(d);
+    if (u.eye.w > 0.5) {
+        // ajoutés au dôme (voir plus haut)
+        c = c + clouds(d).rgb * g.quality.y;
     }
-    // halo du soleil (divisé par la luminosité, appliquée ensuite à tout le ciel)
-    c = c + sun_glow(d) / max(u.params.x, 1e-4);
     // rayons du soleil jusqu'au bout de leur portée, comme sur le décor (sinon les trouées de
     // ciel entre les feuilles restent nettes au milieu de l'air éclairé)
-    return vec4<f32>(sun_shafts(c * u.params.x, u.eye.xyz + d * 1.0e5, i.clip.xy), 1.0);
+    let far = g.cam_pos.xyz + d * 1.0e5;
+    c = sun_shafts(c, far, i.clip.xy);
+    // le brouillard du jeu s'applique aussi au ciel (distance bornée par `FadeRange`)
+    if (g.fog.x > 0.5) {
+        let p = fog_parts(d, 1.0e6);
+        c = mix(c, (p.sun * fog_sunlit(d, p.dist, p.od, far) + p.sky) * g.quality.y, p.f);
+    }
+    return vec4<f32>(c, 1.0);
 }
 
 // Astres : un carré dans la direction de l'astre, à l'infini (w = 0), toujours derrière la scène.
@@ -1362,18 +1535,21 @@ fn vs_sat(@builtin(vertex_index) vi: u32) -> AOut {
     );
     let c = corners[vi];
     let d = normalize(sat.dir.xyz);
-    var right = cross(vec3<f32>(0.0, 1.0, 0.0), d);
+    // droite de l'écran face à l'astre ; `Roll` tourne dans le sens horaire à l'écran. Calé sur une
+    // capture du jeu à Esamir : la planète bleue (texture éclairée en haut à gauche, Roll 79°) y
+    // est éclairée en haut à droite (le croisement inverse dessinait les astres en miroir)
+    var right = cross(d, vec3<f32>(0.0, 1.0, 0.0));
     if (length(right) < 1e-4) {
-        right = vec3<f32>(1.0, 0.0, 0.0);
+        right = vec3<f32>(-1.0, 0.0, 0.0);
     }
     right = normalize(right);
-    let up = cross(d, right);
+    let up = cross(right, d);
     let cs = cos(sat.roll.x);
-    let sn = sin(sat.roll.x);
+    let sn = -sin(sat.roll.x);
     let ax = right * cs + up * sn;
     let ay = up * cs - right * sn;
     let v = d + (ax * c.x + ay * c.y) * (sat.dir.w * 0.5);
-    let clip = u.view_proj * vec4<f32>(v, 0.0);
+    let clip = g.view_proj * vec4<f32>(v, 0.0);
     var o: AOut;
     // profondeur fixée dans l'intervalle visible (le point est à l'infini)
     o.clip = vec4<f32>(clip.xy, clip.w * 0.9999, clip.w);
@@ -1385,7 +1561,12 @@ fn vs_sat(@builtin(vertex_index) vi: u32) -> AOut {
 fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     let tex = textureSample(t_sat, s_repeat, i.uv);
     // sous l'horizon, l'astre s'efface (le terrain lointain ne va pas jusqu'au bout du monde)
-    let a = tex.a * smoothstep(-0.01, 0.03, normalize(i.dir).y);
+    let d = normalize(i.dir);
+    var a = tex.a * smoothstep(-0.01, 0.03, d.y);
+    // derrière le brouillard du ciel, et derrière les nuages (le jeu dessine les astres après eux
+    // en `InvDestAlpha` : leur opacité les cache)
+    a = a * (1.0 - fog_terms(d, 1.0e6).a);
+    if (u.eye.w > 0.5) { a = a * (1.0 - clouds(d).a); }
     // disque du soleil et de la lune : sa texture est presque unie (211 à 222 en sRGB) alors que
     // les captures de nuit du jeu montrent des cratères bien marqués (×2 entre les taches et le
     // fond, en linéaire) ; le contraste est accentué autour de la valeur médiane (0,68)
@@ -1393,7 +1574,7 @@ fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     if (sat.roll.z > 0.5) {
         t = pow(max(t, vec3<f32>(0.0)) / 0.68, vec3<f32>(sat.roll.w)) * 0.68;
     }
-    let rgb = t * sat.color.rgb * u.params.x * a;
+    let rgb = t * sat.color.rgb * g.quality.y * a;
     // la lumière du ciel est devant l'astre : il s'y ajoute (pâle le jour, jamais plus sombre
     // que le ciel) et ne cache le fond (étoiles, crépuscule) que dans la proportion `roll.y`
     return vec4<f32>(rgb, a * sat.roll.y);
@@ -1600,23 +1781,96 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Source du ciel : la structure des globales et les rayons du soleil de [`SHADER`] (groupe 2 :
-/// mêmes liaisons que le décor), puis [`SKY_SHADER`].
+/// Source du ciel : les déclarations communes de [`SHADER`] (globales, brouillard, ombres, sonde)
+/// dans le groupe 2, puis [`SKY_SHADER`].
 fn sky_shader_source() -> String {
-    let from = |start: &str, end: &str| -> &'static str {
-        let a = SHADER.find(start).expect("SHADER : début introuvable");
-        let b = a + SHADER[a..].find(end).expect("SHADER : fin introuvable");
-        &SHADER[a..b]
-    };
-    let globals = from("struct Globals {", "@group(0)");
-    let shafts = from("// rayons du soleil (« Fog Shadows »", "// 1 = éclairé par le soleil");
-    format!(
-        "{globals}@group(2) @binding(0) var<uniform> g: Globals;
-         @group(2) @binding(3) var t_shadow: texture_depth_2d_array;
-         @group(2) @binding(4) var s_shadow: sampler_comparison;
-{shafts}
-{SKY_SHADER}"
-    )
+    let common = SHADER.split("struct ActorU").next().unwrap_or(SHADER).replace("@group(0)", "@group(2)");
+    format!("{common}\n{SKY_SHADER}")
+}
+
+/// Maillages du ciel (aurore d'Esamir) : shader `BumpRigidHologram.fx` du jeu (et `Hologram.fxh`),
+/// désassemblé par PlanetSideLocal (voir [`crate::sky::Holo`]). Dessinés autour de la caméra, à
+/// l'infini, en lumière ajoutée (SrcAlpha, One). Suit les déclarations communes de [`SHADER`].
+const HOLO_SHADER: &str = r#"
+struct HoloU {
+    // `HoloColor`, `HoloContrast`
+    color: vec4<f32>,
+    // `HoloHottness` / `ReduceBloom`, `HoloOpacity`, `HoloTilingRateU`, `V`
+    a: vec4<f32>,
+    // `ScrollU`, `V`, `HoloNoise`, `HoloNoiseTiling`
+    b: vec4<f32>,
+    // `HoloNoiseSpeed`, `HoloPow`, `HoloEdge`, `HoloScanIntensity`
+    c: vec4<f32>,
+    // `HoloScanSpacing`, `HoloScanSpeed`, part de nuit (`sky::night_part`), inutilisé
+    d: vec4<f32>,
+};
+@group(1) @binding(0) var<uniform> h: HoloU;
+@group(1) @binding(1) var t_holo: texture_2d<f32>;
+// `noise.dds` du moteur (`g_noiseSampler`)
+@group(1) @binding(2) var t_hnoise: texture_2d<f32>;
+@group(1) @binding(3) var s_holo: sampler;
+
+struct HIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) nrm: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+};
+
+struct HOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) wpos: vec3<f32>,
+    @location(2) nrm: vec3<f32>,
+    // hauteur dans le modèle (lignes de balayage)
+    @location(3) my: f32,
+};
+
+@vertex
+fn vs_holo(i: HIn) -> HOut {
+    let w = g.cam_pos.xyz + i.pos;
+    let c = g.view_proj * vec4<f32>(w, 1.0);
+    var o: HOut;
+    // (dessinés avant la scène, sans test de profondeur)
+    o.clip = vec4<f32>(c.xy, c.w * 0.5, c.w);
+    // UV défilées (`g_scrollU`, `g_scrollV` × secondes)
+    o.uv = i.uv + h.b.xy * g.quality2.w;
+    o.wpos = w;
+    o.nrm = i.nrm;
+    o.my = i.pos.y;
+    return o;
+}
+
+@fragment
+fn fs_holo(i: HOut) -> @location(0) vec4<f32> {
+    let t = textureSample(t_holo, s_holo, i.uv * h.a.zw);
+    // couleur : (t × HoloColor)^contraste × chaleur / ReduceBloom × 2^(8 a − 4) : le shader la
+    // multiplie par le point blanc puis la divise par lui (`ApplyExposure`, comme les nuages) :
+    // directement en unités de l'image, ramenées à celles du studio (`skyp.y`)
+    let rgb = pow(max(t.rgb * h.color.rgb, vec3<f32>(1e-6)), vec3<f32>(h.color.w)) * h.a.x * exp2(t.a * 8.0 - 4.0) * g.skyp.y;
+    // (× part de nuit : l'aurore s'efface à l'aube et revient au crépuscule)
+    var a = clamp(t.a + 2.0 * (h.a.y - 0.5), 0.0, 1.0) * h.d.z;
+    // bruit : deux lectures qui glissent en sens contraires
+    let tt = g.quality2.w;
+    let s = tt * h.c.x;
+    let nuv = i.uv * h.b.w;
+    let n = textureSample(t_hnoise, s_holo, nuv + vec2<f32>(0.0, s)).r + textureSample(t_hnoise, s_holo, nuv - vec2<f32>(0.0, s)).r;
+    a *= clamp(n * h.b.z + select(0.0, 1.0, h.b.z >= 1.0), 0.0, 1.0);
+    // lignes de balayage
+    a *= clamp(fract(i.my * h.d.x + tt * h.d.y) + h.c.w, 0.0, 1.0);
+    // bord : s'efface vu de biais
+    if (h.c.z > 0.0 && dot(i.nrm, i.nrm) > 0.25) {
+        let v = normalize(i.wpos - g.cam_pos.xyz);
+        a *= clamp(pow(max(abs(dot(v, normalize(i.nrm)) * h.c.y), 1e-6), h.c.z), 0.0, 1.0);
+    }
+    // brouillard du jeu : couleur vers la sienne, opacité réduite d'autant
+    let f = fog_terms(normalize(i.wpos - g.cam_pos.xyz), 1.0e6);
+    return vec4<f32>(mix(rgb, f.rgb, f.a) * g.quality.y, a * (1.0 - f.a));
+}
+"#;
+
+fn holo_shader_source() -> String {
+    let common = SHADER.split("struct ActorU").next().unwrap_or(SHADER);
+    format!("{common}\n{HOLO_SHADER}")
 }
 
 /// Source des particules : les déclarations communes de [`SHADER`] (globales, brouillard, ombres,
@@ -1859,12 +2113,30 @@ struct GpuParticles {
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct SkyUniform {
     inv_view_proj: [[f32; 4]; 4],
-    view_proj: [[f32; 4]; 4],
     eye: [f32; 4],
-    params: [f32; 4],
     cloud_w: [f32; 4],
     cloud_color: [f32; 4],
     cloud_tiling: [f32; 4],
+    cloud_anim: [f32; 4],
+    cloud_light: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct HoloUniform {
+    color: [f32; 4],
+    a: [f32; 4],
+    b: [f32; 4],
+    c: [f32; 4],
+    d: [f32; 4],
+}
+
+/// Maillage du ciel prêt à dessiner (voir [`crate::sky::SkyMesh`]).
+struct GpuSkyMesh {
+    vbuf: wgpu::Buffer,
+    ibuf: wgpu::Buffer,
+    count: u32,
+    bind: wgpu::BindGroup,
 }
 
 #[repr(C)]
@@ -1890,6 +2162,13 @@ struct ScenePipelines {
     /// champs de force (translucides, sans écriture de profondeur) : acteurs et décor
     ff_mesh: wgpu::RenderPipeline,
     ff_decor: wgpu::RenderPipeline,
+    /// champs de force du jeu, qui lisent la profondeur : acteurs et décor
+    field_mesh: wgpu::RenderPipeline,
+    field_decor: wgpu::RenderPipeline,
+    /// profondeur seule, pour les surfaces qui cachent les champs de force
+    hide_mesh: wgpu::RenderPipeline,
+    hide_decor: wgpu::RenderPipeline,
+    field_layout: wgpu::BindGroupLayout,
     line_depth: wgpu::RenderPipeline,
     line_overlay: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -1917,7 +2196,9 @@ struct Globals {
     char_shadow: [f32; 4],
     quality2: [f32; 4],
     vol: [f32; 4],
-    haze: [f32; 4],
+    skyp: [f32; 4],
+    glow: [f32; 4],
+    glow_core: [f32; 4],
     wake_n: [f32; 4],
     wake_head: [[f32; 4]; crate::wake::MAX_CHARS],
     wake_range: [[f32; 4]; crate::wake::MAX_CHARS],
@@ -1926,11 +2207,12 @@ struct Globals {
     lights: [[f32; 4]; MAX_LIGHTS * 3],
     sway: [f32; 4],
     sway2: [f32; 4],
+    screen: [f32; 4],
 }
 
-/// Déplacement (m) d'un sommet de poids 1 sous un vent de `Strength` 1 et de force 1 : la cime
-/// d'un arbre (poids 0,2 à 0,4) se penche de 30 à 60 cm, le bord d'un buisson (0,13) de 20 cm.
-const SWAY_AMPLITUDE: f32 = 1.5;
+/// Amplitude du balancement sous un vent de `Strength` 1 (PlanetSideLocal l'a calée sur une vidéo
+/// du jeu, à Hossin).
+const SWAY_GAIN: f32 = 0.1;
 
 /// Lumières du décor envoyées au shader : les plus proches de la caméra parmi celles qui
 /// éclairent quelque chose dans le champ.
@@ -1956,7 +2238,16 @@ pub struct DecorLight {
     pub color: Vec3,
     /// projecteur : direction du faisceau et cosinus des demi-angles intérieur et extérieur
     pub spot: Option<(Vec3, f32, f32)>,
+    /// lumière d'un effet : atténuée comme dans le jeu, à ses valeurs (renforcées la nuit, voir
+    /// [`EFFECT_LIGHT_NIGHT`]) ; contient l'exposant du faisceau d'un projecteur. `None` : lampe de
+    /// la carte, à l'échelle du studio ([`LIGHT_STRENGTH`]).
+    pub game_law: Option<f32>,
 }
+
+/// Renfort des lumières d'effets la nuit et part de rebond sans direction, comme pour les lampes de
+/// PlanetSideLocal : les valeurs du jeu laissent les intérieurs presque noirs. Le jour, valeurs du jeu.
+const EFFECT_LIGHT_NIGHT: f32 = 5.0;
+const EFFECT_LIGHT_FILL: f32 = 0.5;
 
 impl DecorLight {
     /// Lumière de la carte ramenée au repère du studio (`origin` : origine du studio dans le jeu).
@@ -1967,7 +2258,7 @@ impl DecorLight {
             let outer = (l.cone[1].abs() * 0.5).clamp(inner + 0.02, 1.57);
             (l.direction(), inner.cos(), outer.cos())
         });
-        Self { pos: l.position - origin, range: l.range.max(0.1), color, spot }
+        Self { pos: l.position - origin, range: l.range.max(0.1), color, spot, game_law: None }
     }
 }
 
@@ -2037,14 +2328,14 @@ struct GpuMesh {
     terrain: bool,
     /// eau : surface sombre et lisse qui reflète le ciel ; ne projette pas d'ombre
     water: bool,
-    /// champ de force : translucide et lumineux, dessiné après les surfaces opaques ; ne
-    /// projette pas d'ombre
-    forcefield: bool,
-    /// couleur du champ de force (linéaire)
-    ff_color: [f32; 3],
+    /// champ de force (boucliers, portes IFF) : réglages du shader du jeu ; translucide et
+    /// lumineux, dessiné après les surfaces opaques, sans ombre portée
+    ff: Option<ForceField>,
     /// matériau lumineux (voir [`self_lit_gain`]) : sa couleur s'ajoute, sans éclairage, dans la
     /// passe des champs de force ; 0 pour les autres
     self_lit: f32,
+    /// bandes `Glow` : opaques dans le jeu, elles cachent les champs de force derrière elles
+    hides_fields: bool,
     /// terrain : textures de détail (minuscules) du sol et de la roche, avec le côté d'une
     /// répétition (m)
     detail: Vec<(String, f32)>,
@@ -2149,10 +2440,15 @@ impl GpuMesh {
         decal.texture_for(self.decal_default.as_deref()).map(|t| t.to_ascii_lowercase())
     }
 
+    /// Champ de force du jeu, dessiné dans la passe qui lit la profondeur du décor.
+    fn field(&self) -> bool {
+        self.ff.is_some()
+    }
+
     /// Dessiné après l'opaque, sans écrire la profondeur ni projeter d'ombre : champ de force ou
     /// matériau lumineux.
     fn translucent(&self) -> bool {
-        self.forcefield || self.self_lit > 0.0
+        self.ff.is_some() || self.self_lit > 0.0
     }
 
     fn material_key(&self, camo: Option<&str>, decal: Option<&str>) -> String {
@@ -2178,17 +2474,57 @@ fn is_hidden(m: &forgelight::Mesh) -> bool {
             && m.diffuse.as_deref().is_none_or(|t| t.to_ascii_lowercase().contains("slate_blue")))
 }
 
-/// Couleur d'un champ de force (linéaire), d'après le paramètre de couleur de son matériau.
-/// Les palettes donnent des teintes sombres et de luminosités inégales (TR 0,5 / 0,04 / 0,04,
-/// VS 0,2 / 0,12 / 0,35) : on garde la teinte et on ramène la composante la plus forte à 0,8.
-/// Sans couleur, un bleu clair neutre.
-fn forcefield_color(c: Option<[f32; 4]>) -> [f32; 3] {
-    let Some([r, g, b, _]) = c else { return [0.45, 0.7, 1.0] };
-    let m = r.max(g).max(b);
-    if m < 1e-3 {
-        return [0.45, 0.7, 1.0];
+/// Réglages d'un champ de force, shader `ForceFieldColor` ou `AdditiveGlow` du jeu : ceux du matériau
+/// (couleur de faction donnée par la palette de l'acteur), valeurs par défaut du shader sinon.
+#[derive(Clone, Debug, PartialEq)]
+struct ForceField {
+    /// `ShieldColor`, et 1 quand la lumière s'ajoute au décor (`ForceFieldAdditive` : mélange
+    /// `BlendMode[…]` = INVSRCALPHA pour 0, ONE pour 1)
+    color: [f32; 4],
+    /// `NoiseSpeed`, `NoiseThickness`, `NoiseTiling`, `NoiseAlpha` ; `Hottness`, `BackFaceFadeDis`,
+    /// `ForceFieldOpacity`, `ReduceBloom` ; `FadeModelMaterial`, `ColorMapTiling`, `AutoTileFreq`,
+    /// libre ; `ColorMapScrollX`, `ColorMapScrollY`, variante `_planar` (portes), libre.
+    /// `AdditiveGlow` : `Tint`n et `Boost`n des trois textures, leurs défilements `Scroll`n, ceux de
+    /// leur alpha `AScroll`n, `Background` et `BackgroundBoost`, `BackgroundAlpha`
+    k: [[f32; 4]; 10],
+    /// shader `AdditiveGlow` (bouclier du stand de tir de la VR, faisceau des antennes d'Esamir)
+    additive_glow: bool,
+}
+
+impl ForceField {
+    fn of(m: &forgelight::Mesh) -> Option<Self> {
+        if !m.is_forcefield() {
+            return None;
+        }
+        let def = m.material_definition.to_ascii_lowercase();
+        let one = |name: &str, d: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(d);
+        if def == "additiveglow" {
+            let rgb = |name: &str| std::array::from_fn::<f32, 3, _>(|i| m.param(name).and_then(|v| v.get(i).copied()).unwrap_or(1.0));
+            let mut k = [[0.0; 4]; 10];
+            for i in 0..3 {
+                let [r, g, b] = rgb(&format!("Tint{}", i + 1));
+                k[i] = [r, g, b, one(&format!("Boost{}", i + 1), 1.0)];
+            }
+            k[3] = ["Scroll1_U", "Scroll1_V", "Scroll2_U", "Scroll2_V"].map(|n| one(n, 0.0));
+            k[4] = ["Scroll3_U", "Scroll3_V", "AScroll1_U", "AScroll1_V"].map(|n| one(n, 0.0));
+            k[5] = ["AScroll2_U", "AScroll2_V", "AScroll3_U", "AScroll3_V"].map(|n| one(n, 0.0));
+            let [r, g, b] = rgb("Background");
+            k[6] = [r, g, b, one("BackgroundBoost", 1.0)];
+            k[7][0] = one("BackgroundAlpha", 0.0);
+            return Some(Self { color: [1.0; 4], k, additive_glow: true });
+        }
+        // (entier : seuls ses bits comptent)
+        let additive = m.param("ForceFieldAdditive").and_then(|v| v.first()).is_none_or(|v| v.to_bits() != 0);
+        let c = m.param("ShieldColor").filter(|v| v.len() >= 3).map_or([1.0; 3], |v| [v[0], v[1], v[2]]);
+        let mut k = [[0.0; 4]; 10];
+        k[..4].copy_from_slice(&[
+            [one("NoiseSpeed", 1.3), one("NoiseThickness", 0.5), one("NoiseTiling", 0.5), one("NoiseAlpha", 1.0)],
+            [one("Hottness", 3.0), one("BackFaceFadeDis", 100.0), one("ForceFieldOpacity", 0.0), one("ReduceBloom", 0.99)],
+            [one("FadeModelMaterial", 1.0), one("ColorMapTiling", 1.0), one("AutoTileFreq", 1.0), 0.0],
+            [one("ColorMapScrollX", 0.0), one("ColorMapScrollY", 0.0), def.ends_with("_planar") as u8 as f32, 0.0],
+        ]);
+        Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, additive_glow: false })
     }
-    [r / m * 0.8, g / m * 0.8, b / m * 0.8]
 }
 
 /// Matériaux lumineux du jeu, dessinés en lumière ajoutée (sans éclairage) : leur couleur est
@@ -2250,6 +2586,17 @@ fn is_alpha_tested(material_definition: &str) -> bool {
 /// l'étalonnage de nuit, l'écart entre taches et fond rejoint celui des captures du jeu.
 const MOON_CONTRAST: f32 = 6.0;
 
+/// Sommets d'un maillage, poids du vent compris (`Vertex::color`). Les herbes de la flore du sol
+/// (`floraModelInstanced`) se balancent selon leur hauteur : poids −1, voir `sway_offset`.
+fn wind_vertices(m: &forgelight::Mesh) -> std::borrow::Cow<'_, [forgelight::Vertex]> {
+    if !m.material_definition.to_ascii_lowercase().starts_with("floramodel") {
+        return std::borrow::Cow::Borrowed(&m.vertices);
+    }
+    let mut v = m.vertices.clone();
+    v.iter_mut().for_each(|v| v.color = [-1.0; 4]);
+    std::borrow::Cow::Owned(v)
+}
+
 /// Les cartes de données (relief, spéculaire) ne sont pas en sRGB.
 fn is_linear_texture(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
@@ -2304,9 +2651,54 @@ pub struct Target {
     /// image finale sRGB (affichée par egui, relue pour les exports)
     pub resolve: wgpu::Texture,
     pub resolve_view: wgpu::TextureView,
+    /// scène copiée sans anticrénelage, pour les effets qui déforment ce qu'ils recouvrent (créée au
+    /// besoin)
+    scene_copy: std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Target {
+    fn scene_copy(&self, device: &wgpu::Device) -> &wgpu::TextureView {
+        let c = self.scene_copy.get_or_init(|| {
+            let t = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("copie de la scène"),
+                size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            let v = t.create_view(&Default::default());
+            (t, v)
+        });
+        &c.1
+    }
+
+    /// Copie la scène dessinée jusqu'ici dans `to` (voir [`Self::scene_copy`]).
+    fn copy_scene(&self, enc: &mut wgpu::CommandEncoder, to: &wgpu::TextureView) {
+        match &self.msaa {
+            Some(ms) => {
+                enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("copie de la scène"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: ms,
+                        resolve_target: Some(to),
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+            }
+            None => {
+                if let Some((t, _)) = self.scene_copy.get() {
+                    enc.copy_texture_to_texture(self.post.hdr.as_image_copy(), t.as_image_copy(), t.size());
+                }
+            }
+        }
+    }
+
     fn new(device: &wgpu::Device, width: u32, height: u32, samples: u32, post: &Post) -> Self {
         let size = wgpu::Extent3d { width, height, depth_or_array_layers: 1 };
         let mk = |format, samples, usage, label| {
@@ -2350,6 +2742,7 @@ impl Target {
             post,
             resolve_view: resolve.create_view(&Default::default()),
             resolve,
+            scene_copy: Default::default(),
         }
     }
 }
@@ -2423,6 +2816,12 @@ pub struct Renderer {
     /// champs de force translucides (acteurs, décor)
     ff_mesh_pipeline: wgpu::RenderPipeline,
     ff_decor_pipeline: wgpu::RenderPipeline,
+    field_mesh_pipeline: wgpu::RenderPipeline,
+    field_decor_pipeline: wgpu::RenderPipeline,
+    hide_mesh_pipeline: wgpu::RenderPipeline,
+    hide_decor_pipeline: wgpu::RenderPipeline,
+    /// groupe 3 des champs de force : profondeur de l'image
+    field_layout: wgpu::BindGroupLayout,
     /// décor chargé d'une carte (instances regroupées par modèle)
     decor: Option<GpuDecor>,
     /// flore du sol autour de la caméra (même repère que `decor`, remplacée quand la caméra se
@@ -2432,6 +2831,13 @@ pub struct Renderer {
     pub decor_visible: bool,
     /// lumières placées du décor (repère du studio, avant le relèvement du sol)
     decor_lights: Vec<DecorLight>,
+    /// lampes approchées des bâtons lumineux, quand les effets sont masqués
+    stick_lights: Vec<DecorLight>,
+    /// effets animés du décor (voir [`crate::fx`]) : particules, lumières, objets qu'ils posent
+    fx: crate::fx::gpu::FxRenderer,
+    fx_lights: Vec<DecorLight>,
+    fx_decor: Option<GpuDecor>,
+    pub effects_on: bool,
     /// les lampes du décor éclairent la scène, et leur force (1 = réglage d'origine)
     pub decor_lights_on: bool,
     pub decor_lights_strength: f32,
@@ -2481,7 +2887,6 @@ pub struct Renderer {
     /// panorama d'ambiance courant (pour reconstruire les liaisons globales)
     env_view: wgpu::TextureView,
     shader: wgpu::ShaderModule,
-    mesh_layout: wgpu::PipelineLayout,
     line_layout: wgpu::PipelineLayout,
     shadow_bufs: [wgpu::Buffer; 2],
     shadow_binds: [wgpu::BindGroup; 2],
@@ -2492,30 +2897,42 @@ pub struct Renderer {
     /// groupe vide à l'index 1 du ciel (celui des astres, que le ciel n'utilise pas)
     sky_empty_bind: wgpu::BindGroup,
     sky_buf: wgpu::Buffer,
-    sky_sampler: wgpu::Sampler,
     /// dôme du ciel de la carte (dessiné avec le décor)
     sky: Option<wgpu::BindGroup>,
-    /// même dôme, lu par les maillages pour le brouillard
+    /// même dôme, lu par les maillages pour le fondu du décor lointain
     sky_view: wgpu::TextureView,
+    /// sonde du ciel (voir `environment::from_sky`) : couleur du brouillard, ambiance de la scène
+    probe_view: wgpu::TextureView,
+    probe: Option<GpuEnv>,
+    /// la sonde du ciel éclaire la scène, à la place du panorama d'ambiance ou du studio
+    pub sky_light: bool,
     /// brouillard de la carte à l'heure du ciel
     fog: Option<crate::sky::Fog>,
     /// brouillard affiché, et multiplicateur de sa densité
     pub fog_enabled: bool,
     pub fog_density: f32,
-    /// multiplicateur de la force du voile de l'air (1 = celle du jeu, 0 = aucun)
-    pub haze_scale: f32,
-    /// force du halo autour du soleil (0 = aucun)
-    pub sun_glow: f32,
+    /// auréole du soleil (`sky::Sky::aureole`)
+    aureole: Option<([f32; 3], [f32; 3])>,
+    /// soleil du ciel à son heure, sous l'horizon compris
+    sky_sun: Option<crate::sky::Sun>,
+    /// multiplicateurs des nuages : cumulus, stratus, clarté
+    pub cloud_gain: [f32; 3],
+    /// saturation du terrain (1 = celle du jeu)
+    pub ground_saturation: f32,
     /// luminosité du dôme du ciel à son heure (`EvComp` du jeu)
     dome_exposure: f32,
     /// assombrissement de l'air la nuit (`sky::Sky::night_air`), appliqué aux rayons du soleil
     night_air: f32,
+    /// part de nuit de l'heure, pour les lumières d'effets (`sky::Sky::lamp_night`)
+    lamp_night: f32,
     /// dôme près de l'horizon relativement au zénith (`sky::Sky::horizon_lift`)
     horizon_lift: f32,
     /// force des rayons du soleil (0 = coupés)
     pub sun_rays: f32,
     /// hauteur du jeu ramenée à y = 0 (le plancher du brouillard est en mètres du jeu)
     decor_ground: f32,
+    /// lieu du jeu (x, z) ramené à l'origine du studio
+    decor_center: [f32; 2],
     /// hauteur du jeu ramenée à y = 0 dans les matrices du décor chargé
     decor_base_ground: f32,
     /// distance où s'arrête le terrain chargé (le décor doit s'être fondu dans le ciel avant)
@@ -2554,7 +2971,15 @@ pub struct Renderer {
     satellites: Vec<GpuSatellite>,
     /// couche de nuages du ciel et sa texture de densité
     clouds: Option<crate::sky::Clouds>,
-    clouds_view: Option<wgpu::TextureView>,
+    /// maillages du ciel (aurore d'Esamir)
+    holo_bind_layout: wgpu::BindGroupLayout,
+    holo_layout: wgpu::PipelineLayout,
+    holo_shader: wgpu::ShaderModule,
+    holo_pipeline: wgpu::RenderPipeline,
+    sky_meshes: Vec<GpuSkyMesh>,
+    /// bruit 3D du jeu (vent des plantes, nuages), voir [`Self::set_noise`]
+    noise_view: wgpu::TextureView,
+    shadow_bind_layout: wgpu::BindGroupLayout,
 }
 
 struct GpuEnv {
@@ -2598,6 +3023,28 @@ impl Renderer {
             source: wgpu::ShaderSource::Wgsl(format!("{SHADER}
 {SWAY_SHADER}").into()),
         });
+        // bruit 3D du jeu : mêmes entrées pour la scène (7, 8) et la passe d'ombre (1, 2)
+        let noise_layout = |first: u32| {
+            let visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
+            [
+                wgpu::BindGroupLayoutEntry {
+                    binding: first,
+                    visibility,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: first + 1,
+                    visibility,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ]
+        };
         let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("globals"),
             entries: &[
@@ -2645,7 +3092,7 @@ impl Renderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
-                // dôme du ciel (brouillard)
+                // dôme du ciel (fondu du décor lointain)
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
@@ -2656,6 +3103,20 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // sonde du ciel (brouillard, ambiance)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                // bruit 3D (vent des plantes, nuages) et son échantillonneur
+                noise_layout(7)[0],
+                noise_layout(7)[1],
             ],
         });
         let actor_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -2754,11 +3215,6 @@ impl Renderer {
             ],
         });
 
-        let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("mesh"),
-            bind_group_layouts: &[&globals_layout, &actor_layout, &tex_layout],
-            push_constant_ranges: &[],
-        });
         let line_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("lines"),
             bind_group_layouts: &[&globals_layout],
@@ -2770,10 +3226,15 @@ impl Renderer {
             decor: decor_pipeline,
             ff_mesh: ff_mesh_pipeline,
             ff_decor: ff_decor_pipeline,
+            field_mesh: field_mesh_pipeline,
+            field_decor: field_decor_pipeline,
+            hide_mesh: hide_mesh_pipeline,
+            hide_decor: hide_decor_pipeline,
+            field_layout,
             line_depth: line_depth_pipeline,
             line_overlay: line_overlay_pipeline,
             ground: ground_pipeline,
-        } = Self::scene_pipelines(&device, &shader, &mesh_layout, &line_layout, DEFAULT_SAMPLES);
+        } = Self::scene_pipelines(&device, &shader, [&globals_layout, &actor_layout, &tex_layout], &line_layout, DEFAULT_SAMPLES);
 
         // passe d'ombre : profondeur seule, vue du soleil
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -2783,16 +3244,20 @@ impl Renderer {
         });
         let shadow_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                noise_layout(1)[0],
+                noise_layout(1)[1],
+            ],
         });
         let shadow_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow"),
@@ -2857,13 +3322,19 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         });
-        let shadow_binds: [wgpu::BindGroup; 2] = std::array::from_fn(|i| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("shadow"),
-                layout: &shadow_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: shadow_bufs[i].as_entire_binding() }],
-            })
+        // échantillonneur qui répète (nuages, aurore, bruit du vent)
+        let sky_repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("nuages"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
         });
+        let noise_view = Self::make_noise(&device, &queue, None);
+        let shadow_binds = Self::make_shadow_binds(&device, &shadow_layout, &shadow_bufs, &noise_view, &sky_repeat_sampler);
 
         let globals_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("globals"),
@@ -2883,6 +3354,7 @@ impl Renderer {
         });
         let env_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let sky_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
+        let probe_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let globals_bind = Self::make_globals_bind(
             &device,
             &globals_layout,
@@ -2891,7 +3363,8 @@ impl Renderer {
             &env_sampler,
             &shadow_view,
             &shadow_sampler,
-            &sky_view,
+            [&sky_view, &probe_view],
+            (&noise_view, &sky_repeat_sampler),
         );
         let sampler = Self::material_sampler(&device, 0.0);
         let clamp_sampler = Self::material_sampler_with(&device, 0.0, wgpu::AddressMode::ClampToEdge);
@@ -2921,17 +3394,10 @@ impl Renderer {
                     },
                     count: None,
                 },
+                // nuages (texture de densité) et échantillonneur qui répète
                 tex_entry(1),
                 wgpu::BindGroupLayoutEntry {
                     binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                // nuages (texture de densité) et échantillonneur qui répète
-                tex_entry(3),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
@@ -2957,11 +3423,11 @@ impl Renderer {
         });
         let sat_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("astres"),
-            bind_group_layouts: &[&sky_bind_layout, &sat_bind_layout],
+            bind_group_layouts: &[&sky_bind_layout, &sat_bind_layout, &globals_layout],
             push_constant_ranges: &[],
         });
         let sat_pipeline = Self::sat_pipeline(&device, &sky_shader, &sat_layout, DEFAULT_SAMPLES);
-        // ciel : groupe 2 = globales du décor (rayons du soleil) ; le 1 (celui des astres) ne
+        // ciel et astres : groupe 2 = globales du décor (dôme, brouillard, rayons du soleil) ; le 1 (celui des astres) ne
         // sert pas, mais wgpu veut un groupe lié à chaque index : un groupe vide
         let empty_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some("vide"), entries: &[] });
         let sky_empty_bind =
@@ -2972,30 +3438,46 @@ impl Renderer {
             push_constant_ranges: &[],
         });
         let sky_pipeline = Self::sky_pipeline(&device, &sky_shader, &sky_layout, DEFAULT_SAMPLES);
-        let sky_repeat_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("nuages"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::Repeat,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
         let sky_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sky"),
             size: std::mem::size_of::<SkyUniform>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        // le dôme boucle autour de l'horizon et s'arrête aux pôles
-        let sky_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("sky"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
+        // maillages du ciel (aurore) : paramètres, texture, bruit, échantillonneur qui répète
+        let holo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("aurore"),
+            source: wgpu::ShaderSource::Wgsl(holo_shader_source().into()),
         });
+        let holo_bind_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("aurore"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex_entry(1),
+                tex_entry(2),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let holo_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("aurore"),
+            bind_group_layouts: &[&globals_layout, &holo_bind_layout],
+            push_constant_ranges: &[],
+        });
+        let holo_pipeline = Self::holo_pipeline(&device, &holo_shader, &holo_layout, DEFAULT_SAMPLES);
 
         // particules d'ambiance
         let particle_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -3069,6 +3551,8 @@ impl Renderer {
         });
         let glow_pipeline = Self::particle_pipeline(&device, &glow_shader, &glow_layout, DEFAULT_SAMPLES, ["vs_glow", "fs_glow"]);
         let glows = crate::particles::GLOWS.iter().map(|_| GpuGlow::new(&device, &glow_bind_layout, 64)).collect();
+        let common = SHADER.split("struct ActorU").next().unwrap_or(SHADER);
+        let fx = crate::fx::gpu::FxRenderer::new(&device, &globals_layout, common, DEFAULT_SAMPLES);
         // les bandes d'images ne bouclent pas : pas de bavure d'une image sur l'autre au bord
         let particle_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("particules"),
@@ -3135,6 +3619,11 @@ impl Renderer {
             decor_pipeline,
             ff_mesh_pipeline,
             ff_decor_pipeline,
+            field_mesh_pipeline,
+            field_decor_pipeline,
+            hide_mesh_pipeline,
+            hide_decor_pipeline,
+            field_layout,
             decor: None,
             flora: None,
             decor_visible: true,
@@ -3166,7 +3655,6 @@ impl Renderer {
             texture_lod: 0.0,
             env_view,
             shader,
-            mesh_layout,
             line_layout,
             shadow_bufs,
             shadow_binds,
@@ -3176,19 +3664,25 @@ impl Renderer {
             sky_pipeline,
             sky_empty_bind,
             sky_buf,
-            sky_sampler,
             sky: None,
             sky_view,
+            probe_view,
+            probe: None,
+            sky_light: true,
             fog: None,
             fog_enabled: true,
             fog_density: 1.0,
-            haze_scale: 1.0,
-            sun_glow: 1.0,
+            aureole: None,
+            sky_sun: None,
+            cloud_gain: [1.0; 3],
+            ground_saturation: 1.0,
             dome_exposure: 1.0,
             night_air: 1.0,
+            lamp_night: 0.0,
             horizon_lift: 1.0,
             sun_rays: 1.0,
             decor_ground: 0.0,
+            decor_center: [0.0; 2],
             decor_base_ground: 0.0,
             decor_reach: f32::MAX,
             particle_shader,
@@ -3200,6 +3694,11 @@ impl Renderer {
             particles: Vec::new(),
             particle_kind: None,
             particle_settings: Default::default(),
+            fx,
+            fx_lights: Vec::new(),
+            fx_decor: None,
+            effects_on: true,
+            stick_lights: Vec::new(),
             glow_layout,
             glow_bind_layout,
             glow_shader,
@@ -3215,7 +3714,13 @@ impl Renderer {
             sky_repeat_sampler,
             satellites: Vec::new(),
             clouds: None,
-            clouds_view: None,
+            holo_bind_layout,
+            holo_layout,
+            holo_shader,
+            holo_pipeline,
+            sky_meshes: Vec::new(),
+            noise_view,
+            shadow_bind_layout: shadow_layout,
         };
         r.textures.clear();
         r
@@ -3225,7 +3730,7 @@ impl Renderer {
     fn scene_pipelines(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
-        mesh_layout: &wgpu::PipelineLayout,
+        mesh_groups: [&wgpu::BindGroupLayout; 3],
         line_layout: &wgpu::PipelineLayout,
         samples: u32,
     ) -> ScenePipelines {
@@ -3233,10 +3738,42 @@ impl Renderer {
             0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Uint32x4, 4 => Float32x4, 5 => Float32x4,
             6 => Float32x2, 7 => Float32x2, 8 => Float32x4
         ];
+        let mesh_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("mesh"),
+            bind_group_layouts: &mesh_groups,
+            push_constant_ranges: &[],
+        });
+        // champs de force du jeu : même module, plus la profondeur de l'image (groupe 3)
+        let ms = samples > 1;
+        let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("champs de force : profondeur"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: ms,
+                },
+                count: None,
+            }],
+        });
+        let field_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("champs de force"),
+            bind_group_layouts: &[mesh_groups[0], mesh_groups[1], mesh_groups[2], &field_layout],
+            push_constant_ranges: &[],
+        });
+        let depth_type = if ms { "texture_depth_multisampled_2d" } else { "texture_depth_2d" };
+        let field_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("champs de force"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{SHADER}\n{SWAY_SHADER}\n{}", include_str!("forcefield.wgsl").replace("__DEPTH_TYPE__", depth_type)).into(),
+            ),
+        });
         // `translucent` : champs de force, mélangés (couleur prémultipliée) sans écrire la profondeur
-        let mk_mesh = |entry: &str, fs: &str, translucent: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_mesh_with = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, translucent: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
-            layout: Some(mesh_layout),
+            layout: Some(layout),
             vertex: wgpu::VertexState {
                 module: shader,
                 entry_point: Some(entry),
@@ -3279,10 +3816,42 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        let mk_mesh = |entry: &str, fs: &str, translucent: bool| mk_mesh_with(shader, &mesh_layout, entry, fs, translucent);
+        let field_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_field", true);
+        let field_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_field", true);
+        let mk_hide = |entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("champs de force : caches"),
+                layout: Some(&mesh_layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(entry),
+                    compilation_options: Default::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<forgelight::Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &mesh_attrs,
+                    }],
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Greater,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                multiview: None,
+                cache: None,
+            })
+        };
+        let (hide_mesh, hide_decor) = (mk_hide("vs_main"), mk_hide("vs_static"));
         let mesh_pipeline = mk_mesh("vs_main", "fs_main", false);
         let decor_pipeline = mk_mesh("vs_static", "fs_main", false);
-        let ff_mesh = mk_mesh("vs_main", "fs_forcefield", true);
-        let ff_decor = mk_mesh("vs_static", "fs_forcefield", true);
+        let ff_mesh = mk_mesh("vs_main", "fs_self_lit", true);
+        let ff_decor = mk_mesh("vs_static", "fs_self_lit", true);
 
         let line_attrs = wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x4];
         let mk_line = |depth: bool| {
@@ -3358,7 +3927,7 @@ impl Renderer {
             cache: None,
         });
 
-        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
+        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, hide_mesh, hide_decor, field_layout, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
     }
 
     /// Fond de ciel : sans test ni écriture de profondeur, dessiné avant la scène.
@@ -3403,7 +3972,7 @@ impl Renderer {
 
     /// Particules : carrés mélangés (couleur prémultipliée), testés en profondeur sans l'écrire.
     /// `entry` : points d'entrée du sommet et du fragment (particules d'ambiance ou lueurs).
-    fn particle_pipeline(
+    pub(crate) fn particle_pipeline(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
         layout: &wgpu::PipelineLayout,
@@ -3520,6 +4089,7 @@ impl Renderer {
         self.fog = sky.and_then(|s| s.fog.clone());
         self.dome_exposure = sky.map_or(1.0, |s| s.dome_exposure);
         self.night_air = sky.map_or(1.0, |s| s.night_air);
+        self.lamp_night = sky.map_or(0.0, |s| s.lamp_night);
         self.horizon_lift = sky.map_or(1.0, |s| s.horizon_lift);
         // exposition et étalonnage du jeu à l'heure du ciel (servent si l'ambiance les demande)
         let grading = sky.and_then(|s| s.grading.as_ref());
@@ -3528,45 +4098,43 @@ impl Renderer {
         self.post_settings.white_point = grading.map_or(crate::post::DEFAULT_WHITE_POINT, |g| g.white_point);
         self.post_settings.luts = luts.is_some();
         self.post_settings.lut_mix = luts.map_or(0.0, |l| l.2);
-        let img = sky.map(|s| &s.image);
-        self.sky_view = match img {
+        self.aureole = sky.and_then(|s| s.aureole());
+        self.sky_sun = sky.and_then(|s| s.sun.clone());
+        self.sky_view = match sky.map(|s| &s.image) {
             Some(img) => Self::make_texture(&self.device, &self.queue, img.width, img.height, &img.mips[..1], COLOR_FORMAT),
             None => Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT),
         };
+        (self.probe_view, self.probe) = self.env_texture(sky.and_then(|s| s.env.as_ref()));
         self.rebuild_globals_bind();
-        // textures des astres et des nuages
-        let mut views: HashMap<String, wgpu::TextureView> = HashMap::new();
-        for (name, img) in sky.map(|s| s.textures.as_slice()).unwrap_or_default() {
-            self.upload_texture(name, img);
-            let key = name.to_ascii_lowercase();
-            if let Some(v) = self.textures.get(&key) {
-                views.insert(key, v.clone());
-            }
-        }
-        self.clouds = sky.and_then(|s| s.clouds.clone()).filter(|c| views.contains_key(&c.texture.to_ascii_lowercase()));
-        self.clouds_view = self.clouds.as_ref().and_then(|c| views.get(&c.texture.to_ascii_lowercase()).cloned());
-        let none = Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 0]], COLOR_FORMAT);
-        self.sky = img.map(|_| {
-            let view = &self.sky_view;
-            let clouds = self.clouds_view.as_ref().unwrap_or(&none);
+        // textures des astres (couleurs), des nuages et de l'aurore (valeurs brutes, sans décodage
+        // sRGB, comme les lisent leurs shaders du jeu)
+        let textures = sky.map(|s| s.textures.as_slice()).unwrap_or_default();
+        let find = |name: &str, linear: bool| {
+            let (n, img) = textures.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))?;
+            self.gpu_texture(n, img, linear)
+        };
+        let none = Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT);
+        let clouds = sky.and_then(|s| s.clouds.clone()).and_then(|c| Some((find(&c.texture, true)?, c)));
+        let bind = sky.map(|_| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("sky"),
                 layout: &self.sky_bind_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.sky_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sky_sampler) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(clouds) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.sky_repeat_sampler) },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(clouds.as_ref().map_or(&none, |(v, _)| v)),
+                    },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.sky_repeat_sampler) },
                 ],
             })
         });
-        self.satellites = sky
+        let satellites = sky
             .map(|s| s.satellites.as_slice())
             .unwrap_or_default()
             .iter()
             .filter_map(|sat| {
-                let view = views.get(&sat.texture.to_ascii_lowercase())?;
+                let view = find(&sat.texture, false)?;
                 let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("astre"),
                     size: std::mem::size_of::<SatUniform>() as u64,
@@ -3578,12 +4146,169 @@ impl Renderer {
                     layout: &self.sat_bind_layout,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
                     ],
                 });
                 Some(GpuSatellite { sat: sat.clone(), buf, bind })
             })
             .collect();
+        let noise = sky.and_then(|s| s.holo_noise.as_ref()).and_then(|i| self.gpu_texture("noise.dds", i, true));
+        let opacity = sky.map_or(0.0, |s| s.mesh_opacity);
+        let meshes = sky
+            .map(|s| s.meshes.as_slice())
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|m| {
+                let view = find(&m.texture, true)?;
+                let h = &m.holo;
+                let u = HoloUniform {
+                    color: [h.color[0], h.color[1], h.color[2], h.contrast],
+                    a: [h.hottness / h.reduce_bloom, h.opacity, h.tiling[0], h.tiling[1]],
+                    b: [h.scroll[0], h.scroll[1], h.noise[0], h.noise[1]],
+                    c: [h.noise[2], h.edge[0], h.edge[1], h.scan[0]],
+                    d: [h.scan[1], h.scan[2], opacity, 0.0],
+                };
+                let buffer = |contents: &[u8], usage| {
+                    self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor { label: Some("maillage du ciel"), contents, usage })
+                };
+                let ubuf = buffer(bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("maillage du ciel"),
+                    layout: &self.holo_bind_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: ubuf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(noise.as_ref().unwrap_or(&none)) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.sky_repeat_sampler) },
+                    ],
+                });
+                Some(GpuSkyMesh {
+                    vbuf: buffer(bytemuck::cast_slice(&m.verts), wgpu::BufferUsages::VERTEX),
+                    ibuf: buffer(bytemuck::cast_slice(&m.idx), wgpu::BufferUsages::INDEX),
+                    count: m.idx.len() as u32,
+                    bind,
+                })
+            })
+            .collect();
+        self.sky = bind;
+        self.clouds = clouds.map(|(_, c)| c);
+        self.satellites = satellites;
+        self.sky_meshes = meshes;
+    }
+
+    /// Bruit 3D du jeu ([`crate::sky::noise_volume`] ; `None` : uni, ni vent ni nuages rongés).
+    pub fn set_noise(&mut self, volume: Option<&[u8]>) {
+        self.noise_view = Self::make_noise(&self.device, &self.queue, volume);
+        self.shadow_binds =
+            Self::make_shadow_binds(&self.device, &self.shadow_bind_layout, &self.shadow_bufs, &self.noise_view, &self.sky_repeat_sampler);
+        self.rebuild_globals_bind();
+    }
+
+    fn make_noise(device: &wgpu::Device, queue: &wgpu::Queue, volume: Option<&[u8]>) -> wgpu::TextureView {
+        let (data, mut n) = volume.map_or((&[128u8][..], 1), |v| (v, crate::sky::NOISE_SIZE));
+        let levels = n.ilog2() + 1;
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("bruit 3D"),
+            size: wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            mip_level_count: levels,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let mut at = 0;
+        for level in 0..levels {
+            let size = (n * n * n) as usize;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo { texture: &tex, mip_level: level, origin: wgpu::Origin3d::ZERO, aspect: wgpu::TextureAspect::All },
+                &data[at..at + size],
+                wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(n), rows_per_image: Some(n) },
+                wgpu::Extent3d { width: n, height: n, depth_or_array_layers: n },
+            );
+            at += size;
+            n = (n / 2).max(1);
+        }
+        tex.create_view(&Default::default())
+    }
+
+    fn make_shadow_binds(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        bufs: &[wgpu::Buffer; 2],
+        noise: &wgpu::TextureView,
+        repeat: &wgpu::Sampler,
+    ) -> [wgpu::BindGroup; 2] {
+        std::array::from_fn(|i| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("shadow"),
+                layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: bufs[i].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(noise) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(repeat) },
+                ],
+            })
+        })
+    }
+
+    /// Maillages du ciel (aurore) : lumière ajoutée au dôme et aux astres, sans profondeur.
+    fn holo_pipeline(
+        device: &wgpu::Device,
+        shader: &wgpu::ShaderModule,
+        layout: &wgpu::PipelineLayout,
+        samples: u32,
+    ) -> wgpu::RenderPipeline {
+        let add = |src_factor| wgpu::BlendComponent { src_factor, dst_factor: wgpu::BlendFactor::One, operation: wgpu::BlendOperation::Add };
+        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("aurore"),
+            layout: Some(layout),
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_holo"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<crate::sky::SkyVtx>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x2],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some("fs_holo"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState { color: add(wgpu::BlendFactor::SrcAlpha), alpha: add(wgpu::BlendFactor::Zero) }),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+            multiview: None,
+            cache: None,
+        })
+    }
+
+    /// Direction de la lumière des nuages : celle du soleil du ciel, sous l'horizon compris (la lune
+    /// d'Esamir est à −10° à minuit), tant que le soleil du studio le suit ; sinon la sienne.
+    fn cloud_light(&self) -> Vec3 {
+        let to_sun = -self.light_dir.normalize_or(Vec3::NEG_Y);
+        let dir = |heading: f32, pitch: f32| {
+            let (h, p) = (heading.to_radians(), pitch.to_radians());
+            Vec3::new(p.cos() * h.sin(), p.sin(), p.cos() * h.cos())
+        };
+        match &self.sky_sun {
+            Some(s) if dir(s.heading, s.pitch.clamp(1.0, 90.0)).dot(to_sun) > 0.999 => dir(s.heading, s.pitch),
+            _ => to_sun,
+        }
     }
 
     /// Paramètres d'un astre pour cette image. Le disque du soleil suit la lumière du studio
@@ -3654,13 +4379,19 @@ impl Renderer {
     pub fn set_fog_settings(&mut self, s: &crate::decor::DecorSettings) {
         self.fog_enabled = s.fog;
         self.fog_density = s.fog_density.max(0.0);
+        self.sky_light = s.sky_light;
+        self.cloud_gain = [s.cumulus, s.stratus, s.clouds_light].map(|v| v.max(0.0));
+        self.ground_saturation = s.ground_saturation.max(0.0);
+        self.decor_center = s.center;
         self.sun_rays = if s.sun_rays { s.sun_rays_strength.max(0.0) } else { 0.0 };
         self.decor_lights_on = s.lamps;
+        self.effects_on = s.effects;
         self.decor_lights_strength = s.lamps_strength.max(0.0);
         self.set_decor_ground(s.ground.unwrap_or(0.0));
         self.decor_reach = if s.terrain { crate::decor::terrain_reach(s) } else { f32::MAX };
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn make_globals_bind(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
@@ -3669,7 +4400,10 @@ impl Renderer {
         sampler: &wgpu::Sampler,
         shadow: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
-        sky: &wgpu::TextureView,
+        // dôme, sonde du ciel
+        [sky, probe]: [&wgpu::TextureView; 2],
+        // bruit 3D, échantillonneur qui répète
+        (noise, repeat): (&wgpu::TextureView, &wgpu::Sampler),
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
@@ -3681,6 +4415,9 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(shadow) },
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(sky) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(probe) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(noise) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(repeat) },
             ],
         })
     }
@@ -3694,7 +4431,8 @@ impl Renderer {
             &self.env_sampler,
             &self.shadow_view,
             &self.shadow_sampler,
-            &self.sky_view,
+            [&self.sky_view, &self.probe_view],
+            (&self.noise_view, &self.sky_repeat_sampler),
         );
     }
 
@@ -3705,19 +4443,27 @@ impl Renderer {
         if samples == self.samples {
             return;
         }
-        let p = Self::scene_pipelines(&self.device, &self.shader, &self.mesh_layout, &self.line_layout, samples);
+        let groups = [&self.globals_layout, &self.actor_layout, &self.tex_layout];
+        let p = Self::scene_pipelines(&self.device, &self.shader, groups, &self.line_layout, samples);
         self.mesh_pipeline = p.mesh;
         self.decor_pipeline = p.decor;
         self.ff_mesh_pipeline = p.ff_mesh;
         self.ff_decor_pipeline = p.ff_decor;
+        self.field_mesh_pipeline = p.field_mesh;
+        self.field_decor_pipeline = p.field_decor;
+        self.hide_mesh_pipeline = p.hide_mesh;
+        self.hide_decor_pipeline = p.hide_decor;
+        self.field_layout = p.field_layout;
         self.line_depth_pipeline = p.line_depth;
         self.line_overlay_pipeline = p.line_overlay;
         self.ground_pipeline = p.ground;
         self.sky_pipeline = Self::sky_pipeline(&self.device, &self.sky_shader, &self.sky_layout, samples);
         self.sat_pipeline = Self::sat_pipeline(&self.device, &self.sky_shader, &self.sat_layout, samples);
+        self.holo_pipeline = Self::holo_pipeline(&self.device, &self.holo_shader, &self.holo_layout, samples);
         self.particle_pipeline =
             Self::particle_pipeline(&self.device, &self.particle_shader, &self.particle_layout, samples, ["vs_particle", "fs_particle"]);
         self.glow_pipeline = Self::particle_pipeline(&self.device, &self.glow_shader, &self.glow_layout, samples, ["vs_glow", "fs_glow"]);
+        self.fx.set_samples(&self.device, &self.globals_layout, samples);
         self.post.set_samples(&self.device, samples);
         self.samples = samples;
     }
@@ -3793,17 +4539,18 @@ impl Renderer {
 
     /// Active une ambiance (panorama du jeu) ou revient à l'éclairage studio (`None`).
     pub fn set_environment(&mut self, env: Option<&crate::environment::EnvMap>) {
-        let view = match env {
-            Some(e) => Self::make_texture(&self.device, &self.queue, e.width, e.height, &e.mips, COLOR_FORMAT),
-            None => Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT),
-        };
-        self.env_view = view;
+        (self.env_view, self.env) = self.env_texture(env);
         self.rebuild_globals_bind();
-        self.env = env.map(|e| GpuEnv {
-            sh: e.sh.map(|c| [c[0], c[1], c[2], 0.0]),
-            scale: e.scale,
-            mip_count: e.mips.len() as u32,
-        });
+    }
+
+    /// Texture et paramètres d'un panorama (un texel noir sans lui).
+    fn env_texture(&self, env: Option<&crate::environment::EnvMap>) -> (wgpu::TextureView, Option<GpuEnv>) {
+        let Some(e) = env else {
+            return (Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT), None);
+        };
+        let format = if e.float { wgpu::TextureFormat::Rgba16Float } else { COLOR_FORMAT };
+        let gpu = GpuEnv { sh: e.sh.map(|c| [c[0], c[1], c[2], 0.0]), scale: e.scale, mip_count: e.mips.len() as u32 };
+        (Self::make_texture(&self.device, &self.queue, e.width, e.height, &e.mips, format), Some(gpu))
     }
 
     fn make_texture(
@@ -3902,12 +4649,7 @@ impl Renderer {
         let on = |v: Option<&wgpu::TextureView>| if v.is_some() { 1.0 } else { 0.0 };
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let surface = if mesh.water { 2.0 } else { flag(mesh.terrain) };
-        // champ de force : sa couleur à la place du détail du terrain
-        let detail_params = if mesh.forcefield {
-            [mesh.ff_color[0], mesh.ff_color[1], mesh.ff_color[2], 1.0]
-        } else {
-            [ground.map_or(1.0, |g| g.1), rock.map_or(1.0, |r| r.1), flag(ground.is_some()), flag(rock.is_some())]
-        };
+        let detail_params = [ground.map_or(1.0, |g| g.1), rock.map_or(1.0, |r| r.1), flag(ground.is_some()), flag(rock.is_some())];
         let params: [f32; 16] = [
             on(camo_view),
             on(decal_view),
@@ -3950,6 +4692,15 @@ impl Renderer {
             ov = algae.unwrap_or(&self.default_camo);
             let [r, g, b] = mesh.water_tint;
             params[4..12].copy_from_slice(&[r, g, b, 0.0, on(bump1), on(bump2), on(foam_n), flag(algae.is_some() && foam)]);
+        }
+        // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
+        if let Some(ff) = &mesh.ff {
+            params[4..8].copy_from_slice(&ff.color);
+            params[15] = flag(ff.additive_glow);
+            params[16..56].copy_from_slice(ff.k.as_flattened());
+            if !ff.additive_glow {
+                params[16 + 11] = on(mesh.diffuse.as_deref().and_then(flat));
+            }
         }
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
@@ -4005,7 +4756,20 @@ impl Renderer {
     }
 
     pub fn upload_texture(&mut self, name: &str, img: &dds::Image) {
-        let linear = is_linear_texture(name);
+        let Some(view) = self.gpu_texture(name, img, is_linear_texture(name)) else { return };
+        let key = name.to_ascii_lowercase();
+        if img.layers > 1 {
+            self.layered.insert(key.clone());
+        } else {
+            self.layered.remove(&key);
+        }
+        self.textures.insert(key, view);
+        // les matériaux qui attendaient cette texture seront recréés
+        self.materials.clear();
+    }
+
+    /// Texture envoyée au GPU ; `linear` : valeurs brutes, sinon couleurs sRGB.
+    fn gpu_texture(&self, name: &str, img: &dds::Image, linear: bool) -> Option<wgpu::TextureView> {
         // blocs BC envoyés tels quels si le GPU sait les lire, sinon décompressés
         let format = match (img.encoding, self.device.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC)) {
             (dds::Encoding::Rgba8, _) | (_, false) => None,
@@ -4026,7 +4790,7 @@ impl Renderer {
                 }
                 Err(e) => {
                     eprintln!("texture {name} : {e:#}");
-                    return;
+                    return None;
                 }
             },
             None => (img, if linear { DATA_FORMAT } else { COLOR_FORMAT }),
@@ -4046,19 +4810,9 @@ impl Renderer {
             h = (h / 2).max(1);
         }
         if mips.is_empty() {
-            return;
+            return None;
         }
-        let layered = img.layers > 1;
-        let view = Self::make_texture_layers(&self.device, &self.queue, img.width, img.height, img.layers, layered, &mips, format);
-        let key = name.to_ascii_lowercase();
-        if layered {
-            self.layered.insert(key.clone());
-        } else {
-            self.layered.remove(&key);
-        }
-        self.textures.insert(key, view);
-        // les matériaux qui attendaient cette texture seront recréés
-        self.materials.clear();
+        Some(Self::make_texture_layers(&self.device, &self.queue, img.width, img.height, img.layers, img.layers > 1, &mips, format))
     }
 
     pub fn has_model(&self, asset: &str) -> bool {
@@ -4070,68 +4824,76 @@ impl Renderer {
             .meshes
             .iter()
             .filter(|m| !m.indices.is_empty() && !m.vertices.is_empty() && !is_hidden(m))
-            .map(|m| GpuMesh {
-                vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("vertices"),
-                    contents: bytemuck::cast_slice(&m.vertices),
-                    usage: wgpu::BufferUsages::VERTEX,
-                }),
-                ibuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("indices"),
-                    contents: bytemuck::cast_slice(&m.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                }),
-                index_count: m.indices.len() as u32,
-                diffuse: m.diffuse.as_ref().map(|t| t.to_ascii_lowercase()),
-                normal: m.normal_map.as_ref().map(|t| t.to_ascii_lowercase()),
-                specular: m.specular.as_ref().map(|t| t.to_ascii_lowercase()),
-                camo_default: m.camo.as_ref().map(|t| t.to_ascii_lowercase()),
-                accepts_camo: m.accepts_camo(),
-                decal_default: m
-                    .decal
-                    .as_ref()
-                    .filter(|t| !crate::decal::is_blank(t))
-                    .map(|t| t.to_ascii_lowercase()),
-                accepts_decal: m.accepts_decal(),
-                material: [&m.diffuse, &m.normal_map, &m.specular]
-                    .map(|t| t.as_deref().unwrap_or("").to_ascii_lowercase())
-                    .join("|")
-                    + if is_alpha_tested(&m.material_definition) { "|a" } else { "" }
-                    + if m.material_definition == "Terrain" { "|t" } else { "" }
-                    + if is_water(&m.material_definition) { "|w" } else { "" }
-                    + &if m.is_forcefield() { format!("|ff{:?}", forcefield_color(m.color)) } else { String::new() }
-                    + &if self_lit_gain(&m.material_definition) > 0.0 { format!("|sl{}", self_lit_gain(&m.material_definition)) } else { String::new() }
-                    + &m.terrain_detail.iter().map(|d| format!("|{}", d.0.to_ascii_lowercase())).collect::<String>()
-                    + &if m.terrain_edges != 0 { format!("|e{}", m.terrain_edges) } else { String::new() }
-                    + &m.terrain_blend.as_ref().map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase()))
-                    + &m.terrain_layers.as_ref().map_or(String::new(), |l| format!("|{}", l[0].to_ascii_lowercase()))
-                    + &[slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY]
-                        .map(|s| m.slot_texture(s).map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase())))
-                        .concat()
-                    + &format!("|r{}", m.detail_repeat)
-                    + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
-                alpha_test: is_alpha_tested(&m.material_definition),
-                terrain: m.material_definition == "Terrain",
-                water: is_water(&m.material_definition),
-                forcefield: m.is_forcefield(),
-                ff_color: forcefield_color(m.color),
-                self_lit: self_lit_gain(&m.material_definition),
-                detail: m.terrain_detail.iter().map(|(t, s)| (t.to_ascii_lowercase(), *s)).collect(),
-                detail_edges: m.terrain_edges,
-                blend: m.terrain_blend.as_ref().map(|t| t.to_ascii_lowercase()),
-                blend_layers: m.terrain_layers.as_ref().map(|l| l.clone().map(|t| t.to_ascii_lowercase())),
-                blend_ecos: m.terrain_ecos.clone(),
-                detail_select: m.slot_texture(slot::DETAIL_SELECT).map(|t| t.to_ascii_lowercase()),
-                detail_cube: m.slot_texture(slot::DETAIL).map(|t| t.to_ascii_lowercase()),
-                detail_repeat: m.detail_repeat,
-                // gris moyen : sans effet
-                overlay: m.slot_texture(slot::OVERLAY).filter(|t| !t.eq_ignore_ascii_case("grey.dds")).map(|t| t.to_ascii_lowercase()),
-                tint_mask: m.slot_texture(slot::TINT_MASK).map(|t| t.to_ascii_lowercase()),
-                water_bump1: water_slot(m, slot::WATER_BUMP1),
-                water_bump2: water_slot(m, slot::WATER_BUMP2),
-                water_foam_n: water_slot(m, slot::WATER_FOAM_NORMAL),
-                water_overlay: water_slot(m, slot::WATER_OVERLAY),
-                water_tint: water_color(m.water_tint),
+            .map(|m| {
+                // `AdditiveGlow` : ses trois textures prennent la place de la couleur, du relief et
+                // du `_S`
+                let glow = m.glow_textures();
+                let tex = [&m.diffuse, &m.normal_map, &m.specular];
+                let [diffuse, normal, specular] = std::array::from_fn(|k| glow[k].or(tex[k].as_ref()).map(|t| t.to_ascii_lowercase()));
+                GpuMesh {
+                    vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("vertices"),
+                        contents: bytemuck::cast_slice(&wind_vertices(m)),
+                        usage: wgpu::BufferUsages::VERTEX,
+                    }),
+                    ibuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("indices"),
+                        contents: bytemuck::cast_slice(&m.indices),
+                        usage: wgpu::BufferUsages::INDEX,
+                    }),
+                    index_count: m.indices.len() as u32,
+                    diffuse,
+                    normal,
+                    specular,
+                    camo_default: m.camo.as_ref().map(|t| t.to_ascii_lowercase()),
+                    accepts_camo: m.accepts_camo(),
+                    decal_default: m
+                        .decal
+                        .as_ref()
+                        .filter(|t| !crate::decal::is_blank(t))
+                        .map(|t| t.to_ascii_lowercase()),
+                    accepts_decal: m.accepts_decal(),
+                    material: [&m.diffuse, &m.normal_map, &m.specular]
+                        .map(|t| t.as_deref().unwrap_or("").to_ascii_lowercase())
+                        .join("|")
+                        + if is_alpha_tested(&m.material_definition) { "|a" } else { "" }
+                        + if m.material_definition == "Terrain" { "|t" } else { "" }
+                        + if is_water(&m.material_definition) { "|w" } else { "" }
+                        + &glow.iter().flatten().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>()
+                        + &if m.is_forcefield() { format!("|ff{:?}", ForceField::of(m)) } else { String::new() }
+                        + &if self_lit_gain(&m.material_definition) > 0.0 { format!("|sl{}", self_lit_gain(&m.material_definition)) } else { String::new() }
+                        + &m.terrain_detail.iter().map(|d| format!("|{}", d.0.to_ascii_lowercase())).collect::<String>()
+                        + &if m.terrain_edges != 0 { format!("|e{}", m.terrain_edges) } else { String::new() }
+                        + &m.terrain_blend.as_ref().map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase()))
+                        + &m.terrain_layers.as_ref().map_or(String::new(), |l| format!("|{}", l[0].to_ascii_lowercase()))
+                        + &[slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY]
+                            .map(|s| m.slot_texture(s).map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase())))
+                            .concat()
+                        + &format!("|r{}", m.detail_repeat)
+                        + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
+                    alpha_test: is_alpha_tested(&m.material_definition),
+                    terrain: m.material_definition == "Terrain",
+                    water: is_water(&m.material_definition),
+                    ff: ForceField::of(m),
+                    self_lit: self_lit_gain(&m.material_definition),
+                    hides_fields: m.material_definition.eq_ignore_ascii_case("Glow"),
+                    detail: m.terrain_detail.iter().map(|(t, s)| (t.to_ascii_lowercase(), *s)).collect(),
+                    detail_edges: m.terrain_edges,
+                    blend: m.terrain_blend.as_ref().map(|t| t.to_ascii_lowercase()),
+                    blend_layers: m.terrain_layers.as_ref().map(|l| l.clone().map(|t| t.to_ascii_lowercase())),
+                    blend_ecos: m.terrain_ecos.clone(),
+                    detail_select: m.slot_texture(slot::DETAIL_SELECT).map(|t| t.to_ascii_lowercase()),
+                    detail_cube: m.slot_texture(slot::DETAIL).map(|t| t.to_ascii_lowercase()),
+                    detail_repeat: m.detail_repeat,
+                    // gris moyen : sans effet
+                    overlay: m.slot_texture(slot::OVERLAY).filter(|t| !t.eq_ignore_ascii_case("grey.dds")).map(|t| t.to_ascii_lowercase()),
+                    tint_mask: m.slot_texture(slot::TINT_MASK).map(|t| t.to_ascii_lowercase()),
+                    water_bump1: water_slot(m, slot::WATER_BUMP1),
+                    water_bump2: water_slot(m, slot::WATER_BUMP2),
+                    water_foam_n: water_slot(m, slot::WATER_FOAM_NORMAL),
+                    water_overlay: water_slot(m, slot::WATER_OVERLAY),
+                    water_tint: water_color(m.water_tint),
+                }
             })
             .collect();
         let bind_bones = model.skeleton.bones.iter().map(|b| b.bind_world.w_axis.truncate()).collect();
@@ -4162,13 +4924,43 @@ impl Renderer {
     fn sway_uniform(&self) -> ([f32; 4], [f32; 4]) {
         let Some(s) = self.decor_sway.filter(|_| self.decor_active()) else { return ([0.0; 4], [0.0; 4]) };
         let p = &self.particle_settings;
-        let a = p.wind_dir.to_radians();
-        let amp = s.strength * p.wind.max(0.0) * SWAY_AMPLITUDE;
-        ([a.cos(), a.sin(), amp, self.particle_time.max(0.0)], [s.spacing, s.speed, s.boil, s.smoothing])
+        // `Dir` du jeu : 180° sur toutes les cartes, qui pousse les plantes vers +X, comme le vent
+        // des particules à 0° ; la direction réglée tourne les deux ensemble
+        let dir = (p.wind_dir + s.dir).to_radians();
+        let spacing = s.spacing.max(1.0);
+        let t = self.particle_time.max(0.0) as f64;
+        // bruit périodique : défilement ramené à une période
+        let run = |v: f64| (v * t).rem_euclid(1.0) as f32;
+        let speed = (s.speed / spacing) as f64;
+        (
+            [run(dir.cos() as f64 * speed), run(s.boil as f64), run(dir.sin() as f64 * speed), s.strength * p.wind.max(0.0) * SWAY_GAIN],
+            [spacing, s.wavefront, dir, s.smoothing.max(0.0)],
+        )
     }
 
-    pub fn set_decor_lights(&mut self, lights: &[DecorLight]) {
+    /// Lumières de la carte, et lampes approchées des bâtons lumineux (voir `decor::load`).
+    pub fn set_decor_lights(&mut self, lights: &[DecorLight], sticks: &[DecorLight]) {
         self.decor_lights = lights.to_vec();
+        self.stick_lights = sticks.to_vec();
+    }
+
+    /// Effets animés du décor. À appeler après [`Self::set_decor`], qui les retire, une fois les
+    /// modèles envoyés.
+    pub fn set_effects(&mut self, fx: &crate::fx::Effects) {
+        let textures = fx
+            .textures
+            .iter()
+            .filter_map(|(n, data, img)| Some(((n.clone(), *data), self.gpu_texture(n, img, *data)?)))
+            .collect();
+        let white = Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![255; 4]], DATA_FORMAT);
+        self.fx.set(&self.device, fx, &textures, &white);
+        self.fx_lights = fx.lights.clone();
+        self.fx_decor = self.build_decor(&fx.instances);
+    }
+
+    /// Les effets du décor sont-ils dessinés à cette image ?
+    fn effects_active(&self) -> bool {
+        self.effects_on && self.decor_active()
     }
 
     /// Les lumières du décor prêtes pour le shader : celles dont la portée touche le champ de la
@@ -4191,13 +4983,20 @@ impl Renderer {
         // lumières dans le repère du studio, couleur × force
         let mut all: Vec<DecorLight> = Vec::new();
         if self.decor_lights_on && self.decor_active() && k > 0.0 {
-            all.extend(self.decor_lights.iter().map(|l| DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }));
+            let more = if self.effects_on { &self.fx_lights } else { &self.stick_lights };
+            // lumières d'effets : radiances du jeu, ramenées à l'échelle du studio
+            let k_game = self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE
+                * (1.0 + (EFFECT_LIGHT_NIGHT - 1.0) * self.lamp_night);
+            all.extend(self.decor_lights.iter().chain(more).map(|l| {
+                let k = if l.game_law.is_some() { k_game } else { k };
+                DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }
+            }));
         }
         if k_glow > 0.0 {
             all.extend(glows.iter().filter_map(|&(g, pos, scale)| {
                 let l = crate::particles::GLOWS[g].light?;
                 let color = Vec3::from(l.color.map(|c| crate::sky::srgb_to_linear(c as f32))) * l.intensity * k_glow;
-                Some(DecorLight { pos: pos + Vec3::Y * (l.height * scale), range: l.range * scale.max(0.1), color, spot: None })
+                Some(DecorLight { pos: pos + Vec3::Y * (l.height * scale), range: l.range * scale.max(0.1), color, spot: None, game_law: None })
             }));
         }
         let mut near: Vec<(f32, &DecorLight)> = all
@@ -4221,7 +5020,12 @@ impl Renderer {
             let p = l.pos;
             let c = l.color * fade;
             let (dir, ci, co) = l.spot.unwrap_or((Vec3::NEG_Y, -2.0, -2.0));
-            out[i * 3] = [p.x, p.y, p.z, l.range];
+            // portée négative : loi du jeu (voir `decor_lamps`)
+            let (range, dir) = match l.game_law {
+                Some(power) => (-l.range, dir * power),
+                None => (l.range, dir),
+            };
+            out[i * 3] = [p.x, p.y, p.z, range];
             out[i * 3 + 1] = [c.x, c.y, c.z, ci];
             out[i * 3 + 2] = [dir.x, dir.y, dir.z, co];
         }
@@ -4317,6 +5121,9 @@ impl Renderer {
             .collect();
         self.decor = self.build_decor(instances);
         self.flora = None;
+        self.fx_decor = None;
+        self.fx_lights.clear();
+        self.fx.clear();
     }
 
     /// Balises lumineuses du décor (voir [`crate::particles::BEACON`]) : position dans le repère de
@@ -4431,7 +5238,7 @@ impl Renderer {
     pub fn set_decor_ground(&mut self, ground: f32) {
         self.decor_ground = ground;
         let lift = self.decor_base_ground - ground;
-        for d in [self.decor.as_mut(), self.flora.as_mut()].into_iter().flatten() {
+        for d in [self.decor.as_mut(), self.flora.as_mut(), self.fx_decor.as_mut()].into_iter().flatten() {
             Self::lift_decor(&self.queue, d, lift);
         }
     }
@@ -4459,6 +5266,9 @@ impl Renderer {
     pub fn clear_decor(&mut self) {
         self.decor = None;
         self.flora = None;
+        self.fx_decor = None;
+        self.fx_lights.clear();
+        self.fx.clear();
         self.decor_terrain = false;
         self.set_sky(None);
         self.forget_prefix("terrain/");
@@ -4643,7 +5453,7 @@ impl Renderer {
         }
         if self.decor_active() {
             let mut created: Vec<(String, wgpu::BindGroup)> = Vec::new();
-            let batches = [self.decor.as_ref(), self.flora.as_ref()].into_iter().flatten().flat_map(|d| &d.batches);
+            let batches = [self.decor.as_ref(), self.flora.as_ref(), self.fx_decor.as_ref()].into_iter().flatten().flat_map(|d| &d.batches);
             for b in batches {
                 let Some(model) = self.models.get(&b.asset) else { continue };
                 for m in &model.meshes {
@@ -4665,7 +5475,12 @@ impl Renderer {
             }
         }
         let draw_sky = self.sky.is_some() && self.decor_active();
-        let fog = self.fog.as_ref().filter(|_| draw_sky && self.fog_enabled);
+        let fog = self.fog.as_ref().filter(|_| draw_sky && self.fog_enabled && self.probe.is_some());
+        let sky_light = self.probe.as_ref().filter(|_| draw_sky && self.sky_light);
+        let screen = target.or(self.viewport.as_ref()).map_or((1, 1), |t| (t.width, t.height));
+        let rays = if self.decor_active() { self.sun_rays.max(0.0) } else { 0.0 };
+        let rays_extra = if fog.is_some() { (rays - 1.0).max(0.0) } else { rays };
+        let rays_reach = shadow.as_ref().map_or(0.0, |s| ((eye - s.center).length() + self.decor_shadow_range.max(1.0) * 1.5).min(500.0));
         let g = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             light_dir: self.light_dir.extend(0.0).to_array(),
@@ -4683,6 +5498,13 @@ impl Renderer {
             ],
             // le flou maximal des reflets s'arrête 2 mips avant le dernier (4×2 texels) pour garder une direction
             env: match &self.env {
+                // 2 : la sonde du ciel de la carte, sans rotation
+                _ if sky_light.is_some() => [
+                    2.0,
+                    0.0,
+                    sky_light.map_or(0.0, |p| p.mip_count.saturating_sub(3) as f32),
+                    self.env_intensity,
+                ],
                 Some(e) => [
                     1.0,
                     self.env_rotation_deg.to_radians(),
@@ -4691,7 +5513,7 @@ impl Renderer {
                 ],
                 None => [0.0; 4],
             },
-            sh: self.env.as_ref().map(|e| e.sh).unwrap_or([[0.0; 4]; 9]),
+            sh: sky_light.or(self.env.as_ref()).map(|e| e.sh).unwrap_or([[0.0; 4]; 9]),
             light_vp: shadow.as_ref().map(|s| s.light_vp).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
             // décalage normal : 1,5 texel, pour que la surface ne s'ombre pas elle-même
             shadow: [
@@ -4721,12 +5543,12 @@ impl Renderer {
                     // le décor doit avoir disparu avant le bord du terrain chargé
                     let far = f.fade[1].min(self.decor_reach - 100.0).max(200.0);
                     let near = f.fade[0].min(far - 300.0).max(0.0);
-                    [f.start, near, far, self.horizon_lift]
+                    [(f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5, near, far, self.horizon_lift]
                 }
                 None => [0.0, 0.0, 0.0, self.horizon_lift],
             },
             fog_color: match fog {
-                Some(f) => [f.color[0], f.color[1], f.color[2], 0.5],
+                Some(f) => [f.color[0], f.color[1], f.color[2], 0.0],
                 None => [0.0; 4],
             },
             char_vp: char_shadow.as_ref().map(|s| s.light_vp).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
@@ -4744,27 +5566,25 @@ impl Renderer {
                 },
                 self.particle_time.max(0.0),
             ],
-            // rayons du soleil : seulement avec le décor et ses ombres ; le rayon est suivi
-            // jusqu'au bout de la zone des ombres du décor
-            vol: match (&shadow, self.decor_active() && self.sun_rays > 0.0) {
-                (Some(s), true) => [
-                    SUN_RAYS_DENSITY * self.sun_rays * if draw_sky { self.night_air } else { 1.0 },
-                    ((eye - s.center).length() + self.decor_shadow_range.max(1.0) * 1.5).min(500.0),
-                    SUN_RAYS_ANISOTROPY,
-                    // pas le long du rayon : moins quand l'image est suréchantillonnée (la réduction
-                    // moyenne le bruit du départ décalé)
-                    if self.render_ss >= 2.0 { 24.0 } else { 32.0 },
-                ],
-                _ => [0.0; 4],
-            },
-            // le curseur de densité du brouillard agit aussi sur le voile (comme une épaisseur d'air)
-            haze: [
-                fog.filter(|f| f.haze[0] > 0.0).map_or(0.0, |f| f.haze[0] * self.haze_scale.max(0.0) * self.fog_density.max(0.0)),
-                fog.map_or(1000.0, |f| f.haze[1]),
-                // halo du soleil : avec le ciel de la carte
-                if draw_sky { self.sun_glow.max(0.0) } else { 0.0 },
+            // rayons du soleil : seulement avec le décor et ses ombres. Le brouillard du jeu diffuse
+            // déjà la lumière du soleil (voir `fog_sunlit`) : avec lui, jusqu'à une force de 1 les
+            // rayons sont l'ombre du décor dans cette brume, et au-delà l'air s'éclaire en plus
+            vol: [
+                SUN_RAYS_DENSITY * rays_extra * if draw_sky { self.night_air } else { 1.0 },
+                rays_reach,
+                SUN_RAYS_ANISOTROPY,
+                // pas le long du rayon : moins quand l'image est suréchantillonnée (la réduction
+                // moyenne le bruit du départ décalé)
+                if self.render_ss >= 2.0 { 24.0 } else { 32.0 },
+            ],
+            skyp: [
+                flag(draw_sky && self.aureole.is_some()),
+                self.post_settings.white_point / crate::sky::SUN_REFERENCE,
+                self.ground_saturation,
                 if draw_sky { self.dome_exposure.max(1e-3) } else { 0.0 },
             ],
+            glow: self.aureole.map_or([0.0; 4], |([r, g, b], _)| [r, g, b, crate::sky::GLARE[1]]),
+            glow_core: self.aureole.map_or([0.0; 4], |(_, [r, g, b])| [r, g, b, crate::sky::GLARE[2]]),
             wake_n: [0.0; 4],
             wake_head: [[0.0; 4]; crate::wake::MAX_CHARS],
             wake_range: [[0.0; 4]; crate::wake::MAX_CHARS],
@@ -4773,11 +5593,17 @@ impl Renderer {
             lights: [[0.0; 4]; MAX_LIGHTS * 3],
             sway,
             sway2,
+            screen: [screen.0 as f32, screen.1 as f32, if fog.is_some() { rays.min(1.0) } else { 0.0 }, rays_reach],
         };
         let mut g = g;
         let glow_objs = self.glow_objects(items);
-        let (n_lights, lights) = self.light_uniform(eye, view_proj, &glow_objs);
+        let fx_active = self.effects_active();
+        // les lueurs simplifiées du décor et leur lumière laissent la place aux effets du jeu
+        let n_decor = if fx_active && self.emissive > 0.0 { self.decor_glows.len() } else { 0 };
+        let glow_objs = &glow_objs[n_decor..];
+        let (n_lights, lights) = self.light_uniform(eye, view_proj, glow_objs);
         g.light_n[0] = n_lights as f32;
+        g.light_n[1] = EFFECT_LIGHT_FILL * self.lamp_night;
         g.lights = lights;
         // sillages : seulement quand le décor (et donc son eau) est dessiné
         if self.decor_active() {
@@ -4792,21 +5618,25 @@ impl Renderer {
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
         if draw_sky {
             let c = self.clouds.as_ref();
-            let su = SkyUniform {
+            let l = self.cloud_light();
+            let [cumulus, stratus, light] = self.cloud_gain;
+            let mut su = SkyUniform {
                 inv_view_proj: view_proj.inverse().to_cols_array_2d(),
-                view_proj: view_proj.to_cols_array_2d(),
-                eye: eye.extend(1.0).to_array(),
-                // nuages éclairés par le soleil du studio (une aurore reste visible la nuit)
-                params: [
-                    self.brightness.max(0.0),
-                    self.particle_time.max(0.0),
-                    if c.is_some() { 1.0 } else { 0.0 },
-                    (self.sun_color.dot(Vec3::new(0.2126, 0.7152, 0.0722)) * 1.7).clamp(0.4, 1.5),
-                ],
-                cloud_w: c.map_or([0.0; 4], |c| c.weights),
-                cloud_color: c.map_or([0.0, 0.0, 0.0, 1.0], |c| [c.color[0], c.color[1], c.color[2], c.contrast]),
-                cloud_tiling: c.map_or([1.0, 1.0, 0.0, 0.0], |c| [c.tiling[0], c.tiling[1], c.scroll[0], c.scroll[1]]),
+                eye: [eye.x + self.decor_center[0], eye.y + self.decor_ground, eye.z + self.decor_center[1], 0.0],
+                cloud_w: [0.0; 4],
+                cloud_color: [0.0, 0.0, 0.0, 1.0],
+                cloud_tiling: [1.0, 1.0, 0.0, 0.0],
+                cloud_anim: [0.0; 4],
+                cloud_light: [0.0, l.x, l.y, l.z],
             };
+            if let Some(c) = c {
+                su.eye[3] = 1.0;
+                su.cloud_w = [c.weights[0] * cumulus, c.weights[1] * cumulus, c.weights[2] * cumulus, c.weights[3] * stratus];
+                su.cloud_color = [c.color[0] * light, c.color[1] * light, c.color[2] * light, c.contrast];
+                su.cloud_tiling = [c.tiling[0], c.tiling[1], c.scroll[0], c.scroll[1]];
+                su.cloud_anim = [c.anim[0], c.anim[1], c.anim[2], c.silver[0]];
+                su.cloud_light[0] = c.silver[1];
+            }
             self.queue.write_buffer(&self.sky_buf, 0, bytemuck::bytes_of(&su));
             for s in &self.satellites {
                 self.queue.write_buffer(&s.buf, 0, bytemuck::bytes_of(&self.sat_uniform(&s.sat)));
@@ -4822,7 +5652,23 @@ impl Renderer {
         }
 
         let Some((tw, th)) = target.or(self.viewport.as_ref()).map(|t| (t.width, t.height)) else { return };
-        let glow_counts = self.update_glows(eye, view_proj, &glow_objs, tw, th);
+        let glow_counts = self.update_glows(eye, view_proj, glow_objs, tw, th);
+        let (fx_draw, fx_copy) = if fx_active {
+            self.fx.prepare(
+                &self.queue,
+                &crate::fx::gpu::View {
+                    eye,
+                    view_proj,
+                    lift: self.decor_base_ground - self.decor_ground,
+                    time: self.particle_time.max(0.0),
+                    wind: self.particle_settings.wind,
+                    wind_dir: self.particle_settings.wind_dir,
+                    ambient: self.particle_kind.filter(|_| !self.particles.is_empty()),
+                },
+            )
+        } else {
+            (false, false)
+        };
         let target = match target.or(self.viewport.as_ref()) {
             Some(t) => t,
             None => return,
@@ -4917,6 +5763,17 @@ impl Renderer {
                         pass.draw(0..6, 0..1);
                     }
                 }
+                // aurore
+                if !self.sky_meshes.is_empty() {
+                    pass.set_pipeline(&self.holo_pipeline);
+                    pass.set_bind_group(0, &self.globals_bind, &[]);
+                    for m in &self.sky_meshes {
+                        pass.set_bind_group(1, &m.bind, &[]);
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.count, 0, 0..1);
+                    }
+                }
             }
             pass.set_bind_group(0, &self.globals_bind, &[]);
             pass.set_pipeline(&self.mesh_pipeline);
@@ -4932,7 +5789,8 @@ impl Renderer {
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                 }
             }
-            let decors = [self.decor.as_ref(), self.flora.as_ref()];
+            let fx_decor = self.fx_decor.as_ref().filter(|_| self.effects_on);
+            let decors = [self.decor.as_ref(), self.flora.as_ref(), fx_decor];
             for d in decors.into_iter().flatten().filter(|_| self.decor_visible) {
                 pass.set_pipeline(&self.decor_pipeline);
                 pass.set_bind_group(1, &d.bind, &[]);
@@ -4955,11 +5813,11 @@ impl Renderer {
             pass.set_pipeline(&self.ff_mesh_pipeline);
             for it in items {
                 let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
-                if !model.meshes.iter().any(|m| m.translucent()) {
+                if !model.meshes.iter().any(|m| m.translucent() && !m.field()) {
                     continue;
                 }
                 pass.set_bind_group(1, &ga.bind, &[]);
-                for m in model.meshes.iter().filter(|m| m.translucent()) {
+                for m in model.meshes.iter().filter(|m| m.translucent() && !m.field()) {
                     let (key, _, _) = m.resolve(it);
                     let Some(mat) = self.materials.get(&key) else { continue };
                     pass.set_bind_group(2, mat, &[]);
@@ -4968,12 +5826,12 @@ impl Renderer {
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
                 }
             }
-            if let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) {
+            for d in [self.decor.as_ref(), fx_decor].into_iter().flatten().filter(|_| self.decor_visible) {
                 pass.set_pipeline(&self.ff_decor_pipeline);
                 pass.set_bind_group(1, &d.bind, &[]);
                 for b in &d.batches {
                     let Some(model) = self.models.get(&b.asset) else { continue };
-                    for m in model.meshes.iter().filter(|m| m.translucent()) {
+                    for m in model.meshes.iter().filter(|m| m.translucent() && !m.field()) {
                         let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
                         pass.set_bind_group(2, mat, &[]);
                         pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -4981,6 +5839,136 @@ impl Renderer {
                         pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
                     }
                 }
+            }
+            // boucliers du jeu et effets du décor : ils lisent la profondeur (contact ou fondu contre
+            // le décor), donc dans des passes à part qui ne l'écrivent pas
+            let has_field = |asset: &str| self.models.get(asset).is_some_and(|m| m.meshes.iter().any(|m| m.field()));
+            let field_items: Vec<&DrawItem> = items.iter().filter(|it| has_field(&it.asset)).collect();
+            let field_batches: Vec<(&GpuDecor, &DecorBatch)> = [self.decor.as_ref(), fx_decor]
+                .into_iter()
+                .flatten()
+                .filter(|_| self.decor_visible)
+                .flat_map(|d| d.batches.iter().map(move |b| (d, b)))
+                .filter(|(_, b)| has_field(&b.asset))
+                .collect();
+            let fields = !field_items.is_empty() || !field_batches.is_empty();
+            if fx_draw || fields {
+                drop(pass);
+                let attach = |store| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: target.msaa.as_ref().unwrap_or(&target.post.hdr_view),
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                    })
+                };
+                // (profondeur lue par le shader et testée, jamais écrite)
+                let read_depth = |enc: &mut wgpu::CommandEncoder, label: &str| {
+                    let mut p = enc
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some(label),
+                            color_attachments: &[attach(wgpu::StoreOp::Store)],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &target.depth,
+                                depth_ops: None,
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        })
+                        .forget_lifetime();
+                    p.set_bind_group(0, &self.globals_bind, &[]);
+                    p
+                };
+                if fields {
+                    // les bandes `Glow`, dessinées en lumière ajoutée, n'ont pas écrit leur
+                    // profondeur : sans elle, le halo de contact du dôme passait à travers
+                    {
+                        let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("champs de force : caches"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &target.depth,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        });
+                        p.set_bind_group(0, &self.globals_bind, &[]);
+                        let hides = |asset: &str| self.models.get(asset).into_iter().flat_map(|m| &m.meshes).filter(|m| m.hides_fields);
+                        let draw = |p: &mut wgpu::RenderPass, m: &GpuMesh, bind: &wgpu::BindGroup, range: std::ops::Range<u32>| {
+                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { return };
+                            p.set_bind_group(1, bind, &[]);
+                            p.set_bind_group(2, mat, &[]);
+                            p.set_vertex_buffer(0, m.vbuf.slice(..));
+                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..m.index_count, 0, range);
+                        };
+                        p.set_pipeline(&self.hide_mesh_pipeline);
+                        for it in items {
+                            let Some(ga) = self.actors.get(&it.id) else { continue };
+                            hides(&it.asset).for_each(|m| draw(&mut p, m, &ga.bind, 0..1));
+                        }
+                        p.set_pipeline(&self.hide_decor_pipeline);
+                        for d in [self.decor.as_ref(), fx_decor].into_iter().flatten().filter(|_| self.decor_visible) {
+                            for b in &d.batches {
+                                hides(&b.asset).for_each(|m| draw(&mut p, m, &d.bind, b.first..b.first + b.count));
+                            }
+                        }
+                    }
+                    let depth = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("champs de force : profondeur"),
+                        layout: &self.field_layout,
+                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.depth) }],
+                    });
+                    let mut p = read_depth(&mut enc, "champs de force");
+                    p.set_pipeline(&self.field_mesh_pipeline);
+                    p.set_bind_group(3, &depth, &[]);
+                    for it in field_items {
+                        let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
+                        p.set_bind_group(1, &ga.bind, &[]);
+                        for m in model.meshes.iter().filter(|m| m.field()) {
+                            let Some(mat) = self.materials.get(&m.resolve(it).0) else { continue };
+                            p.set_bind_group(2, mat, &[]);
+                            p.set_vertex_buffer(0, m.vbuf.slice(..));
+                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..m.index_count, 0, 0..1);
+                        }
+                    }
+                    p.set_pipeline(&self.field_decor_pipeline);
+                    for (d, b) in field_batches {
+                        let Some(model) = self.models.get(&b.asset) else { continue };
+                        p.set_bind_group(1, &d.bind, &[]);
+                        for m in model.meshes.iter().filter(|m| m.field()) {
+                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
+                            p.set_bind_group(2, mat, &[]);
+                            p.set_vertex_buffer(0, m.vbuf.slice(..));
+                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+                        }
+                    }
+                }
+                let copy = fx_copy.then(|| {
+                    let v = target.scene_copy(&self.device);
+                    target.copy_scene(&mut enc, v);
+                    v
+                });
+                if fx_draw {
+                    let mut p = read_depth(&mut enc, "effets");
+                    self.fx.draw(&self.device, &mut p, &target.depth, copy);
+                }
+                pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("scene (suite)"),
+                    color_attachments: &[attach(wgpu::StoreOp::Store)],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &target.depth,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                });
+                pass.set_bind_group(0, &self.globals_bind, &[]);
             }
             // particules d'ambiance : après l'opaque et les champs de force
             if !self.particles.is_empty() {

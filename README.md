@@ -29,7 +29,7 @@ de PlanetSide 2 (moteur Forgelight). Il n'y a rien à extraire à la main : le l
     [qualité graphique](#qualite-graphique), [soleil](#soleil), [ombres](#ombres),
     [ambiances](#ambiances)
   - Cartes : [décor des cartes](#decor-des-cartes) (terrain, flore, eau, ciel, brouillard, lampes,
-    particules)
+    effets animés, particules)
   - Projets : [annuler / rétablir, sauvegarde](#annuler-retablir)
   - [Contrôles](#contrôles)
 - [Outils en ligne de commande](#outils-en-ligne-de-commande)
@@ -289,8 +289,8 @@ son empreinte.
     **Jeu (live)**. Cette dernière prend le rendu des tons et l'étalonnage du jeu selon l'heure,
     plus +0,5 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au
     coucher). Le contraste, la saturation et la teinte restent neutres. Le jeu n'écrête pas le
-    sable du désert (le studio neutre le brûle). Elle va avec le ciel, le brouillard et le voile
-    de la carte, et l'ambiance Indar.
+    sable du désert (le studio neutre le brûle). Elle va avec le ciel, le brouillard
+    et la lumière ambiante de la carte.
 
     ![Indar : studio avant, studio « Jeu (live) » (version 0.4, avec l'ancien Reinhard), jeu](docs/comparaison_indar_live.jpg)
 - <a id="materiaux-du-jeu"></a>**Matériaux du jeu** : en plus de la couleur (`_C`), le rendu utilise les cartes du jeu :
@@ -439,8 +439,8 @@ son empreinte.
   - Le ciel a aussi ses **astres** et ses **nuages**, lus dans les fichiers du jeu pour chaque
     carte : le disque du soleil (la lune la nuit), les planètes (la grosse planète bleue et la
     verte d'Esamir, celles d'Indar…), les fonds d'étoiles qui s'allument la nuit, et la couche de
-    nuages avec sa couleur selon l'heure (cirrus d'Indar, nuages roses à l'aube sur Esamir, aurore
-    verte la nuit sur Esamir). Le disque du soleil suit la lumière du studio : il reste là où sont
+    nuages du jeu (cumulus et stratus animés, éclairés par le soleil, liseré clair à contre-jour).
+    Esamir a son **aurore** la nuit, avec les maillages et le shader du jeu. Le disque du soleil suit la lumière du studio : il reste là où sont
     les ombres, même avec un soleil réglé à la main ou animé. Les nuages défilent avec la timeline.
 
   ![Ciel d'Esamir à 7 h, 13 h et 23 h](docs/ciel_esamir.png) ![Ciel d'Indar à 7 h, 13 h et 23 h](docs/ciel_indar.png)
@@ -451,21 +451,27 @@ son empreinte.
   - Avec le ciel de la carte affiché, les boutons de soleil Midi, Matin, Coucher et Nuit (lune)
     mettent le ciel à 13 h, 7 h, 20 h et 0 h (soleil qui suit l'heure) : dôme, lune, brouillard
     et étalonnage vont avec la lumière. « Studio » reste un réglage à la main.
-  - « Brouillard » reprend le brouillard de la carte : plus dense près du sol, teinté par
-    l'horizon et la couleur du jeu (poussière orangée sur Indar, bleutée sur Esamir), plus épais
-    à l'aube et au coucher. Au loin, le décor se fond dans le ciel avant le bord du terrain
-    chargé. Avec lui vient le **voile de l'air** de la carte (`<Haze>` du jeu) : le bleu du
-    dôme, les nuages et les reliefs lointains pâlissent vers l'horizon, comme dans le jeu. Le
-    curseur « densité » renforce ou allège les deux.
-  - « Rayons du soleil » (le « Fog Shadows » du jeu) : l'air éclairé par le soleil s'illumine,
-    coupé par l'ombre des arbres, des bâtiments et des personnages. Les faisceaux se voient
-    surtout face au soleil ; de côté, l'air reste presque clair. Seulement dans la zone des
-    ombres du décor (réglage « Ombres du décor sur »). Le curseur « force » les renforce.
-  - **Halo du soleil** : autour du disque, le ciel s'éclaircit en fondu, comme dans le jeu (la
-    lumière diffusée vers l'avant par l'air) : un cœur serré d'environ 2° que le bloom élargit,
-    une auréole d'environ 6° et un halo large d'environ 25°, à la couleur et à la force du soleil
-    (orangé au coucher, faible et bleuté autour de la lune). L'air voilé face au soleil (brouillard,
-    lointain) prend aussi ce halo : contre-jour délavé.
+  - **Lumière ambiante du ciel** (menu Décor, cochée pour un nouveau décor) : la lumière d'ambiance
+    et les reflets viennent du ciel de la carte à l'heure choisie (dôme, relief lointain du
+    continent, brume), à la place de l'ambiance du menu Éclairage, dont seule l'intensité compte
+    encore. Les projets enregistrés avant ce réglage gardent leur ambiance.
+  - « Brouillard » reprend le brouillard de la carte avec le calcul du jeu : plus dense près du
+    sol, il prend la couleur du ciel dans la direction du regard et la lumière du soleil qu'il
+    diffuse (poussière orangée sur Indar, brume rose au coucher sur Esamir). Au loin, le décor se
+    fond dans le ciel avant le bord du terrain chargé. Le curseur « densité » le renforce ou
+    l'allège.
+  - « Rayons du soleil » (le « Fog Shadows » du jeu) : la brume éclairée par le soleil est coupée
+    par l'ombre des arbres, des bâtiments et des personnages, dans la zone des ombres du décor
+    (réglage « Ombres du décor sur »). À 1×, c'est le rendu du jeu ; au-delà, l'air s'éclaire
+    davantage. Sans brouillard, l'air seul fait les faisceaux.
+  - **Auréole du soleil** bas : le ciel s'éclaircit autour du soleil au lever et au coucher, sur
+    les cartes dont le ciel le prévoit (`<Lens><Haze SunStr>` : Amerish, Esamir, Nexus).
+  - « Nuages, brume et sol » : quantité de cumulus et de stratus, clarté des nuages, couleurs du
+    terrain, part de la brume dans la lumière du ciel (1× partout : le jeu).
+  - Sur Indar, le bouton **Ambiance d'Indar personnelle** applique les réglages faits dans
+    PlanetSideLocal (image plus claire et plus chaude, brume plus dense, gros cumulus, sol plus
+    coloré) ; **Comme le jeu** les retire. Les deux règlent aussi l'exposition et la température du
+    post-traitement.
   - **Lampes du décor** (menu Décor) : les lampes, néons et projecteurs que le jeu place sur la
     carte éclairent le sol, les bâtiments et les personnages autour d'eux, surtout visibles la
     nuit (piste des Tech Plants sous ses arches, par exemple). Les 128 plus proches de la caméra
@@ -476,22 +482,33 @@ son empreinte.
     jusqu'à 0,4 dans les couronnes ; selon la hauteur pour les herbes de la flore du sol), le
     rythme du vent de la carte (`<Wind><Sway>` de son ciel : des rafales tous les 90 m qui
     avancent à 14 m/s sur Indar, Amerish et Hossin, plus larges et plus rapides sur Esamir). Le
-    shader du jeu n'étant pas dans les archives, le mouvement est reconstruit : les plantes se
-    penchent dans les rafales, oscillent chacune à leur rythme et leurs feuilles frémissent. Les
-    ombres suivent. Le mouvement suit la timeline (lecture, photos et vidéos identiques). Les
+    mouvement est celui des shaders du jeu : un bruit 3D qui défile dans le vent. Les ombres
+    suivent. Le mouvement suit la timeline (lecture, photos et vidéos identiques). Les
     curseurs « vent » et « direction du vent » du menu Particules règlent sa force (0 : plantes
     immobiles) et sa direction, même sans particules.
   - **Balises rouges** : les antennes de communication et les tours d'avant-poste ont leurs feux
     d'obstacle, lus dans les effets du jeu (`Lights_CommunicationEquip_*_red.xml`,
     `Lights_OutpostTower_red.xml`) : un point rouge au sommet du mât et au bout des bras, qui
     s'allume une demi-seconde toutes les secondes et demie et grossit avec la distance pour rester
-    visible de loin (jusqu'à 800 m).
+    visible de loin (jusqu'à 800 m). Quand les effets du décor sont affichés, ce sont les feux
+    d'origine du jeu qui jouent à la place.
+  - **Effets du décor** (menu Décor, case à cocher) : les effets animés que le jeu joue sur la carte,
+    lus dans ses fichiers (`.fxd` et `.xml`) : ascenseurs gravitationnels, sauteurs, dépôts de
+    munitions, hologrammes, geysers et spores d'Esamir, panache du Hardline, bulbes et feuilles
+    d'Hossin, cascades d'Amerish, fumées, étincelles, insectes, sable et neige soufflés au ras du sol…
+    Leurs lumières éclairent la scène. Ils suivent la timeline : la vue, les photos et les vidéos
+    montrent la même chose. La case est cochée pour un nouveau décor, et décochée dans les
+    projets enregistrés avant cette option, qui gardent leur aspect.
   - **Matériaux lumineux** : les bandes des portails de distorsion (`Glow`), les écrans
     holographiques des consoles et des murs de moniteurs (`BumpRigidHologram*`), les ampoules
     unies (`SimpleEmissive`) et la grille des bacs du Biolab (`GlowBlend*`) ajoutent leur lumière
     au lieu d'être éclairés comme une surface mate ; le noir y est transparent. Ils suivent
-    l'intensité des zones émissives (qualité graphique). Le bouclier du stand de tir de la VR
-    (`AdditiveGlow`) est dessiné comme un champ de force.
+    l'intensité des zones émissives (qualité graphique).
+  - **Boucliers** : les dômes des portails de distorsion et des bases (`ForceField`) ont leurs
+    éclairs animés et leur halo là où ils touchent le décor, les portes IFF leur vitre teintée à la
+    couleur de la faction (`ForceField_planar`), comme dans les shaders du jeu. Le bouclier du stand
+    de tir de la VR et le faisceau des antennes d'Esamir (`AdditiveGlow`) aussi. Ils bougent avec la
+    timeline, et les acteurs ajoutés à la scène ont le même rendu.
   - Le décor se masque ou se retire depuis le menu, et il est enregistré dans le projet.
   - **Particules d'ambiance** (menu Décor > Particules) : feuilles vertes qui tombent en
     tournoyant sur Hossin, vent de sable sur Indar (nuages de poussière au ras du sol, grains
@@ -630,9 +647,12 @@ rayon de 250 m. `--no-flora` retire la végétation, `--no-terrain` le terrain, 
 impose la hauteur du sol
 et `--decor-shadow 300` la zone ombrée. `--sky-hour 21` choisit le ciel de la carte (heure de 0 à
 24) et `--no-sky` le retire. Sans option `--sun*`, le soleil et l'ambiance suivent aussi cette
-heure. `--no-fog` retire le brouillard et `--fog-density 2` le double ; `--haze 0` retire le seul
-voile de l'air (`--haze 2` le double), `--sun-glow 0` le halo du soleil. `--decor-lights 0` éteint
-les lampes du décor (`--decor-lights 2` les double). `--no-sun-rays` retire les
+heure. `--no-fog` retire le brouillard et `--fog-density 2` le double ; `--no-sky-light` garde
+l'ambiance de `--ambiance` au lieu de celle du ciel ; `--indar-perso` (après `--look`) applique
+l'ambiance d'Indar de PlanetSideLocal. La variable `CIEL_PNG=pano.png` enregistre l'ambiance tirée
+du ciel. `--decor-lights 0` éteint
+les lampes du décor (`--decor-lights 2` les double). `--no-effects` retire les effets animés du
+décor (`EFFETS=1` en donne la liste). `--no-sun-rays` retire les
 rayons du soleil et `--sun-rays 2` les renforce.
 `--particles neige` (ou `auto`, `aucune`, `feuilles`, `sable`, `papillons`) choisit les particules d'ambiance
 (« auto » par défaut, selon le continent du décor), avec `--particles-density 2`, `--particles-size 1.5`,
@@ -694,6 +714,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
   sky.rs            ciel des cartes : dôme, astres et nuages du jeu selon l'heure (sky_<carte>.xml)
   particles.rs      particules d'ambiance : effets par continent, réglages, textures
+  forcefield.wgsl   boucliers et portes IFF : shaders du jeu
+  fx/               effets animés du décor : décodeurs `.fxd` et `.xml`, tables du jeu, rendu, lumières
   wake.rs           sillage des personnages dans l'eau du décor (relu dans la timeline)
   app/decor_ui.rs   fenêtre de choix de la carte et du lieu
   scene.rs          acteurs, liens, historique, format projet
@@ -885,17 +907,15 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   `<SunLight>` donne la lumière par heure (`Direction` : `Heading`, `Pitch` ; `Color` : RVB et
   `Brightness`, environ 12 à 14 en plein jour, 2 à 5 la nuit). `<Fog>` donne la couleur, la
   densité par mètre qui décroît au-dessus d'un plancher (`Distribution` : `Density`, `Gradient`,
-  `Floor`), le début (`Range` ; le studio l'adoucit : le brouillard monte dès la caméra et
-  rejoint « distance − début » à deux fois cette distance, sinon un bâtiment juste en deçà
-  reste net devant un relief voilé juste au-delà) et la distance où tout se fond dans le ciel (`FadeRange`). Les
+  `Floor`) et la distance où tout se fond dans le ciel (`FadeRange`). Les
   valeurs sont interpolées entre les heures (le cap par le plus court chemin).
-  `<Post>` contient aussi le voile de l'air, `<Haze Distance="1075" Strength="0.5"/>` (Indar,
-  Hossin, Oshur, VR ; 1 575 m et 0,25 sur Amerish ; 775 m et 1,5 sur Esamir et Nexus ; distance nulle sur Koltyr,
-  sans voile). Le studio voile le décor vers l'horizon du dôme dans la direction du regard, de
-  `1 − exp(−force × (1 − exp(−distance / Distance)))`, et le ciel de `1 − exp(−force)` (39 % sur
-  Indar) : c'est ce qui donne le ciel pâle, aux nuages discrets, et les reliefs lointains
-  délavés des captures du jeu (le dôme `sky_Indar_Dome_1200.tga` seul est d'un bleu saturé).
-  La même section donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
+  Le brouillard suit le shader `fog` du jeu, désassemblé pour PlanetSideLocal : sa couleur vient
+  d'une sonde du ciel (dôme, relief `<Probe>`, brume elle-même, voir `environment::from_sky`) et
+  du soleil diffusé. Ce shader ne lit ni `Range` ni le voile `<Haze>` de `<Post>` : le studio ne
+  s'en sert plus. Une différence avec le jeu : l'alpha des dômes, un exposant HDR
+  (`2^(16 a − 8)`), n'est pas appliqué. Le ciel garde la luminosité de sa texture : plus
+  sombre qu'en jeu à midi sur Indar, Amerish et Hossin, plus claire la nuit.
+  La section `<Post>` donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
   du jeu » (post-traitement) :
   - `<Exposure WhitePoint>` : 11,3 en plein jour sur Indar, 4,8 à l'aube et au coucher, 4,5 la
     nuit. Comme dans le jeu (ses shaders d'éclairage divisent la lumière par `g_whitePoint`),
@@ -1111,6 +1131,13 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   moyennés en lumière linéaire. L'occlusion s'applique à toute la lumière, soleil compris (un
   choix courant en temps réel, plus simple que de l'isoler sur l'ambiance), et la grille et les
   gizmos sont dessinés avant elle.
+- **Champs de force** (`forcefield.wgsl`) : shaders `ForceFieldColor`, `ForceFieldColor_planar` et
+  `AdditiveGlow` du jeu, d'après leur désassemblage, avec les réglages du matériau et de la palette
+  de l'acteur (`Mesh::params`). La lumière des éclairs est une radiance, divisée par le point blanc,
+  alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
+  fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
+  la profondeur, dans une passe à part ; les bandes `Glow`, dessinées en lumière ajoutée, y écrivent
+  d'abord la leur pour les cacher.
 - **Particules d'ambiance** : sans état ni calcul sur le processeur. Chaque particule est un
   carré instancié dont le shader déduit tout de son numéro et du temps : elle naît en un point
   tiré au hasard, vit quelques secondes (fondus d'entrée et de sortie), puis renaît ailleurs.
@@ -1150,13 +1177,16 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   n'est pas lu : la façon de mêler les couches (l'une sur l'autre, hauteur de mélange) et la force
   du détail sont estimées. Sans `.cnk0`, le studio revient à un détail de sol et un de roche par
   quart de 128 m, estompé sur 16 m au bord des quarts voisins qui en ont un autre.
-- Pas encore lus : les niveaux de détail des objets (toujours le modèle de base) et la plupart des
-  effets attachés aux objets (`EffectList` des `.adr`, `.xml` de particules) : faisceaux des
-  ascenseurs gravitationnels et des tubes d'apparition, sauteurs, dépôts de munitions, sauterelles
-  lumineuses d'Hossin, spores d'Amerish, fumées et brumes. Seuls les bulbes des marais (décrits
-  dans `particles.rs`) et les balises rouges (lues dans leurs `.xml`) sont joués. `flcli audit`
+- Pas encore lus : les niveaux de détail des objets (toujours le modèle de base). `flcli audit`
   liste, carte par carte, les effets et les matériaux du décor, et ce qui ne peut pas s'afficher.
-  Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
+- Effets du décor : ils ne jouent que sur les objets de la carte, pas sur les acteurs ajoutés à la
+  scène. Au plus 256 exemplaires de chaque effet sont dessinés, les plus proches de la caméra. Ceux
+  que le jeu lance au hasard autour du joueur (sable, neige, feuilles) sont tirés autrement : leur
+  densité est la même, mais leurs places ne dépendent que du temps et de la caméra, pour que deux
+  exports soient identiques. Leurs projecteurs n'ont pas d'ombre. L'effet des Auraximas n'est pas
+  joué.
+- Boucliers : la distorsion du décor vu à travers n'est pas reprise.
+- Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
   `particles.rs`, d'après eux. L'eau est simplifiée : opaque, sans
   transparence (seuls les marais ont les textures du jeu), et elle ne reflète que le ciel, pas les objets ni le terrain (pas de réflexions
   en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.

@@ -1269,6 +1269,7 @@ impl Post {
 /// Images intermédiaires d'une cible.
 pub struct PostTargets {
     /// scène en HDR (résolue si anticrénelage)
+    pub hdr: wgpu::Texture,
     pub hdr_view: wgpu::TextureView,
     /// scène floutée par la profondeur de champ (occlusion comprise)
     dof_view: wgpu::TextureView,
@@ -1307,21 +1308,21 @@ impl PostTargets {
         depth: &wgpu::TextureView,
         msaa: Option<&wgpu::TextureView>,
     ) -> Self {
-        let tex = |w: u32, h: u32, format, label| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                })
-                .create_view(&Default::default())
+        let texture = |w: u32, h: u32, format, label| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w.max(1), height: h.max(1), depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+                view_formats: &[],
+            })
         };
-        let hdr_view = tex(width, height, HDR_FORMAT, "hdr");
+        let tex = |w: u32, h: u32, format, label| texture(w, h, format, label).create_view(&Default::default());
+        let hdr = texture(width, height, HDR_FORMAT, "hdr");
+        let hdr_view = hdr.create_view(&Default::default());
         let dof_view = tex(width, height, HDR_FORMAT, "dof");
         let dof_raw_view = tex(width, height, HDR_FORMAT, "dof_raw");
         let ao_size = ((width / 2).max(1), (height / 2).max(1));
@@ -1417,6 +1418,7 @@ impl PostTargets {
         };
         let ldr_binds = [ldr_bind(&ldr_views[0]), ldr_bind(&ldr_views[1])];
         Self {
+            hdr,
             hdr_view,
             dof_view,
             dof_raw_view,

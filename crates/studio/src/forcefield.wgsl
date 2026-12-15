@@ -1,0 +1,138 @@
+// Champs de force du jeu (dômes-boucliers des bases et des portails, portes IFF) : shaders
+// `ForceFieldColor` et `ForceFieldColor_planar` (portes), d'après leur désassemblage et le portage de
+// PlanetSideLocal. Ajouté au module des maillages (`SHADER`), avec la profondeur de l'image en plus.
+//
+// Deux couches de bruit 3D (`perlinNoise3D_Equalized`) lues à la position × `NoiseTiling`, chacune
+// somme de deux lectures qui défilent ; `ff_ridge` garde la crête où leur moyenne vaut 0,5 : des
+// filaments qui ondulent. Couche fine (temps × `NoiseSpeed`) : alpha = crête ^ 2^(9 (1 −
+// `NoiseThickness`)), couleur (crête × `ShieldColor` × (`Hottness` + 1) / 2) ^ (`Hottness` + 1).
+// Couche large (coordonnées / 4) : alpha = crête ^ 4,757 / 2, couleur crête × `ShieldColor` / 2. Le
+// tout × le reflet rasant (bord vif vu de dehors ; vu de dedans, éteint vers `BackFaceFadeDis`),
+// mêlé à la texture `Color` éventuelle, remplacé par la couche large au contact du décor, voilé par
+// le brouillard, puis × 2^(8 alpha − 4) : une radiance, divisée par le point blanc. S'y ajoute
+// `ForceFieldOpacity` × `ShieldColor`, directement en unités de l'image. Le jeu ajoute cette lumière
+// au décor quand `ForceFieldAdditive` (`mat.detail.w`), sinon il le voile. Non repris : la distorsion
+// du décor vu à travers et l'atténuation du contact selon le plan lointain du jeu (inconnu).
+
+@group(3) @binding(0) var t_fdepth: __DEPTH_TYPE__;
+
+// (le jeu lit le bruit sans mips : niveau 0)
+fn ff_ridge(a: vec3<f32>, b: vec3<f32>) -> f32 {
+    let n = textureSampleLevel(t_noise3, s_noise3, a, 0.0).r + textureSampleLevel(t_noise3, s_noise3, b, 0.0).r;
+    return 1.0 - clamp(abs(0.5 - 0.5 * n), 0.0, 1.0);
+}
+
+// distance de la caméra au décor derrière ce pixel : le rayon est le même que pour `wpos` (à la
+// distance `z`), les distances y sont donc proportionnelles aux profondeurs de vue
+fn ff_scene_dist(frag: vec2<f32>, wpos: vec3<f32>, z: f32) -> f32 {
+    let d = textureLoad(t_fdepth, vec2<i32>(frag), 0);
+    if (d <= 0.0) { return 1.0e6; }
+    let m = transpose(g.view_proj);
+    // profondeur écrite = a + b / w, w la profondeur de vue
+    let a = dot(m[2].xyz, m[3].xyz) / max(dot(m[3].xyz, m[3].xyz), 1e-8);
+    let b = m[2].w - a * m[3].w;
+    let w_scene = b / max(d - a, 1e-9);
+    let w_here = dot(m[3], vec4<f32>(wpos, 1.0));
+    return z * w_scene / max(w_here, 1e-4);
+}
+
+// Shader `AdditiveGlow` du jeu : trois textures défilantes (`Color1..3` sur UV0, UV1, UV2), × `Tint`n
+// × `Boost`n, chacune pesée par son alpha (défilement `AScroll`n), puis le fond `Background` ×
+// `BackgroundBoost` selon `BackgroundAlpha`. La couleur s'ajoute ; l'alpha, part du décor voilée,
+// s'annule à moins d'un mètre du décor derrière.
+fn additive_glow(i: VOut) -> vec4<f32> {
+    let t = g.quality2.w;
+    let l = mat.eco_layer;
+    let e = mat.eco_size;
+    let c1 = textureSample(t_diffuse, s_main, i.uv + t * l[3].xy).rgb;
+    let a1 = textureSample(t_diffuse, s_main, i.uv + t * l[4].zw).a;
+    let c2 = textureSample(t_normal, s_main, i.uv1 + t * l[3].zw).rgb;
+    let a2 = textureSample(t_normal, s_main, i.uv1 + t * e[0].xy).a;
+    let c3 = textureSample(t_spec, s_main, i.uv2 + t * l[4].xy).rgb;
+    let a3 = textureSample(t_spec, s_main, i.uv2 + t * e[0].zw).a;
+    let rgb = c1 * l[0].rgb * l[0].w * a1 + c2 * l[1].rgb * l[1].w * a2 + c3 * l[2].rgb * l[2].w * a3;
+    let alpha = clamp(a1 + a2 + a3, 0.0, 1.0);
+    let ba = e[2].x;
+    let bg = e[1].rgb * e[1].w * ba;
+    let o = max(alpha * (rgb - bg) + bg, vec3<f32>(0.0)) * g.skyp.y * g.quality.y;
+    let ce = apply_fog(o, i.wpos) - apply_fog(vec3<f32>(0.0), i.wpos);
+    let z = distance(g.cam_pos.xyz, i.wpos);
+    let gap = abs(ff_scene_dist(i.clip.xy, i.wpos, z) - z);
+    return vec4<f32>(max(ce, vec3<f32>(0.0)), clamp(alpha + ba, 0.0, 1.0) * clamp(gap, 0.0, 1.0));
+}
+
+@fragment
+fn fs_field(i: VOut) -> @location(0) vec4<f32> {
+    if (mat.extra2.w > 0.5) { return additive_glow(i); }
+    let t = g.quality2.w;
+    let c = mat.detail.rgb;
+    // vitesse, épaisseur, répétition du bruit, part du bruit
+    let k0 = mat.eco_layer[0];
+    // `Hottness`, `BackFaceFadeDis`, `ForceFieldOpacity`, `ReduceBloom`
+    let k1 = mat.eco_layer[1];
+    // `FadeModelMaterial`, `ColorMapTiling`, `AutoTileFreq`, texture `Color` présente
+    let k2 = mat.eco_layer[2];
+    let to_cam = g.cam_pos.xyz - i.wpos;
+    let z = length(to_cam);
+    let cv = dot(normalize(i.normal), to_cam / max(z, 1e-4));
+    let back = cv < 0.0;
+    let planar = mat.eco_layer[3].z > 0.5;
+    // reflet rasant ; `_planar` : des deux côtés, sans renfort du bord ni fondu des faces arrière
+    let f = max(min(1.0 - select(cv, abs(cv), planar), 1.0) - 0.2, 0.0);
+    let x = 0.2 + f;
+    var fres = f + select(2.0 * x * x * x, 0.0, back || planar);
+    if (back && !planar) {
+        fres = fres * (1.0 - min(z / max(k1.y, 1e-3), 1.0));
+    }
+    // bruit
+    let s = t * k0.x;
+    let p = i.wpos * k0.z;
+    let n_a = ff_ridge(
+        vec3<f32>(p.x - (sin(s) + 1.0) * 0.5, p.y - s, p.z),
+        vec3<f32>(p.y + 0.3 * s, p.x + (cos(0.3 * s) + 1.0) * 0.5, p.z),
+    );
+    let q = p * 0.25;
+    let n_b = ff_ridge(
+        vec3<f32>(q.x - (sin(0.05 * t) + 1.0) * 0.5, q.y - 0.05 * t, q.z),
+        vec3<f32>(q.y + 0.015 * t, q.x + (cos(0.015 * t) + 1.0) * 0.5, q.z),
+    );
+    let h = k1.x + 1.0;
+    let col_a = pow(max(n_a * c * (h * 0.5), vec3<f32>(1e-6)), vec3<f32>(h));
+    let a0 = (0.5 * pow(n_b, 4.75682831) + pow(n_a, exp2((1.0 - k0.y) * 9.0)) + 0.02) * fres;
+    let rgb0 = (0.5 * n_b * c + col_a + 0.5 * c) * fres;
+    // texture `Color` : deux échelles en puissances de 2 selon log2(10 / distance), 15 pour les portes
+    var cs = vec4<f32>(0.0);
+    if (k2.w > 0.5) {
+        let lg = log2(select(10.0, 15.0, planar) / max(z, 1e-3)) * k2.z;
+        let fl = floor(lg);
+        let sc = t * mat.eco_layer[3].xy;
+        // répétition puis défilement ; `_planar` : défilement puis répétition
+        let s1 = max(exp2(fl), 1.0);
+        let s2 = max(exp2(fl + 1.0), 1.0);
+        let uv1 = select(i.uv * k2.y * s1 + sc, (i.uv * s1 + sc) * k2.y, planar);
+        let uv2 = select(i.uv * k2.y * s2 + sc, (i.uv * s2 + sc) * k2.y, planar);
+        cs = mix(textureSample(t_diffuse, s_main, uv1), textureSample(t_diffuse, s_main, uv2), lg - fl);
+    }
+    var col = vec4<f32>(rgb0 * (1.0 - cs.a) * a0, a0) * k0.w + vec4<f32>(cs.rgb * cs.a, cs.a);
+    // contact avec le décor derrière : couleur de la couche large, × (`Hottness` + 1) × 10 sauf sur
+    // les portes
+    let gap = abs(ff_scene_dist(i.clip.xy, i.wpos, z) - z);
+    let y = clamp(gap / ((1.0 + z) * max(0.09 * k0.y, 0.01)), 0.0, 1.0);
+    let beam = y * y * y * (y * (6.0 * y - 15.0) + 10.0);
+    col = mix(vec4<f32>(n_b * c * select(h * 10.0, 1.0, planar), clamp(gap * 32.0, 0.0, 1.0)), col, beam);
+    // brouillard, en radiance comme le reste (12 fois l'unité du studio)
+    let ft = fog_terms(-to_cam / max(z, 1e-4), z);
+    let fog = clamp(ft.a, 0.0, 1.0);
+    let inv = (1.0 - fog) * (1.0 - fog);
+    let a = clamp(col.a * (1.0 - fog) * k2.x, 0.0, 1.0);
+    let rgb = mix(col.rgb, ft.rgb * 12.0, fog);
+    // sortie du jeu : radiance / point blanc + opacité × couleur, en unités de l'image ; ×
+    // `skyp.y` (point blanc / 12) : en unités du studio
+    let wp = 12.0 * g.skyp.y;
+    let op = k1.z * inv;
+    let out_a = clamp(op + a, 0.0, 1.0);
+    let out_rgb = rgb * exp2(a * 8.0 - 4.0) * clamp(wp * (1.0 - k1.w), 0.0, 1.0) / 12.0 + op * c * g.skyp.y;
+    // mélange du jeu : SRCALPHA et ONE (additif) ou INVSRCALPHA, ici en prémultiplié
+    let cover = select(out_a, 0.0, mat.detail.w > 0.5);
+    return vec4<f32>(out_rgb * out_a * g.quality.y, cover);
+}

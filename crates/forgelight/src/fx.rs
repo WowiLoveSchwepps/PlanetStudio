@@ -32,8 +32,9 @@ pub fn beacon_file(effect: &str) -> Option<String> {
     rest.get(..7).filter(|p| p.eq_ignore_ascii_case("lights_")).map(|_| format!("{rest}.xml"))
 }
 
-/// Décalage de l'effet composite dans le repère de l'objet. Les définitions des effets
-/// composites (`EFX_…`) ne sont pas dans les archives : celui de la tour d'avant-poste place ses
+/// Décalage de l'effet composite dans le repère de l'objet, faute de ses définitions. Elles sont
+/// dans les archives, sans nom (tables `<Definitions>` de `data_x64_0.pack2`, lues par le
+/// visualiseur de cartes) : `Env_Lights_OutpostTower_Red` y a bien `offsetY="90"`. Celui de la tour d'avant-poste place ses
 /// particules 90 m plus haut que leur `.xml` (relevé sur son modèle : le point du sommet et ceux de
 /// la ligne tombent à moins de 10 cm de ses sommets).
 pub fn composite_offset(effect: &str) -> Vec3 {
