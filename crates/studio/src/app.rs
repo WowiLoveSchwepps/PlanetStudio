@@ -132,9 +132,10 @@ fn is_game_dir(p: &std::path::Path) -> bool {
 }
 
 /// Guide d'installation de la version 2019 de PlanetSide 2 (section du README).
-const GAME_GUIDE_URL: &str = "https://github.com/WowiLoveSchwepps/PlanetStudio#installer-planetside-2-version-2019";
+const GAME_GUIDE_URL: &str =
+    "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/README.fr.md#installer-planetside-2-version-2019";
 const GAME_GUIDE_URL_EN: &str =
-    "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/README.en.md#installing-planetside-2-2019-version";
+    "https://github.com/WowiLoveSchwepps/PlanetStudio#installing-planetside-2-2019-version";
 
 /// Invitation au serveur Discord (menu Aide). Vide : l'entrée n'est pas affichée.
 const DISCORD_URL: &str = "https://discord.gg/PmNbcgfnD";

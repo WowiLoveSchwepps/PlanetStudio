@@ -1,687 +1,711 @@
 # PlanetStudio
 
-*[English version](README.en.md)*
+*[Version française](README.fr.md)*
 
-Studio d'animation en Rust pur, dans l'esprit de Source Filmmaker, qui utilise directement les modèles
-de PlanetSide 2 (moteur Forgelight). Il n'y a rien à extraire à la main : le logiciel lit les archives
-`.pack2` du jeu.
+An animation studio written in pure Rust, in the spirit of Source Filmmaker, that works directly with
+PlanetSide 2 models (Forgelight engine). There is nothing to extract by hand: the software reads the
+game's `.pack2` archives.
 
-![Soldat TR au repos](docs/soldat_repos.png) ![Soldat TR posé](docs/soldat_pose.png)
+![TR soldier at rest](docs/soldat_repos.png) ![Posed TR soldier](docs/soldat_pose.png)
 
-## Table des matières
+## Table of contents
 
-- [Compiler et lancer](#compiler-et-lancer)
-- [Installer PlanetSide 2 (version 2019)](#installer-planetside-2-version-2019)
-- [Mises à jour](#mises-à-jour)
-- [Fonctionnalités](#fonctionnalités)
-  - Assets et personnages : [navigateur d'assets](#navigateur-dassets),
-    [objets de base](#objets-de-base), [créer un soldat](#creer-un-soldat),
-    [liens entre acteurs](#liens-entre-acteurs), [camouflages](#camouflages),
-    [décalcomanies](#decalcomanies)
-  - Pose et animation : [pose](#pose), [déplacer un personnage](#deplacer-un-personnage),
-    [copier-coller de pose](#copier-coller-de-pose), [grille au sol](#grille-au-sol),
-    [timeline](#timeline), [animations du jeu](#animations-du-jeu),
-    [mélange d'animations](#melange-danimations), [animations FBX (Mixamo)](#animations-fbx),
-    [danses de groupe](#danses-de-groupe)
-  - Caméras et image : [deux caméras](#deux-cameras), [caméra prédéfinie](#camera-predefinie),
-    [photo](#photo), [post-traitement](#post-traitement), [fenêtre Exporter](#fenetre-exporter)
-  - Rendu et lumière : [matériaux du jeu](#materiaux-du-jeu),
-    [qualité graphique](#qualite-graphique), [soleil](#soleil), [ombres](#ombres),
+- [Download, build and run](#download-build-and-run)
+- [Installing PlanetSide 2 (2019 version)](#installing-planetside-2-2019-version)
+- [Updates](#updates)
+- [Features](#features)
+  - Assets and characters: [asset browser](#asset-browser), [base objects](#base-objects),
+    [creating a soldier](#creating-a-soldier), [links between actors](#links-between-actors),
+    [camos](#camos), [decals](#decals)
+  - Posing and animation: [posing](#posing), [moving a character](#moving-a-character),
+    [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
+    [ground grid](#ground-grid), [timeline](#timeline), [game animations](#game-animations),
+    [animation blending](#animation-blending), [FBX animations (Mixamo)](#fbx-animations),
+    [group dances](#group-dances)
+  - Cameras and image: [two cameras](#two-cameras), [preset camera](#preset-camera),
+    [photo](#photo), [post-processing](#post-processing), [Export window](#export-window)
+  - Rendering and light: [game materials](#game-materials),
+    [graphics quality](#graphics-quality), [sun](#sun), [shadows](#shadows),
     [ambiances](#ambiances)
-  - Cartes : [décor des cartes](#decor-des-cartes) (terrain, flore, eau, ciel, brouillard, lampes,
-    effets animés, particules)
-  - Projets : [annuler / rétablir, sauvegarde](#annuler-retablir)
-  - [Contrôles](#contrôles)
-- [Outils en ligne de commande](#outils-en-ligne-de-commande)
+  - Maps: [map scenery](#map-scenery) (terrain, flora, water, sky, fog, lamps, animated effects,
+    particles)
+  - Projects: [undo / redo, saving](#undo-redo)
+  - [Controls](#controls)
+- [Command-line tools](#command-line-tools)
 - [Architecture](#architecture)
-  - [Formats décodés](#formats-décodés)
-- [Limites actuelles et pistes](#limites-actuelles-et-pistes)
-- [Licence](#licence)
+  - [Decoded formats](#decoded-formats)
+- [Current limitations and next steps](#current-limitations-and-next-steps)
+- [License](#license)
 
-## Compiler et lancer
+## Download, build and run
+
+Windows builds are published in the
+[Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases): download
+`PlanetStudio-windows-x64.zip` (its SHA-256 checksum is next to it in a `.sha256` file), unzip it
+anywhere and start `planet-studio.exe`.
+
+To build from source, install a stable Rust toolchain (edition 2021), then:
 
 ```bash
 cargo run --release -p planet-studio
 ```
 
-Au premier lancement, PlanetStudio demande le dossier de la version 2019 de PlanetSide 2 (bouton
-**Parcourir…**). Il ne cherche jamais le jeu tout seul sur le disque. Le chemin est retenu dans
-`%APPDATA%/PlanetStudio/config.json` et se change dans **Fichier > Changer de dossier de jeu…**.
-PlanetStudio indexe ensuite les noms de fichiers une seule fois (environ 77 000 noms), puis les garde
-en cache dans `%APPDATA%/PlanetStudio/namelist.txt`.
+On first launch, PlanetStudio asks for the folder of the 2019 version of PlanetSide 2 (**Browse…**
+button). It never searches your disk for the game on its own. The path is saved in
+`%APPDATA%/PlanetStudio/config.json` and can be changed from **File > Change game folder…**.
+PlanetStudio then indexes the file names once (about 77,000 names) and caches them in
+`%APPDATA%/PlanetStudio/namelist.txt`.
 
-L'interface existe en français et en anglais. Au premier lancement, elle suit la langue de Windows ;
-elle se change dans le menu **🌐 Langue / Language** (choix retenu dans `config.json`).
+The interface is available in English and French. On first launch, it follows the language of
+Windows (French for a French Windows, English otherwise); change it any time from the
+**🌐 Langue / Language** menu (the choice is saved in `config.json`).
 
-## Installer PlanetSide 2 (version 2019)
+## Installing PlanetSide 2 (2019 version)
 
-PlanetStudio lit les fichiers de la version 2019 du jeu. Il ne fournit aucun fichier du jeu : chacun
-télécharge cette version depuis son propre compte Steam (PlanetSide 2 est gratuit). Cette copie sert
-seulement de source de modèles ; elle ne se connecte pas aux serveurs, et ton installation habituelle
-du jeu n'est pas touchée.
+PlanetStudio reads the files of the 2019 version of the game. It does not ship any game files:
+everyone downloads that version from their own Steam account (PlanetSide 2 is free to play). This copy
+is only used as a source of models; it does not connect to the servers, and your usual install of the
+game is not touched.
 
-1. Ajoute PlanetSide 2 à ta bibliothèque Steam (gratuit), sans forcément l'installer.
-2. Ouvre la console Steam : tape `steam://open/console` dans la barre d'adresse de ton navigateur, ou
-   dans **Exécuter** (Win + R).
-3. Dans la console, tape :
+1. Add PlanetSide 2 to your Steam library (free), without necessarily installing it.
+2. Open the Steam console: type `steam://open/console` in your browser's address bar, or in
+   **Run** (Win + R).
+3. In the console, type:
    ```
    download_depot 218230 218231 1787788619403479665
    ```
-4. Steam indique à la fin le dossier où il a enregistré les fichiers (dans
-   `Steam\steamapps\content\app_218230\depot_218231`). Déplace ce dossier où tu veux, par exemple
-   `D:\Jeux\PlanetSide 2 (2019)`.
-5. Lance PlanetStudio, clique sur **Parcourir…** et choisis ce dossier.
+4. When it finishes, Steam shows the folder where it saved the files (in
+   `Steam\steamapps\content\app_218230\depot_218231`). Move that folder wherever you like, for example
+   `D:\Games\PlanetSide 2 (2019)`.
+5. Start PlanetStudio, click **Browse…** and pick that folder.
 
-PlanetStudio n'est pas affilié à Daybreak Game Company. PlanetSide 2 et ses contenus appartiennent à
-leurs propriétaires respectifs.
+PlanetStudio is not affiliated with Daybreak Game Company. PlanetSide 2 and its content belong to
+their respective owners.
 
-## Mises à jour
+## Updates
 
-Au démarrage, PlanetStudio demande à GitHub s'il existe une version plus récente dans les
-[Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases). Rien ne s'installe sans ton
-accord : un bandeau propose **Mettre à jour**, **Plus tard** ou **Ignorer cette version**. La mise à
-jour télécharge l'archive, vérifie son empreinte SHA-256, remplace l'exécutable, puis s'applique au
-redémarrage. La vérification se désactive dans **Aide > Vérifier au démarrage**. Une version compilée
-depuis les sources ne se met jamais à jour toute seule.
+On startup, PlanetStudio asks GitHub whether a newer version exists in the
+[Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases). Nothing is installed without
+your consent: a banner offers **Update**, **Later** or **Skip this version**. The update downloads the
+archive, checks its SHA-256 checksum, replaces the executable, and takes effect on restart. The check
+can be turned off in **Help > Check on startup**. A version built from source never updates itself.
 
-Publier une version : mettre la version de `Cargo.toml` à jour, puis pousser un tag (`git tag v0.2.0`,
-`git push origin v0.2.0`). Le workflow `.github/workflows/release.yml` compile, publie l'archive et
-son empreinte.
+Publishing a version: bump the version in `Cargo.toml`, then push a tag (`git tag v0.2.0`,
+`git push origin v0.2.0`). The `.github/workflows/release.yml` workflow builds the program and
+publishes the archive and its checksum.
 
-## Fonctionnalités
+## Features
 
-- <a id="navigateur-dassets"></a>**Navigateur d'assets** : environ 7 600 acteurs (`.adr`) et 12 700 modèles (`.dme`), avec recherche et
-  catégories (personnages, armes, véhicules, objets de base, décor).
-- <a id="objets-de-base"></a>**Objets de base** (catégorie du navigateur, avec un filtre TR / NC / VS / neutres) : environ
-  570 terminaux (équipement, véhicules, avions, warpgate), boucliers et portes IFF, tubes de
-  réapparition, générateurs, points de capture, tubes de gravité… Le jeu ne les place pas dans
-  les cartes : c'est le serveur qui les fait apparaître, et le décor chargé d'une carte ne les
-  contient donc pas. On les ajoute à la main, comme un personnage.
-  - Près de 3 400 de ces acteurs ne sont cités par aucun fichier du client, et leur nom est donc
-    inconnu. On le devine à partir des fichiers qu'ils citent (modèle, palette, textures), puis
-    on le vérifie par le hash de l'index. Les noms trouvés sont gardés dans
-    `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
-  - La **palette** `.dma` de l'acteur est appliquée : elle donne les variantes de faction d'un
-    même modèle (écran rouge `TREquipmentTerminal.dds` d'un terminal `_TR`, couleur d'un
-    bouclier).
-  - Les **champs de force** (matériaux `ForceField*` : boucliers, portes IFF, dôme de la
-    warpgate) sont translucides et lumineux, à la couleur de faction de leur palette (TR rouge,
-    NC bleu, VS violet), avec un réseau d'hexagones qui s'efface de loin. Ils ne projettent pas
-    d'ombre.
-  - Les téléporteurs du jeu ne sont qu'un effet de particules (`TeleportTube_*.xml`), sans
-    modèle : ils ne sont pas disponibles.
+- <a id="asset-browser"></a>**Asset browser**: about 7,600 actors (`.adr`) and 12,700 models
+  (`.dme`), with search and categories (characters, weapons, vehicles, base objects, scenery).
+- <a id="base-objects"></a>**Base objects** (a browser category, with a TR / NC / VS / neutral
+  filter): about 570 terminals (equipment, vehicles, aircraft, warpgate), shields and IFF doors,
+  spawn tubes, generators, capture points, gravity lifts… The game does not place them in the maps:
+  the server spawns them, so the scenery loaded from a map does not contain them. You add them by
+  hand, like a character.
+  - Nearly 3,400 of these actors are not referenced by any client file, so their name is unknown.
+    It is guessed from the files they reference (model, palette, textures), then checked against
+    the index hash. The names found are kept in `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
+  - The actor's `.dma` **palette** is applied: it gives the faction variants of a single model
+    (red `TREquipmentTerminal.dds` screen on a `_TR` terminal, color of a shield).
+  - **Force fields** (`ForceField*` materials: shields, IFF doors, warpgate dome) are translucent
+    and glowing, in the faction color of their palette (TR red, NC blue, VS purple), with a
+    hexagon grid that fades with distance. They cast no shadow.
+  - The game's teleporters are only a particle effect (`TeleportTube_*.xml`), with no model:
+    they are not available.
 
-  ![Boucliers TR, NC et VS](docs/boucliers_factions.png)
-- <a id="creer-un-soldat"></a>**Créer un soldat** : choisissez la faction (TR, NC, VS ou NSO), le sexe, la classe et le visage. Le
-  logiciel assemble l'armure, la tête et le casque, et fusionne leurs squelettes.
-  Comme dans le jeu, un casque intégral (`<CoveredSlots name="CustomizationHead"/>` dans son
-  `.adr`, ex. la cagoule de l'infiltré TR) masque la tête du même personnage ; la tête réapparaît
-  si on masque ou retire le casque.
-  Les robots NSO s'appellent « Common » dans les fichiers du jeu. Un robot se compose de trois
-  éléments fusionnés : le corps `Armor_Common_Male_Skins_Base`, l'armure de classe
-  `Armor_Common_Male_Skins_<classe>_001` et la tête-caméra `Helmet_Common_Male_All_Look001`. La
-  recherche « nso » ou « robot » les retrouve.
-  - **MAX** (classe « MAX », hommes seulement, sans visage) : l'exosquelette a son propre
-    squelette. Le corps est `Armor_<faction>_Male_Max_Look001` (robot NSO :
-    `Armor_Common_Male_MAX_Base`, le Defector, avec l'armure `Armor_Common_Male_Skins_MAX_001` ;
-    la recherche « defector » le retrouve), coiffé de
-    `Helmet_<faction>_Male_Max_Look001` (NSO : `Helmet_Common_Male_All_MAX_001`). Une arme
-    anti-infanterie est liée à chaque bras, sur les os `L_WEAPON` et `R_WEAPON`
-    (`Weapon_<faction>_MaxAntiInfantryLeft001` / `Right001`) ; le Defector NSO garde ses mains,
-    sans arme. On peut changer d'arme ou en lier une au Defector (autre arme
-    MAX `Weapon_*_Max*`) avec un lien « os ». Les listes Armure et Casque proposent les
-    améliorations `Look001UpgradeNN` (Auraxium, Holographic…), les skins Havoc, Sigma, Darkstar…
-    et les casques MAX.
-  - **Skins** (listes Armure et Casque du panneau) : toutes les pièces d'armure et tous les
-    casques du jeu pour la faction, le sexe et la classe choisis, soit environ 1 960 modèles en
-    tout (armures `Look00x`, `Upgrade`, Auraxium, Holographic, Gold, variantes de biome, skins
-    `Armor_<faction>_Skins_*` comme PS_AVA, Arbiter, Havoc ou Operative ; casques de classe et
-    casques `All`, casquettes, éditions spéciales ; pour les robots NSO, armures SecurityForce et
-    Aurax et têtes Bot, Operative…). Chaque liste a un filtre (plusieurs mots possibles :
-    « auraxium look001 ») et le bouton 🎲 tire armure et casque au hasard ; ↺ revient au
-    soldat par défaut. Une pièce d'armure se pose par-dessus la combinaison de base de la
-    classe, qui garde bottes et gants. La classe « Base » propose les armures de toutes les
-    classes. Les pièces de MAX n'apparaissent que pour la classe MAX ; les modèles d'interface
-    `*_UI` et les casques NSO féminins (le robot n'a qu'un corps masculin) ne sont pas proposés. La troupe de danseurs garde l'équipement par
-    défaut.
-  - **Changer les skins d'un soldat existant** (inspecteur, section Skins) : sélectionnez le
-    corps ou l'une de ses pièces. Les mêmes listes Armure et Casque, plus « Aucune » / « Aucun
-    casque » et 🎲, remplacent la pièce fusionnée sur le corps. La nouvelle pièce reprend le
-    camouflage et la décalcomanie du corps, et le remplacement s'annule en un seul Ctrl+Z.
-    La section apparaît pour tout acteur dont le corps est une tenue de base de soldat
-    (`Armor_<faction>_<sexe>_<classe>_Base`, `…_StealthBase`, robot `Armor_Common_Male_Skins_Base`)
-    ou un corps de MAX (`Armor_<faction>_Male_Max_Look001`, `Armor_Common_Male_MAX_Base`).
-- <a id="liens-entre-acteurs"></a>**Liens entre acteurs** :
-  - *Fusion d'os* (comme le bonemerge de Source) : tête, casque ou pièces d'armure suivent le squelette
-    de l'acteur parent.
-    Chaque os de même nom reprend la déformation de celui du parent (matrice monde × liaison
-    inverse), pas sa matrice monde : environ 290 pièces (casquettes `CommissarHat`,
-    `Look005Upgrade*`…) viennent d'un squelette aux orientations de liaison différentes, et
-    sortaient tournées de 90° devant le visage.
-  - *Attache à un os* : par exemple une arme sur `R_WEAPON`.
-- <a id="pose"></a>**Pose** : un gizmo de rotation (anneaux par axe local, plus un anneau de rotation libre) et un gizmo
-  de translation. L'inspecteur permet aussi de taper les angles. On sélectionne un os en cliquant sur une
-  articulation ou dans l'arbre des os.
-- <a id="deplacer-un-personnage"></a>**Déplacer un personnage à la souris** : clic gauche tenu sur son corps, puis glisser. Il glisse
-  sur le sol en restant sous le curseur, même si un os était sélectionné (`Ctrl` : aimanté aux
-  carreaux de la grille, dans son orientation). Un clic simple sélectionne toujours une articulation.
-- <a id="copier-coller-de-pose"></a>**Copier-coller de pose** : `Ctrl+C` copie la pose du personnage sélectionné, `Ctrl+V` la colle sur
-  un autre personnage à l'image courante (`Ctrl+Maj+V` : en miroir gauche / droite). Les mêmes
-  commandes sont dans le menu Édition, dans l'inspecteur et au clic droit sur un personnage de la
-  liste Scène. « Coller l'animation » recopie toutes les clés des os, pas seulement l'image
-  courante. « Coller la position » place le personnage à l'endroit et dans l'orientation de celui
-  qui a été copié (sans toucher à sa pose ni à son échelle). Entre un homme, une femme ou un robot, la pose garde les longueurs d'os du personnage
-  qui la reçoit.
-- <a id="grille-au-sol"></a>**Grille au sol orientable** : Affichage > Grille > Rotation (glisser, taper un angle, pas de
-  15°), ou « Aligner sur le personnage sélectionné ». « Placer sous le personnage sélectionné »
-  (touche G) pose la grille à ses pieds, sur un toit ou un étage ; à l'inverse, « Poser le
-  personnage au centre de la grille » amène ses pieds au centre de la grille (clé à l'image
-  courante, sans changer son orientation) ; « Hauteur » l'ajuste et
-  « Origine » la ramène en (0, 0, 0). Angle et position sont enregistrés avec le projet.
-- <a id="timeline"></a>**Timeline à images clés** : chaque modification pose une clé à l'image courante. Trois
-  interpolations sont proposées (lissée, linéaire, palier). Les clés se déplacent par glisser et se
-  suppriment par clic droit. On peut aussi poser une clé sur toute la pose, lire en boucle et changer
-  le nombre d'images par seconde.
-- <a id="animations-du-jeu"></a>**Animations du jeu** (onglet « 🏃 Animations du jeu ») : environ 1 300 clips de `ThirdPerson.mrn`
-  (courses, tir, recharges, morts, véhicules, emotes…), avec recherche et filtre par catégorie.
-  Un clic prévisualise le clip en boucle sur le personnage sélectionné. Le bouton « Écrire dans la
-  timeline » le convertit en clés, avec un réglage de vitesse et de répétitions. On peut aussi ne
-  garder qu'une seule pose. Les clés obtenues se retouchent ensuite à la main.
-  Avec « Déplacement », la trajectoire du clip est appliquée à la position de l'acteur :
-  une course avance réellement (environ 4 m/s), un virage tourne, et les répétitions
-  s'enchaînent bout à bout.
-- <a id="melange-danimations"></a>**Mélange d'animations** (section « Mélange » de l'onglet Animations) :
-  - *Remplacer* : le clip remplace l'animation existante, selon un poids réglable de 0 à 1 et avec
-    des fondus d'entrée et de sortie exprimés en images ;
-  - *Superposer* : le clip s'ajoute par-dessus l'animation déjà présente. C'est le mode des clips
-    « Additive » du jeu (recul, visée) ;
-  - *Partie du corps* : tout le corps, le haut (de SPINELOWER vers le haut) ou le bas. On peut par
-    exemple garder les jambes d'une course et mettre une tenue de fusil sur le haut du corps.
+  ![TR, NC and VS shields](docs/boucliers_factions.png)
+- <a id="creating-a-soldier"></a>**Create a soldier**: pick the faction (TR, NC, VS or NSO), sex,
+  class and face. The software assembles armor, head and helmet, and merges their skeletons.
+  As in the game, a full-face helmet (`<CoveredSlots name="CustomizationHead"/>` in its `.adr`,
+  e.g. the TR infiltrator's hood) hides the head of the same character; the head comes back if
+  the helmet is hidden or removed.
+  NSO robots are called "Common" in the game files. A robot is made of three merged pieces: the
+  body `Armor_Common_Male_Skins_Base`, the class armor `Armor_Common_Male_Skins_<class>_001` and
+  the camera head `Helmet_Common_Male_All_Look001`. Searching for "nso" or "robot" finds them.
+  - **MAX** ("MAX" class, male only, no face): the exosuit has its own skeleton. The body is
+    `Armor_<faction>_Male_Max_Look001` (NSO robot: `Armor_Common_Male_MAX_Base`, the Defector,
+    with the armor `Armor_Common_Male_Skins_MAX_001`; searching for "defector" finds it), topped
+    with `Helmet_<faction>_Male_Max_Look001` (NSO: `Helmet_Common_Male_All_MAX_001`). An
+    anti-infantry weapon is linked to each arm, on the `L_WEAPON` and `R_WEAPON` bones
+    (`Weapon_<faction>_MaxAntiInfantryLeft001` / `Right001`); the NSO Defector keeps its hands,
+    with no weapon. You can change a weapon, or link one to the Defector (another MAX weapon,
+    `Weapon_*_Max*`) with a "bone" link. The Armor and Helmet lists offer the `Look001UpgradeNN`
+    upgrades (Auraxium, Holographic…), the Havoc, Sigma, Darkstar… skins and the MAX helmets.
+  - **Skins** (the panel's Armor and Helmet lists): every armor piece and every helmet in the game
+    for the chosen faction, sex and class, about 1,960 models in all (`Look00x` armors,
+    `Upgrade`, Auraxium, Holographic, Gold, biome variants, `Armor_<faction>_Skins_*` skins such
+    as PS_AVA, Arbiter, Havoc or Operative; class helmets and `All` helmets, caps, special
+    editions; for NSO robots, SecurityForce and Aurax armors and Bot, Operative… heads). Each list
+    has a filter (several words allowed: "auraxium look001") and the 🎲 button picks an armor and a
+    helmet at random; ↺ goes back to the default soldier. An armor piece goes on top of the class's
+    base suit, which keeps its boots and gloves. The "Base" class offers the armors of every class.
+    MAX pieces only show up for the MAX class; `*_UI` interface models and female NSO helmets (the
+    robot only has a male body) are not offered. The dance troupe keeps the default equipment.
+  - **Changing the skins of an existing soldier** (inspector, Skins section): select the body or
+    one of its pieces. The same Armor and Helmet lists, plus "None" / "No helmet" and 🎲, replace
+    the piece merged onto the body. The new piece takes the body's camo and decal, and the
+    replacement is undone with a single Ctrl+Z. The section appears for any actor whose body is a
+    soldier's base outfit (`Armor_<faction>_<sex>_<class>_Base`, `…_StealthBase`, robot
+    `Armor_Common_Male_Skins_Base`) or a MAX body (`Armor_<faction>_Male_Max_Look001`,
+    `Armor_Common_Male_MAX_Base`).
+- <a id="links-between-actors"></a>**Links between actors**:
+  - *Bone merge* (like Source's bonemerge): head, helmet or armor pieces follow the parent
+    actor's skeleton. Each bone with the same name takes the parent bone's deformation (world
+    matrix × inverse bind), not its world matrix: about 290 pieces (`CommissarHat` caps,
+    `Look005Upgrade*`…) come from a skeleton with different bind orientations, and used to come
+    out rotated by 90° in front of the face.
+  - *Attach to a bone*: for example a weapon on `R_WEAPON`.
+- <a id="posing"></a>**Posing**: a rotation gizmo (one ring per local axis, plus a free rotation
+  ring) and a translation gizmo. Angles can also be typed in the inspector. A bone is selected by
+  clicking a joint or in the bone tree.
+- <a id="moving-a-character"></a>**Moving a character with the mouse**: hold the left button on its
+  body, then drag. It slides along the ground and stays under the cursor, even if a bone was
+  selected (`Ctrl`: snapped to the grid cells, in the grid's orientation). A simple click always
+  selects a joint. A right click on the ground in the view offers **➕ Add a soldier here**.
+- <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
+  window):
+  - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
+    relief: the terrain, and also building floors, stairs and roofs, walkways and rocks (not
+    vegetation). It stays where it is on a slope steeper than the maximum (35° by default,
+    adjustable from 5° to 80°).
+  - A walk with root motion follows the ground and climbs steps one by one; a wall, a railing or
+    furniture stops it, as does a slope that is too steep. Between two position keys set on the
+    ground, the root follows the ground step by step instead of the straight line (it no longer
+    goes under a staircase).
+  - **Feet on slopes** (leg IK, applied for display): each foot rests on the ground under it, the
+    pelvis lowers and the leg of the higher foot bends.
+  - When going from A to B, the character turns toward B (just before leaving, or on the spot at
+    A if it came from somewhere else).
+  - **Automatic walk**: when a character goes from one position (key) to another at least 30 cm
+    away, it faces where it goes and walks, or runs when fast (over 3 m/s), with the game's cycles
+    (`ThirdPerson.mrn`), at the pace of the distance covered: its feet do not slide. It is
+    computed for display, without writing keys: moving the destination changes the walk. An
+    animation already set on its bones between the two positions takes precedence. The stance
+    (the weapon or tool held while walking) can be chosen: rifle, pistol, rocket launcher,
+    grenade launcher, medical kit or construction tool. The game's saw-toothed cycles are left
+    out.
+- <a id="pose-copy-paste"></a>**Pose copy-paste**: `Ctrl+C` copies the pose of the selected
+  character, `Ctrl+V` pastes it on another character at the current frame (`Ctrl+Shift+V`:
+  mirrored left / right). The same commands are in the Edit menu, in the inspector and in the
+  right-click menu of a character in the Scene list. "Paste animation" copies every bone key, not
+  just the current frame. "Paste position" puts the character at the place and in the orientation
+  of the copied one (without touching its pose or scale). Between a man, a woman or a robot, the
+  pose keeps the bone lengths of the character that receives it.
+- <a id="ground-grid"></a>**Rotatable ground grid**: View > Grid > Rotation (drag, type an angle,
+  15° steps), or "Align with the selected character". "Put under the selected character" (G key)
+  puts the grid at its feet, on a roof or an upper floor; conversely, "Put the character at the
+  center of the grid" brings its feet to the center of the grid (key at the current frame, without
+  changing its orientation); "Height" adjusts it and "Origin" brings it back to (0, 0, 0). Angle
+  and position are saved with the project.
+- <a id="timeline"></a>**Keyframe timeline**: every change sets a key at the current frame. Three
+  interpolations are available (smooth, linear, step). A click on a diamond puts the playhead
+  exactly on its key (the nearest key to the mouse is taken, and the cursor changes on hover);
+  keys move by dragging and are deleted with a right click, on all four tracks (actors, shot
+  camera, sun, ambiance), with Ctrl+Z to undo. You can also key the whole pose, loop playback and
+  change the frame rate. With in and out points set, playback loops between them (or stops on the
+  out point when looping is off); camera recording keeps the full range.
+- <a id="game-animations"></a>**Game animations** ("🏃 Game animations" tab): about 1,300 clips
+  from `ThirdPerson.mrn` (running, shooting, reloads, deaths, vehicles, emotes…), with search and a
+  category filter. A click previews the clip in a loop on the selected character. The "Write to
+  timeline" button turns it into keys, with speed and repeat settings. You can also keep only a
+  single pose. The resulting keys can then be edited by hand. With "Root motion", the clip's path
+  is applied to the actor's position: a run really moves forward (about 4 m/s), a turn turns, and
+  repeats follow each other end to end.
+- <a id="animation-blending"></a>**Animation blending** ("Blending" section of the Animations tab):
+  - *Replace*: the clip replaces the existing animation, with a weight from 0 to 1 and fade-in and
+    fade-out lengths in frames;
+  - *Add on top*: the clip is added on top of the animation already there. This is the mode of
+    the game's "Additive" clips (recoil, aiming);
+  - *Body part*: the whole body, the upper body (from SPINELOWER up) or the lower body. You can
+    for example keep the legs of a run and put a rifle stance on the upper body.
 
-  Le mode et la partie du corps sont choisis automatiquement d'après le nom du clip
-  (`_Additive`, `_PartialUpper`).
-- <a id="animations-fbx"></a>**Animations FBX (Mixamo)** (onglet Animations, section « 🎞 Animations FBX ») : on importe une
-  animation de [Mixamo](https://www.mixamo.com) et elle est transférée sur le squelette du soldat.
-  À l'export Mixamo, choisissez le format *FBX Binary* et *Without Skin* (la cadence 30 ou 60 i/s
-  n'a pas d'importance). Un export *With Skin* marche aussi : le maillage est ignoré, et des deux
-  prises du fichier (« Take 001 », vide, et « mixamo.com ») on garde celle qui est animée.
-  - Pour importer : glissez le `.fbx` sur la fenêtre, cliquez sur un fichier proposé (ceux de
-    Téléchargements et de `Documents/PlanetStudio`), ou collez son chemin puis « Importer ».
-  - Le clip importé se comporte comme ceux du jeu : aperçu en boucle, vitesse, répétitions, poids,
-    fondus, partie du corps, puis « Écrire dans la timeline ».
-  - Le déplacement du bassin (Hips) est conservé, mis à l'échelle de la longueur des jambes du
-    soldat. Pour une marche ou une course sur place, cochez *In Place* sur Mixamo.
-  - Les noms d'os Mixamo (`mixamorig:Hips`, `LeftArm`…) et Unreal (`pelvis`, `spine_01`, `thigh_l`,
-    `upperarm_r`, `index_01_l`…, fréquents sur Sketchfab) sont reconnus. Si l'avant-bras ou le
-    tibia porte un autre nom (`upperarm_twist_01_r`, `RightUpLegTwist`), on prend le parent de la
-    main ou du pied. Les FBX texte (ASCII) ne sont pas lus.
+  The mode and body part are chosen automatically from the clip's name (`_Additive`,
+  `_PartialUpper`).
+- <a id="fbx-animations"></a>**FBX animations (Mixamo)** (Animations tab, "🎞 FBX animations
+  (Mixamo)" section): import an animation from [Mixamo](https://www.mixamo.com) and it is
+  transferred onto the soldier's skeleton. When exporting from Mixamo, choose the *FBX Binary*
+  format and *Without Skin* (30 or 60 fps does not matter). A *With Skin* export works too: the
+  mesh is ignored, and of the file's two takes ("Take 001", empty, and "mixamo.com") the animated
+  one is kept.
+  - To import: drag the `.fbx` onto the window, click one of the suggested files (those in
+    Downloads and in `Documents/PlanetStudio`), or paste its path, then "Import".
+  - The imported clip behaves like the game's clips: looping preview, speed, repeats, weight,
+    fades, body part, then "Write to timeline".
+  - The hips (Hips) motion is kept, scaled to the soldier's leg length. For a walk or run in
+    place, check *In Place* on Mixamo.
+  - Mixamo bone names (`mixamorig:Hips`, `LeftArm`…) and Unreal ones (`pelvis`, `spine_01`,
+    `thigh_l`, `upperarm_r`, `index_01_l`…, common on Sketchfab) are recognized. If the forearm or
+    shin has another name (`upperarm_twist_01_r`, `RightUpLegTwist`), the parent of the hand or
+    foot is used. Text (ASCII) FBX files are not read.
 
-  ![Danse Mixamo transférée sur un soldat TR](docs/anim_fbx_mixamo.png)
-- <a id="danses-de-groupe"></a>**Danses de groupe** (en haut de l'onglet Animations) : on choisit la danse dans la liste
-  « Danse », soit la danse du cheval, soit l'une des animations FBX importées.
-  - La « danse du cheval » est calculée par cinématique inverse. On place les pieds et les mains,
-    et le squelette suit. Elle contient le rebond sur chaque temps, des appuis alternés, des poings
-    croisés comme sur des rênes, et le lasso au-dessus de la tête tous les 8 temps. Le tempo et la
-    durée sont réglables. Elle fonctionne sur tous les personnages, robots NSO compris.
-  - Une danse FBX est transférée sur le squelette de chaque personnage (homme ou femme), et peut être
-    répétée plusieurs fois à la suite.
-  - « Faire danser » : le personnage sélectionné. « Faire danser tous les personnages » : toute la
-    scène danse en même temps.
-  - « Créer une troupe » : de 2 à 24 soldats aux factions mélangées (TR, NC, VS, NSO), avec classes,
-    sexes et visages variés, placés en formation en V et qui dansent dès leur chargement.
-- <a id="deux-cameras"></a>**Deux caméras**, comme dans Source Filmmaker :
-  - la *caméra de travail* 🛠 : libre, pour poser et régler la scène, jamais rendue ;
-  - la *caméra de prise* 🎥 : celle qui fait la photo et la vidéo. Elle existe toujours (fixe) et
-    devient animée dès qu'on lui pose une clé.
+  ![Mixamo dance transferred onto a TR soldier](docs/anim_fbx_mixamo.png)
+- <a id="group-dances"></a>**Group dances** (at the top of the Animations tab): pick the dance in
+  the "Dance" list, either the horse dance or one of the imported FBX animations.
+  - The "horse dance" is computed with inverse kinematics. The feet and hands are placed, and the
+    skeleton follows. It has the bounce on every beat, alternating steps, fists crossed as if on
+    reins, and the lasso above the head every 8 beats. Tempo and length are adjustable. It works on
+    every character, NSO robots included.
+  - An FBX dance is transferred onto each character's skeleton (male or female), and can be
+    repeated several times in a row.
+  - "Make dance": the selected character. "Make all characters dance": the whole scene dances at
+    once.
+  - "Create a troupe": 2 to 24 soldiers of mixed factions (TR, NC, VS, NSO), with varied classes,
+    sexes and faces, placed in a V formation and dancing as soon as they load.
+- <a id="two-cameras"></a>**Two cameras**, as in Source Filmmaker:
+  - the *work camera* 🛠: free, for posing and setting up the scene, never rendered;
+  - the *shot camera* 🎥: the one that takes the photo and the video. It always exists (still) and
+    becomes animated as soon as it gets a key.
 
-  On bascule de l'une à l'autre avec C ou les boutons en haut de la vue. En vue « Prise », l'orbite,
-  la molette, le déplacement et F pilotent la caméra de prise ; si elle est animée, chaque mouvement
-  pose une clé à l'image courante. Le cadre affiché correspond exactement à l'image exportée
-  (le hors-champ est assombri). En vue de travail, la caméra de prise est dessinée (pyramide cyan)
-  et un moniteur en haut à droite montre ce qu'elle filme ; un clic dessus y fait passer.
-  « 📷 Placer la prise ici » met la caméra de prise à la place de la vue de travail.
-- <a id="camera-predefinie"></a>**Caméra prédéfinie** (bouton « 🎞 Caméra prédéfinie » en haut de la vue) : une fenêtre en
-  trois étapes pour créer un mouvement de caméra tout prêt autour d'un personnage.
-  1. *Personnage filmé* : le personnage sélectionné (ou le seul de la scène ; une tête, un casque
-     ou une arme renvoient au corps qui les porte).
-  2. *Mouvement* : tour à 360°, demi-tour 180°, arc 90°, spirale montante, travelling avant /
-     arrière, grue, ou plan fixe (la caméra se place sans bouger).
-  3. *Réglages* (enregistrés) : cadrage (gros plan visage, gros plan pieds, plan taille, en pied,
-     large), champ de
-     vision (celui de la caméra de prise, ou réglé pour le plan), distance (automatique : celle
-     qui donne le cadrage avec ce champ de vision ; ou réglée en mètres), hauteur
-     (contre-plongée, à hauteur, plongée, vue du dessus), côté de départ, sens, durée, vitesse
-     douce ou constante (un tour à 360° à vitesse constante boucle sans à-coup), suivi du
-     personnage s'il bouge, effacement des anciennes clés de caméra (sinon le mouvement est
-     inséré à l'image de début, avec une coupe franche avant et après), image de début (celle de
-     la tête de lecture à l'ouverture, modifiable).
+  Switch between them with C or the buttons at the top of the view. In "Shot" view, orbit, wheel,
+  pan and F drive the shot camera; if it is animated, every move sets a key at the current frame.
+  The displayed frame matches the exported image exactly (what is outside is darkened). In the
+  work view, the shot camera is drawn (cyan pyramid) and a monitor at the top right shows what it
+  films; a click on it switches to it. "📷 Put the shot here" moves the shot camera to the work
+  view.
+- <a id="preset-camera"></a>**Preset camera** ("🎞 Preset camera" button at the top of the view): a
+  three-step window to create a ready-made camera move around a character.
+  1. *Filmed character*: the selected character (or the only one in the scene; a head, a helmet or
+     a weapon points to the body wearing it).
+  2. *Move*: 360° orbit, 180° half orbit, 90° arc, rising spiral, push in / pull out, crane, or
+     still shot (the camera is placed without moving).
+  3. *Settings* (saved): framing (close-up on the face, close-up on the feet, medium shot, full
+     shot, wide shot), field of view (the shot camera's, or set for the shot), distance (automatic:
+     the one that gives the framing with that field of view; or set in meters), height (low angle,
+     eye level, high angle, top view), starting side, direction, duration, smooth or constant speed
+     (a 360° orbit at constant speed loops without a jolt), following the character if it moves,
+     erasing the old camera keys (otherwise the move is inserted at the start frame, with a hard
+     cut before and after), start frame (the playhead's frame when the window opens, editable).
 
-  **Aperçu en direct** : tant que la fenêtre est ouverte, la caméra de prise (vue Prise, moniteur
-  et pyramide de visée de la vue de travail) montre le plan calculé avec les réglages du moment ;
-  changer un réglage passe en vue Prise. « ▶ Lire l'aperçu » le joue depuis son début. Rien
-  n'est écrit avant OK : Annuler ou fermer la fenêtre rend la caméra d'avant, et les exports
-  utilisent toujours la vraie caméra. Piloter ou modifier la caméra de prise à la main met
-  l'aperçu en pause jusqu'au prochain changement de réglage.
+  **Live preview**: while the window is open, the shot camera (Shot view, monitor and aiming
+  pyramid in the work view) shows the shot computed with the current settings; changing a setting
+  switches to Shot view. "▶ Play preview" plays it from its start. Nothing is written before OK:
+  Cancel or closing the window restores the previous camera, and exports always use the real
+  camera. Driving or editing the shot camera by hand pauses the preview until the next settings
+  change.
 
-  Un résumé dit ce qui va se passer ; **OK** écrit sur la caméra de prise exactement la piste de
-  l'aperçu (une clé tous les 10° au plus, la spline reste sur le cercle) et passe en vue
-  Prise : Espace pour voir le mouvement. Les clés restent modifiables ; Ctrl+Z annule.
-  « 🗑 Effacer toutes les clés de caméra », en bas de la fenêtre, rend la caméra de prise fixe.
-- <a id="photo"></a>**Photo** (P, ou Fichier > Prendre une photo) : l'image courante vue par la caméra de prise, avec
-  les réglages de l'onglet Image de la fenêtre Exporter (format, nom, taille), jusqu'à
-  15360×8640. Les grandes images sont rendues par tuiles : une
-  4K suréchantillonnée 3× ou 4×, ou une 8K, ne dépasse plus la mémoire de la carte graphique.
-  L'image entière est d'abord rendue en réduit : l'occlusion ambiante y retrouve ce qui est hors
-  de la tuile, sans quoi chaque bord de tuile s'éclaircirait d'un coup près d'un personnage.
-- <a id="post-traitement"></a>**Post-traitement** (Affichage > 🎨 Post-traitement…, enregistré dans le projet ; la vue, les
-  photos et les vidéos l'utilisent) :
-  - étalonnage : exposition, rendu des tons (écrêtage d'origine, filmique doux qui n'adoucit que
-    les hautes lumières, ACES contrasté, AgX), contraste, saturation, température et teinte ;
-  - **étalonnage du jeu selon l'heure** : avec le ciel d'une carte, le rendu des tons et la
-    table d'étalonnage du jeu à l'heure du ciel (plein jour, coucher, nuit) remplacent le rendu
-    des tons choisi (voir `<Post>` dans « Ciel » plus bas) ;
-  - objectif : vignettage, grain de pellicule (un grain par pixel de l'image exportée, qui change
-    à chaque image d'une vidéo) et netteté ;
-  - profondeur de champ : mise au point sur la cible de la caméra (elle suit la caméra animée)
-    ou à une distance donnée, et flou de l'arrière-plan en % de la hauteur de l'image (même
-    rendu quelle que soit la taille d'export) ;
-  - trois ambiances toutes prêtes : **Neutre** (l'image telle que rendue), **Cinéma** et
-    **Jeu (live)**. Cette dernière prend le rendu des tons et l'étalonnage du jeu selon l'heure,
-    plus +0,5 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au
-    coucher). Le contraste, la saturation et la teinte restent neutres. Le jeu n'écrête pas le
-    sable du désert (le studio neutre le brûle). Elle va avec le ciel, le brouillard
-    et la lumière ambiante de la carte.
+  A summary says what will happen; **OK** writes exactly the preview's path onto the shot camera
+  (one key every 10° at most, so the spline stays on the circle) and switches to Shot view: press
+  Space to watch the move. The keys stay editable; Ctrl+Z undoes. "🗑 Erase all camera keys", at
+  the bottom of the window, makes the shot camera still.
+- <a id="photo"></a>**Photo** (P, or File > Take a photo): the current frame seen by the shot
+  camera, with the settings of the Image tab of the Export window (format, name, size), up to
+  15360×8640. Large images are rendered in tiles: a 4K image supersampled 3× or 4×, or an 8K one,
+  no longer runs out of graphics card memory. The whole image is first rendered small: ambient
+  occlusion finds what lies outside the tile there, otherwise each tile edge would suddenly get
+  brighter near a character.
+- <a id="post-processing"></a>**Post-processing** (View > 🎨 Post-processing…, saved in the project;
+  the view, photos and videos use it):
+  - color grading: exposure, tone mapping (original clipping, soft filmic that only softens the
+    highlights, contrasty ACES, AgX), contrast, saturation, temperature and tint;
+  - **game color grading by hour**: with a map's sky, the game's tone mapping and color grading
+    table at the sky's hour (full day, sunset, night) replace the chosen tone mapping (see
+    `<Post>` under "Sky" below);
+  - lens: vignette, film grain (one grain per pixel of the exported image, changing on every frame
+    of a video), lens dirt and sharpness;
+  - depth of field: focus on the camera's target (it follows the animated camera) or at a given
+    distance, and background blur as a % of the image height (same result at any export size);
+  - three ready-made looks: **Neutral** (the image as rendered), **Cinema** and **Game (live)**.
+    The last one uses the game's tone mapping and color grading by hour, plus +0.5 EV, matched on
+    captures of Indar from the live server (desert, canyons, savanna at sunset). Contrast,
+    saturation and tint stay neutral. The game does not clip the desert sand (the neutral studio
+    burns it). It goes with the map's sky, fog and ambient light.
 
-    ![Indar : studio avant, studio « Jeu (live) » (version 0.4, avec l'ancien Reinhard), jeu](docs/comparaison_indar_live.jpg)
-- <a id="materiaux-du-jeu"></a>**Matériaux du jeu** : en plus de la couleur (`_C`), le rendu utilise les cartes du jeu :
-  - `_N`, le relief (normal map) : coutures, plaques, rivets ;
-  - `_S`, la brillance : métal, brillance et occlusion des reflets ;
-  - le canal B de `_S`, les zones lumineuses : LED, emblèmes et voyants des armes.
-    Leur couleur est celle de `_C` seule (ni camouflage, ni détail répété) ; une LED peinte
-    sombre et saturée (turquoise VS, rouge TR, jaune NC) est ramenée vers sa pleine intensité, puis
-    portée au-delà du seuil du bloom (×4) : elle brille en néon, auréolée. L'occlusion ambiante
-    n'assombrit pas ces lumières.
+    ![Indar: studio before, studio "Game (live)" (version 0.4, with the old Reinhard), game](docs/comparaison_indar_live.jpg)
+- <a id="game-materials"></a>**Game materials**: on top of the color (`_C`), rendering uses the
+  game's maps:
+  - `_N`, the relief (normal map): seams, plates, rivets;
+  - `_S`, the gloss: metal, gloss and reflection occlusion;
+  - the B channel of `_S`, the glowing areas: LEDs, emblems and weapon indicator lights.
+    Their color is that of `_C` alone (no camo, no repeated detail); an LED painted dark and
+    saturated (VS turquoise, TR red, NC yellow) is brought back toward full intensity, then pushed
+    beyond the bloom threshold (×4): it glows like a neon, with a halo. Ambient occlusion does not
+    darken these lights.
 
-  Le relief et les lumières se coupent dans la fenêtre Qualité graphique (et en capture avec
-  `--no-relief` et `--no-emissive` ; `--emissive 1.5` règle leur intensité).
-- <a id="qualite-graphique"></a>**Qualité graphique** (Affichage > ⚙ Qualité graphique…), dans l'esprit des options du jeu :
-  - **anticrénelage** : MSAA (désactivé, 2×, 4× ou 8× selon la carte graphique), **FXAA** sur
-    l'image finale (en plus du MSAA, ou à sa place) et **reflets lissés** (les reflets du soleil
-    ne scintillent plus sur le relief fin, les courbures et l'eau lointaine) ;
-  - résolution de la vue (50 à 200 %), ombres (désactivées,
-    basse 1024 à bords nets, moyenne 2048, haute 4096, ultra 4096 avec bords plus doux) ;
-  - textures (pleine résolution, ou 1/2, 1/4, 1/8), relief et lumières des textures (avec leur
-    intensité, 0 à 3), luminosité ;
-  - **filtrage bicubique des gros plans** : là où un texel couvre plusieurs pixels, la couleur,
-    le relief et la brillance sont filtrés en Catmull-Rom au lieu du bilinéaire (plus de
-    losanges ni de flou en escalier) ;
-  - **netteté des textures** : dans une image suréchantillonnée (export, vue au-delà de 100 %),
-    des niveaux de texture plus fins sont lus (jusqu'à un niveau de mip) ;
-  - **bloom** : halo autour des zones très lumineuses (LED, emblèmes, voyants des armes) ;
-  - **occlusion ambiante** : assombrissement des creux (aisselles, plis, dessous des plaques),
-    avec son rayon ;
-  - **particules** : nombre de particules d'ambiance (×0,5 à ×1,5, en plus de la densité du décor) ;
-  - **terrain** : distance jusqu'où le détail du sol et de la roche est visible (60 à 350 m) ;
-  - **flore** : en qualité haute, les bords des feuillages sont lissés par le MSAA (« alpha to
-    coverage ») et le feuillage reste garni de loin ; en basse, découpe nette d'origine ;
-  - **eau** : en qualité haute, houle animée (avec la timeline) qui reflète le ciel de la carte ;
-    en basse, rides fixes et reflet de l'ambiance ;
-  - trois préréglages : **Aperçu** (vue à 75 %, ombres moyennes, textures 1/2, sans occlusion,
-    terrain et particules moyens), **Équilibré** (par défaut) et **Rendu final** (ombres et
-    terrain ultra).
+  Relief and lights can be turned off in the Graphics quality window (and in capture mode with
+  `--no-relief` and `--no-emissive`; `--emissive 1.5` sets their intensity).
+- <a id="graphics-quality"></a>**Graphics quality** (View > ⚙ Graphics quality…), in the spirit of
+  the game's options:
+  - **anti-aliasing**: MSAA (off, 2×, 4× or 8× depending on the graphics card), **FXAA** on the
+    final image (on top of MSAA, or instead of it) and **smoothed highlights** (sun highlights no
+    longer shimmer on fine relief, curves and distant water);
+  - viewport resolution (50 to 200%), shadows (off, low 1024 with sharp edges, medium 2048, high
+    4096, ultra 4096 with softer edges);
+  - textures (full resolution, or 1/2, 1/4, 1/8), texture relief and lights (with their intensity,
+    0 to 3), brightness;
+  - **bicubic filtering for close-ups**: where one texel covers several pixels, color, relief and
+    gloss are filtered with Catmull-Rom instead of bilinear (no more diamonds or stair-step blur);
+  - **texture sharpness**: in a supersampled image (export, view above 100%), finer texture levels
+    are read (up to one mip level);
+  - **bloom**: a halo around very bright areas (LEDs, emblems, weapon indicator lights);
+  - **ambient occlusion**: darkening of hollows (armpits, folds, under plates), with its radius;
+  - **particles**: number of ambient particles (×0.5 to ×1.5, on top of the scenery's density);
+  - **terrain**: distance up to which ground and rock detail is visible (60 to 350 m);
+  - **flora**: on high quality, foliage edges are smoothed by MSAA ("alpha to coverage") and
+    foliage stays full from afar; on low, the original sharp cutout;
+  - **water**: on high quality, animated swell (following the timeline) reflecting the map's sky;
+    on low, still ripples and the ambiance's reflection;
+  - three presets: **Preview** (view at 75%, medium shadows, 1/2 textures, no occlusion, medium
+    terrain and particles), **Balanced** (default) and **Final render** (ultra shadows and
+    terrain).
 
-  Photos et vidéos utilisent « Rendu final » quelle que soit la qualité de la vue (case à
-  décocher pour garder celle de la vue), avec un suréchantillonnage réglable : l'image est
-  rendue 2× (par défaut), 3× ou 4× plus grande, puis réduite. Ces réglages sont des préférences de la machine,
-  enregistrées avec la configuration du studio, pas dans le projet.
-- <a id="camouflages"></a>**Camouflages** (inspecteur de l'acteur, section Camouflage) : aucun (couleurs d'origine), le
-  camouflage par défaut de l'armure (TR : Digital, NC : African Forest, VS : Forest Greyscale) ou
-  l'un des quelque 160 motifs du jeu, avec un filtre de recherche. L'échelle du motif et son
-  intensité se règlent. Le choix s'applique aussi aux acteurs fusionnés (tête, casque) et peut
-  être étendu à tous les personnages ; il est enregistré dans le projet. Bottes, gants, ceinture,
-  genouillères et emblèmes gardent leurs couleurs, comme dans le jeu. Les combinaisons
-  d'infiltrateur TR, VS et NSO ne prennent pas de camouflage : leur emplacement ne contient que
-  `norm.dds` (texture de remplissage), et le masque de leur `_N` ne suit pas les pièces de la
-  tenue (le motif y tombait en taches découpées au hasard). Celle du NC a le sien (AfricanForest).
-- <a id="decalcomanies"></a>**Décalcomanies** (inspecteur de l'acteur, section Décalcomanie) : aucune, celle de l'armure
-  (TR et NC : PowerHouse, NSO : logo NS) ou l'une des quelque 200 décalcomanies du jeu
-  (`Decal_*`), avec filtre et opacité. Elle se pose sur les épaulières, comme dans le jeu, par-dessus
-  le camouflage. Même propagation et même enregistrement que le camouflage.
-- <a id="soleil"></a>**Soleil** (menu Affichage) : azimut, hauteur au-dessus de l'horizon, couleur et intensité,
-  avec cinq préréglages (Studio, Midi, Matin, Coucher, Nuit). Un disque à rayons montre sa
-  direction dans la vue de travail (désactivable) ; il n'apparaît ni dans la vue de prise ni dans
-  les exports. Les réglages sont enregistrés dans le projet ; « Studio » est la lumière d'origine.
-  Le soleil s'anime comme la caméra de prise : « 🔑 Clé de soleil » (menu Affichage, ou
-  « ☀ Soleil » dans la timeline) pose une clé à l'image courante. Dès qu'il a des clés, tout
-  réglage du soleil (préréglage compris) pose une clé à l'image courante. Les clés apparaissent
-  sur la piste « ☀ Soleil » de la timeline : glisser pour déplacer, clic droit pour supprimer. Après la
-  dernière clé supprimée, le soleil reste fixe là où elle le mettait. Entre deux clés, l'azimut
-  tourne par le plus court chemin ; l'interpolation suit le choix de la timeline (lissée,
-  linéaire, palier). Annuler / rétablir couvre les clés de soleil.
-- <a id="ombres"></a>**Ombres** (menu Affichage) : le soleil projette l'ombre des personnages sur eux-mêmes, entre
-  eux et sur le sol. Le sol est invisible et ne montre que l'ombre, dont l'opacité se règle
-  (« Ombre au sol »). Dans un décor, cette opacité assombrit aussi le sol du décor sous l'ombre
-  des personnages (et pas seulement la lumière directe du soleil), là où le soleil arrive.
-  Sous une canopée dense (Hossin) ou derrière un bâtiment, un soleil bas (Matin, Coucher, Nuit)
-  laisse les personnages dans l'ombre du décor : seule l'ambiance les éclaire, sans reflet du
-  soleil. Décocher « Le décor ombre les personnages » les garde éclairés par le soleil (éclairage
-  de cinéma) ; le sol et le décor restent ombrés. Ces réglages sont enregistrés dans le projet ;
-  photos et vidéos en tiennent compte.
-- <a id="ambiances"></a>**Ambiances** (menu Affichage > Ambiance) : l'éclairage d'ambiance et les reflets viennent d'un
-  panorama du jeu au lieu du dôme gris du studio. Au choix : Indar (canyons), Indar (savane),
-  Amerish, Esamir, Nexus, le dôme ciel bleu ou l'ambiance extérieure par défaut. Indar n'a pas
-  de `indar_ambient_c.dds` : ses panoramas s'appellent `indar_canyons_c.dds` (celui que cite
-  la `<Probe>` de `sky_Indar.xml`) et `indar_highlands_c.dds` (hauts plateaux, arbres de la
-  savane). L'orientation (rotation du panorama) et l'intensité se
-  règlent, et l'ambiance est enregistrée dans le projet. L'intensité agit aussi en mode Studio
-  (dôme et lumière de remplissage), ce qui permet d'assombrir une scène de nuit.
-  La couleur de fond (vue, photos, vidéos) se règle dans la même section ; elle est enregistrée
-  dans le projet (« ↺ » revient au gris d'origine).
-  Orientation, intensité et fond s'animent comme le soleil : « 🔑 Clé d'ambiance » dans le menu,
-  puis tout réglage pose une clé à l'image courante. Les clés apparaissent sur la piste
-  « 🌄 Ambiance » de la timeline (glisser, clic droit). Le choix du panorama, lui, ne s'anime pas.
-- <a id="decor-des-cartes"></a>**Décor des cartes** (menu Décor > « 🗺 Choisir une carte et un lieu… ») : les bâtiments, props,
-  rochers et la végétation que le jeu place sur Indar, Amerish, Esamir, Hossin, la VR, le tutoriel
-  et `quickload`.
-  - La vue d'ensemble de la carte est assemblée à partir des tuiles du terrain ; les objets y sont
-    marqués en orangé pour repérer les bases. Un clic choisit le lieu, la molette zoome.
-  - Tout ce qui se trouve dans le rayon choisi (30 à 1 000 m) est chargé en arrière-plan, avec ou
-    sans la végétation. Le lieu devient l'origine de la scène, là où se trouvent les personnages.
-  - La végétation comprend la flore du sol, posée par le jeu plante par plante (herbes, fougères,
-    broméliacées, quenouilles, nénuphars sur l'eau d'Hossin, galets d'Amerish…) avec la teinte
-    propre à chaque plante. Comme dans le jeu, elle suit la caméra : elle est posée jusqu'à 150 m
-    autour de la vue de travail et de la caméra de prise (et de la caméra de l'export), où
-    qu'elles aillent, et reposée quand l'une s'éloigne de 20 m.
-  - Le terrain du jeu est chargé avec le décor (case « Terrain ») : relief détaillé (un point tous
-    les 2 m, textures de 25 cm par pixel) dans le rayon, plus grossier (8 m) jusqu'à l'horizon,
-    à 2,5 km. La hauteur du terrain au lieu choisi est ramenée à la grille : les personnages ont
-    les pieds au sol. Décochez « Hauteur du sol automatique » pour la régler à la main (sur un toit
-    ou un pad du Biolab, par exemple) : sur le décor déjà chargé à ce lieu, le décor, le terrain et
-    le brouillard se décalent en direct pendant qu'on fait glisser la valeur, sans rechargement.
-    Sans terrain, elle est estimée d'après les objets posés près du lieu.
-  - Le sol prend le relief fin rangé dans les textures du terrain (une normale tous les 25 cm, plus
-    précise que le maillage) et, de près (jusqu'à 110 m environ, réglable avec la qualité du
-    terrain), la texture de détail de ses écosystèmes, mélangés au mètre près comme dans le jeu :
-    herbe sèche ou verte, terre tassée, piste, cailloux, roche… Chaque détail garde sa couleur
-    propre (brins d'herbe, graviers), rapportée à la couleur du terrain, et son relief. Il est
-    projeté sur les trois axes dans les pentes. Entre deux écosystèmes, la hauteur de mélange du
-    jeu fait percer les cailloux et les touffes avant les creux : la limite est découpée, pas
-    fondue.
-  - L'eau des décors (ruisseaux du Biolab, marais d'Hossin…) est rendue comme une surface sombre
-    qui reflète le ciel de la carte, avec une houle animée (qualité « Eau » haute), ou l'ambiance
-    avec des rides fixes (qualité basse).
-  - Les **marais d'Hossin et d'Amerish** (matériau `SwampWater`) prennent les textures du jeu :
-    la nappe d'algues jaune-vert marbrée (`Hossin_Props_Water_Algae_OC.dds`) avec son grain de
-    bulles (`water_foam_algae_C.dds`), l'eau sombre et trouble entre les algues, les rides et
-    les tourbillons du jeu (`water_ripple.dds`, `water_twirl90.dds`) qui glissent avec la
-    timeline, et des ronds dans l'eau (gouttes, poissons) qui naissent et s'élargissent çà et
-    là sur l'eau libre (qualité « Eau » haute).
+  Photos and videos use "Final render" whatever the view quality (a box to uncheck to keep the
+  view's quality), with adjustable supersampling: the image is rendered 2× (default), 3× or 4×
+  larger, then scaled down. These settings are machine preferences, saved with the studio's
+  configuration, not in the project.
+- <a id="camos"></a>**Camos** (actor inspector, Camo section): none (original colors), the armor's
+  default camo (TR: Digital, NC: African Forest, VS: Forest Greyscale) or one of the game's 160 or
+  so patterns, with a search filter. Pattern scale and intensity are adjustable. The choice also
+  applies to merged actors (head, helmet) and can be extended to all characters; it is saved in
+  the project. Boots, gloves, belt, knee pads and emblems keep their colors, as in the game. The
+  TR, VS and NSO infiltrator suits take no camo: their slot only contains `norm.dds` (a filler
+  texture), and the mask of their `_N` does not follow the outfit's pieces (the pattern fell there
+  in randomly cut patches). The NC one has its own (AfricanForest).
+- <a id="decals"></a>**Decals** (actor inspector, Decal section): none, the armor's own (TR and
+  NC: PowerHouse, NSO: NS logo) or one of the game's 200 or so decals (`Decal_*`), with a filter
+  and opacity. It goes on the shoulder pads, as in the game, on top of the camo. Same propagation
+  and saving as the camo.
+- <a id="sun"></a>**Sun** (View menu): azimuth, height above the horizon, color and intensity,
+  with five presets (Studio, Noon, Morning, Sunset, Night). A rayed disc shows its direction in
+  the work view (can be turned off); it appears neither in the shot view nor in exports. The
+  settings are saved in the project; "Studio" is the original lighting.
+  The sun can be animated like the shot camera: "🔑 Sun key" (View menu, or "☀ Sun" in the
+  timeline) sets a key at the current frame. Once it has keys, every sun setting (preset
+  included) sets a key at the current frame. Keys appear on the "☀ Sun" track of the timeline:
+  drag to move, right click to delete. After the last key is deleted, the sun stays where that
+  key put it. Between two keys, the azimuth turns the shortest way; interpolation follows the
+  timeline's choice (smooth, linear, step). Undo / redo covers sun keys.
+- <a id="shadows"></a>**Shadows** (View menu): the sun casts the characters' shadows on
+  themselves, on each other and on the ground. The ground is invisible and only shows the shadow,
+  whose opacity is adjustable ("Ground shadow"). In a scenery, this opacity also darkens the
+  scenery's ground under the characters' shadows (and not just the direct sunlight), where the
+  sun reaches. Under a dense canopy (Hossin) or behind a building, a low sun (Morning, Sunset,
+  Night) leaves the characters in the scenery's shadow: only the ambiance lights them, with no
+  sun highlight. Unchecking "Scenery shades the characters" keeps them lit by the sun (movie
+  lighting); the ground and scenery stay shaded. These settings are saved in the project; photos
+  and videos use them.
+- <a id="ambiances"></a>**Ambiances** (View menu > Ambiance): ambient lighting and reflections come
+  from one of the game's panoramas instead of the studio's grey dome. To choose from: Indar
+  (canyons), Indar (savanna), Amerish, Esamir, Nexus, the blue sky dome or the default outdoor
+  ambiance. Indar has no `indar_ambient_c.dds`: its panoramas are named `indar_canyons_c.dds` (the
+  one cited by the `<Probe>` of `sky_Indar.xml`) and `indar_highlands_c.dds` (highlands, savanna
+  trees). Orientation (panorama rotation) and intensity are adjustable, and the ambiance is saved
+  in the project. Intensity also works in Studio mode (dome and fill light), which lets you darken
+  a night scene. The background color (view, photos, videos) is set in the same section; it is
+  saved in the project ("↺" goes back to the original grey).
+  Orientation, intensity and background can be animated like the sun: "🔑 Ambiance key" in the
+  menu, then every setting sets a key at the current frame. Keys appear on the "🌄 Ambiance" track
+  of the timeline (drag, right click). The choice of panorama itself is not animated.
+- <a id="map-scenery"></a>**Map scenery** (Scenery menu > "🗺 Choose a map and a place…"): the
+  buildings, props, rocks and vegetation that the game places on Indar, Amerish, Esamir, Hossin,
+  VR, the tutorial and `quickload`.
+  - The map overview is assembled from the terrain tiles; objects are marked in orange to spot
+    the bases. A click picks the place, the wheel zooms.
+  - Everything within the chosen radius (30 to 1,000 m) is loaded in the background, with or
+    without vegetation. The place becomes the scene's origin, where the characters are.
+  - Vegetation includes the ground flora, placed by the game plant by plant (grass, ferns,
+    bromeliads, cattails, water lilies on Hossin's water, Amerish pebbles…) with each plant's own
+    tint. As in the game, it follows the camera: it is placed up to 150 m around the work view and
+    the shot camera (and the export's camera), wherever they go, and placed again when one moves
+    20 m away.
+  - The game's terrain is loaded with the scenery ("Terrain" box): detailed relief (one point every
+    2 m, textures at 25 cm per pixel) within the radius, coarser (8 m) up to the horizon, at
+    2.5 km. The terrain height at the chosen place is brought to the grid: the characters have
+    their feet on the ground. Uncheck "Automatic ground height" to set it by hand (on a roof or a
+    Biolab pad, for example): on scenery already loaded at that place, scenery, terrain and fog
+    shift live while you drag the value, without reloading. Without terrain, it is estimated from
+    the objects placed near the place.
+  - The ground gets the fine relief stored in the terrain textures (one normal every 25 cm, more
+    precise than the mesh) and, up close (up to about 110 m, adjustable with the terrain quality),
+    the detail texture of its ecosystems, blended to the meter as in the game: dry or green grass,
+    packed dirt, track, pebbles, rock… Each detail keeps its own color (grass blades, gravel),
+    relative to the terrain's color, and its relief. It is projected along the three axes on
+    slopes. Between two ecosystems, the game's blend height makes pebbles and tufts break through
+    before the hollows: the boundary is cut out, not faded.
+  - Scenery water (Biolab streams, Hossin swamps…) is rendered as a dark surface reflecting the
+    map's sky, with an animated swell ("Water" quality high), or the ambiance with still ripples
+    (low quality).
+  - **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: the marbled
+    yellow-green algae mat (`Hossin_Props_Water_Algae_OC.dds`) with its bubble grain
+    (`water_foam_algae_C.dds`), the dark, murky water between the algae, the game's ripples and
+    swirls (`water_ripple.dds`, `water_twirl90.dds`) gliding with the timeline, and rings in the
+    water (drops, fish) that appear and spread here and there on open water ("Water" quality
+    high).
 
-    ![Marais d'Hossin](docs/eau_hossin.png)
-  - **Marcher dans l'eau** : un personnage qui avance dans l'eau du décor (jusqu'à 1,6 m de
-    fond) l'anime comme en jeu. Derrière ses jambes, l'eau est brassée : laiteuse, couverte
-    d'écume en plaques qui se clairsème et retombe en deux ou trois secondes, agitée de remous.
-    Des ronds partent de ses jambes au rythme des pas et s'élargissent (en sillage en V quand il
-    court). Dans les marais, il écarte les algues : le chenal ouvert, bordé d'un bourrelet
-    d'algues repoussées, se referme lentement (une dizaine de secondes). Debout sans bouger, il
-    ne laisse qu'une petite clairière dans les algues et de légers ronds. Sa tenue est mouillée
-    sous la ligne d'eau, plus sombre et plus brillante, et plus haut quand il court
-    (éclaboussures). Le sillage est relu dans la timeline : la lecture, les photos et les vidéos
-    donnent le même, à n'importe quelle image.
+    ![Hossin swamp](docs/eau_hossin.png)
+  - **Walking in water**: a character moving through the scenery's water (up to 1.6 m deep)
+    stirs it as in the game. Behind its legs, the water is churned: milky, covered with foam
+    patches that thin out and settle in two or three seconds, with eddies. Rings leave its legs in
+    step with its footsteps and spread (a V-shaped wake when it runs). In swamps, it parts the
+    algae: the open channel, edged with a ridge of pushed-back algae, slowly closes again (about
+    ten seconds). Standing still, it only leaves a small clearing in the algae and faint rings.
+    Its outfit is wet below the waterline, darker and glossier, and higher up when it runs
+    (splashes). The wake is replayed from the timeline: playback, photos and videos give the same
+    one, at any frame.
 
-    ![Soldat qui court dans le marais d'Hossin](docs/sillage_hossin.png)
-  - Le décor est dessiné par instances (une matrice par objet, un appel de dessin par modèle) et
-    projette ses ombres sur les personnages. « Ombres du décor sur » règle la zone couverte par la
-    carte d'ombre. Les feuillages sont découpés par l'alpha de leur texture.
-  - Le ciel de la carte (dôme peint par le jeu pour chaque continent) est dessiné derrière le
-    décor. Dans le menu Décor, « Ciel de la carte » l'affiche ou le masque, et le curseur
-    « heure » choisit le moment de la journée : nuit, aube, plein jour ou coucher.
-  - Le ciel a aussi ses **astres** et ses **nuages**, lus dans les fichiers du jeu pour chaque
-    carte : le disque du soleil (la lune la nuit), les planètes (la grosse planète bleue et la
-    verte d'Esamir, celles d'Indar…), les fonds d'étoiles qui s'allument la nuit, et la couche de
-    nuages du jeu (cumulus et stratus animés, éclairés par le soleil, liseré clair à contre-jour).
-    Esamir a son **aurore** la nuit, avec les maillages et le shader du jeu. Le disque du soleil suit la lumière du studio : il reste là où sont
-    les ombres, même avec un soleil réglé à la main ou animé. Les nuages défilent avec la timeline.
+    ![Soldier running in the Hossin swamp](docs/sillage_hossin.png)
+  - Scenery is drawn with instancing (one matrix per object, one draw call per model) and casts
+    its shadows on the characters. "Scenery shadows over" sets the area covered by the shadow map.
+    Foliage is cut out by its texture's alpha.
+  - The map's sky (the dome painted by the game for each continent) is drawn behind the scenery.
+    In the Scenery menu, "Map sky" shows or hides it, and the "hour" slider picks the time of day:
+    night, dawn, full day or sunset.
+  - The sky also has its **celestial bodies** and **clouds**, read from the game files for each
+    map: the sun's disc (the moon at night), the planets (Esamir's big blue planet and green one,
+    Indar's…), star fields that light up at night, and the game's cloud layer (animated cumulus and
+    stratus, lit by the sun, with a bright rim against the light). Esamir has its **aurora** at
+    night, with the game's meshes and shader. The sun's disc follows the studio's light: it stays
+    where the shadows are, even with a sun set by hand or animated. Clouds drift with the
+    timeline.
 
-  ![Ciel d'Esamir à 7 h, 13 h et 23 h](docs/ciel_esamir.png) ![Ciel d'Indar à 7 h, 13 h et 23 h](docs/ciel_indar.png)
-  - Avec « Le soleil suit l'heure » (coché par défaut), l'heure règle aussi le soleil comme dans
-    le jeu : direction, couleur et force (la lune, bleutée et faible, la nuit), ainsi que la
-    lumière ambiante. Le terrain s'assombrit donc la nuit. Si le soleil est animé, une clé est
-    posée à l'image courante. Décochez pour régler le soleil à la main.
-  - Avec le ciel de la carte affiché, les boutons de soleil Midi, Matin, Coucher et Nuit (lune)
-    mettent le ciel à 13 h, 7 h, 20 h et 0 h (soleil qui suit l'heure) : dôme, lune, brouillard
-    et étalonnage vont avec la lumière. « Studio » reste un réglage à la main.
-  - **Lumière ambiante du ciel** (menu Décor, cochée pour un nouveau décor) : la lumière d'ambiance
-    et les reflets viennent du ciel de la carte à l'heure choisie (dôme, relief lointain du
-    continent, brume), à la place de l'ambiance du menu Éclairage, dont seule l'intensité compte
-    encore. Les projets enregistrés avant ce réglage gardent leur ambiance.
-  - « Brouillard » reprend le brouillard de la carte avec le calcul du jeu : plus dense près du
-    sol, il prend la couleur du ciel dans la direction du regard et la lumière du soleil qu'il
-    diffuse (poussière orangée sur Indar, brume rose au coucher sur Esamir). Au loin, le décor se
-    fond dans le ciel avant le bord du terrain chargé. Le curseur « densité » le renforce ou
-    l'allège.
-  - « Rayons du soleil » (le « Fog Shadows » du jeu) : la brume éclairée par le soleil est coupée
-    par l'ombre des arbres, des bâtiments et des personnages, dans la zone des ombres du décor
-    (réglage « Ombres du décor sur »). À 1×, c'est le rendu du jeu ; au-delà, l'air s'éclaire
-    davantage. Sans brouillard, l'air seul fait les faisceaux.
-  - **Auréole du soleil** bas : le ciel s'éclaircit autour du soleil au lever et au coucher, sur
-    les cartes dont le ciel le prévoit (`<Lens><Haze SunStr>` : Amerish, Esamir, Nexus).
-  - « Nuages, brume et sol » : quantité de cumulus et de stratus, clarté des nuages, couleurs du
-    terrain, part de la brume dans la lumière du ciel (1× partout : le jeu).
-  - Sur Indar, le bouton **Ambiance d'Indar personnelle** applique les réglages faits dans
-    PlanetSideLocal (image plus claire et plus chaude, brume plus dense, gros cumulus, sol plus
-    coloré) ; **Comme le jeu** les retire. Les deux règlent aussi l'exposition et la température du
-    post-traitement.
-  - **Lampes du décor** (menu Décor) : les lampes, néons et projecteurs que le jeu place sur la
-    carte éclairent le sol, les bâtiments et les personnages autour d'eux, surtout visibles la
-    nuit (piste des Tech Plants sous ses arches, par exemple). Les 128 plus proches de la caméra
-    parmi celles qui éclairent le champ comptent (celles en limite entrent et sortent en fondu), sans ombre (leurs portées sont courtes : 10 m en médiane). Le curseur « force »
-    les renforce ou les atténue ; le réglage est enregistré dans le projet.
-  - **Plantes dans le vent** : arbres, buissons, fougères et herbes se balancent. Le poids de
-    chaque sommet vient du jeu (couleur des sommets des feuillages et des troncs : nul au pied,
-    jusqu'à 0,4 dans les couronnes ; selon la hauteur pour les herbes de la flore du sol), le
-    rythme du vent de la carte (`<Wind><Sway>` de son ciel : des rafales tous les 90 m qui
-    avancent à 14 m/s sur Indar, Amerish et Hossin, plus larges et plus rapides sur Esamir). Le
-    mouvement est celui des shaders du jeu : un bruit 3D qui défile dans le vent. Les ombres
-    suivent. Le mouvement suit la timeline (lecture, photos et vidéos identiques). Les
-    curseurs « vent » et « direction du vent » du menu Particules règlent sa force (0 : plantes
-    immobiles) et sa direction, même sans particules.
-  - **Balises rouges** : les antennes de communication et les tours d'avant-poste ont leurs feux
-    d'obstacle, lus dans les effets du jeu (`Lights_CommunicationEquip_*_red.xml`,
-    `Lights_OutpostTower_red.xml`) : un point rouge au sommet du mât et au bout des bras, qui
-    s'allume une demi-seconde toutes les secondes et demie et grossit avec la distance pour rester
-    visible de loin (jusqu'à 800 m). Quand les effets du décor sont affichés, ce sont les feux
-    d'origine du jeu qui jouent à la place.
-  - **Effets du décor** (menu Décor, case à cocher) : les effets animés que le jeu joue sur la carte,
-    lus dans ses fichiers (`.fxd` et `.xml`) : ascenseurs gravitationnels, sauteurs, dépôts de
-    munitions, hologrammes, geysers et spores d'Esamir, panache du Hardline, bulbes et feuilles
-    d'Hossin, cascades d'Amerish, fumées, étincelles, insectes, sable et neige soufflés au ras du sol…
-    Leurs lumières éclairent la scène. Ils suivent la timeline : la vue, les photos et les vidéos
-    montrent la même chose. La case est cochée pour un nouveau décor, et décochée dans les
-    projets enregistrés avant cette option, qui gardent leur aspect.
-  - **Matériaux lumineux** : les écrans holographiques des consoles et des murs de moniteurs
-    (`BumpRigidHologram*`), les ampoules unies (`SimpleEmissive`) et la grille des bacs du Biolab
-    (`GlowBlend*`) ajoutent leur lumière au lieu d'être éclairés comme une surface mate ; le noir y
-    est transparent. Les panneaux des portails de distorsion et des arbres corrompus d'Esamir
-    (`Glow`) sont opaques et sombres, parcourus d'impulsions qui suivent la timeline, comme dans le
-    jeu. Tous suivent l'intensité des zones émissives (qualité graphique).
-  - **Boucliers** : les dômes des portails de distorsion et des bases (`ForceField`) ont leurs
-    éclairs animés et leur halo là où ils touchent le décor, les portes IFF leur vitre teintée à la
-    couleur de la faction (`ForceField_planar`), comme dans les shaders du jeu. Le bouclier du stand
-    de tir de la VR et le faisceau des antennes d'Esamir (`AdditiveGlow`) aussi. Ils bougent avec la
-    timeline, et les acteurs ajoutés à la scène ont le même rendu.
-  - Le décor se masque ou se retire depuis le menu, et il est enregistré dans le projet.
-  - **Particules d'ambiance** (menu Décor > Particules) : feuilles vertes qui tombent en
-    tournoyant sur Hossin, vent de sable sur Indar (nuages de poussière au ras du sol, grains
-    filant en traînées, brindilles sèches), neige sur Esamir (flocons proches et lointains, neige
-    soufflée au sol), papillons verts lumineux sur Amerish (ils battent des ailes en tournant à
-    quelques mètres du sol, et luisent la nuit). « Auto » prend l'effet du continent du décor affiché ;
-    on peut aussi forcer un effet, même sans décor. La densité, la force et la direction du vent
-    et la taille se règlent ; tout est enregistré dans le projet.
-    - Les textures sont celles des effets du jeu (`leaves_strip_02.dds`, `Sand.dds`,
-      `leaves_desert.dds`, `snow_strip.dds`, `smoke_mist.dds`, `Bugs_Butterflies_strip.dds`), et
-      les tailles et vitesses reprennent les ordres de grandeur de leurs `.xml`
+  ![Esamir sky at 7:00, 13:00 and 23:00](docs/ciel_esamir.png) ![Indar sky at 7:00, 13:00 and 23:00](docs/ciel_indar.png)
+  - With "The sun follows the hour" (checked by default), the hour also sets the sun as in the
+    game: direction, color and strength (the moon, bluish and faint, at night), as well as the
+    ambient light. The terrain therefore gets darker at night. If the sun is animated, a key is
+    set at the current frame. Uncheck to set the sun by hand.
+  - With the map's sky shown, the Noon, Morning, Sunset and Night (moon) sun buttons put the sky
+    at 13:00, 7:00, 20:00 and 0:00 (sun following the hour): dome, moon, fog and color grading go
+    with the light. "Studio" stays a manual setting.
+  - **Ambient light from the sky** (Scenery menu, checked for a new scenery): ambient light and
+    reflections come from the map's sky at the chosen hour (dome, the continent's distant relief,
+    haze), instead of the ambiance from the Lighting menu, whose intensity is the only thing that
+    still counts. Projects saved before this setting keep their ambiance.
+  - "Fog" uses the map's fog with the game's formula: denser near the ground, it takes the sky's
+    color in the viewing direction and the sunlight it scatters (orange dust on Indar, pink haze at
+    sunset on Esamir). In the distance, the scenery fades into the sky before the edge of the
+    loaded terrain. The "density" slider makes it thicker or lighter.
+  - "Sun rays" (the game's "Fog Shadows"): the sunlit haze is cut by the shadows of trees,
+    buildings and characters, within the scenery shadows area ("Scenery shadows over" setting).
+    At 1×, it is the game's rendering; above that, the air lights up more. Without fog, the air
+    alone makes the beams.
+  - **Sun halo** when low: the sky brightens around the sun at sunrise and sunset, on maps whose
+    sky provides it (`<Lens><Haze SunStr>`: Amerish, Esamir, Nexus).
+  - "Clouds, haze and ground": amount of cumulus and stratus, cloud brightness, terrain colors,
+    the haze's share of the sky light (1× everywhere: the game).
+  - On Indar, the **Personal Indar look** button applies the settings made in PlanetSideLocal
+    (brighter, warmer image, denser haze, big cumulus, more colorful ground); **As in the game**
+    removes them. Both also set the exposure and temperature of the post-processing.
+  - **Scenery lamps** (Scenery menu): the lamps, neons and spotlights that the game places on the
+    map light the ground, buildings and characters around them, mostly visible at night (the Tech
+    Plants' track under its arches, for example). The 128 closest to the camera among those
+    lighting the view count (those at the limit fade in and out), without shadows (their ranges are
+    short: 10 m median). The "strength" slider boosts or dims them; the setting is saved in the
+    project.
+  - **Plants in the wind**: trees, bushes, ferns and grass sway. Each vertex's weight comes from
+    the game (vertex color of foliage and trunks: zero at the base, up to 0.4 in the crowns; by
+    height for the ground flora's grass), the rhythm from the map's wind (`<Wind><Sway>` of its sky:
+    gusts every 90 m moving at 14 m/s on Indar, Amerish and Hossin, wider and faster on Esamir).
+    The motion is the game shaders': a 3D noise drifting in the wind. Shadows follow. The motion
+    follows the timeline (playback, photos and videos are identical). The "wind" and "wind
+    direction" sliders of the Particles menu set its strength (0: still plants) and direction,
+    even without particles.
+  - **Red beacons**: communication antennas and outpost towers have their obstruction lights,
+    read from the game's effects (`Lights_CommunicationEquip_*_red.xml`,
+    `Lights_OutpostTower_red.xml`): a red dot at the top of the mast and at the end of the arms,
+    which lights up for half a second every second and a half and grows with distance to stay
+    visible from afar (up to 800 m). When the scenery effects are shown, the game's original lights
+    play instead.
+  - **Scenery effects** (Scenery menu, checkbox): the animated effects the game plays on the map,
+    read from its files (`.fxd` and `.xml`): gravity lifts, jump pads, ammo depots, holograms,
+    Esamir's geysers and spores, the Hardline plume, Hossin's bulbs and leaves, Amerish
+    waterfalls, smoke, sparks, insects, sand and snow blown along the ground… Their lights light the
+    scene. They follow the timeline: the view, photos and videos show the same thing. The box is
+    checked for a new scenery, and unchecked in projects saved before this option, which keep
+    their look.
+  - **Glowing materials**: the holographic screens of consoles and monitor walls
+    (`BumpRigidHologram*`), plain bulbs (`SimpleEmissive`) and the grid of the Biolab tanks
+    (`GlowBlend*`) add their light instead of being lit like a matte surface; black is transparent
+    there. The panels of warpgates and of Esamir's corrupted trees (`Glow`) are opaque and dark,
+    crossed by pulses that follow the timeline, as in the game. All of them follow the intensity of
+    the emissive areas (graphics quality).
+  - **Shields**: the domes of warpgates and bases (`ForceField`) have their animated lightning and
+    their glow where they touch the scenery, and IFF doors their glass tinted in the faction's
+    color (`ForceField_planar`), as in the game's shaders. So do the VR shooting range's shield and
+    the beam of Esamir's antennas (`AdditiveGlow`). They move with the timeline, and actors added
+    to the scene get the same rendering.
+  - The scenery can be hidden or removed from the menu, and it is saved in the project.
+  - **Ambient particles** (Scenery menu > Particles): green leaves falling and twirling on Hossin,
+    sandstorm on Indar (dust clouds along the ground, grains flying in streaks, dry twigs), snow
+    on Esamir (near and far flakes, snow blown along the ground), glowing green butterflies on
+    Amerish (they flap their wings, circling a few meters above the ground, and glow at night).
+    "Auto" uses the effect of the displayed scenery's continent; an effect can also be forced,
+    even without scenery. Density, wind strength and direction, and size are adjustable; everything
+    is saved in the project.
+    - The textures are those of the game's effects (`leaves_strip_02.dds`, `Sand.dds`,
+      `leaves_desert.dds`, `snow_strip.dds`, `smoke_mist.dds`, `Bugs_Butterflies_strip.dds`), and
+      sizes and speeds follow the orders of magnitude of their `.xml`
       (`Leaves_green_HossinTreeBig_30m_loop`, `Sand_GroundCover`, `Leaves_Desert_Blowing`,
       `Snow_Blowing_01`, `Nexus_Snow_Standard_01`, `Bugs_Butterflies_01`).
-    - Les particules suivent le temps de la timeline : elles bougent pendant la lecture, sont
-      figées sur une image arrêtée, et l'export vidéo montre exactement les mêmes.
-    - Elles sont éclairées par le soleil et l'ambiance, reçoivent les ombres du décor et prennent
-      le brouillard de la carte. Elles ne savent pas ce qui est dedans ou dehors : il neige aussi
-      sous un toit (choisir « Aucune » pour une scène d'intérieur).
+    - Particles follow the timeline's time: they move during playback, are frozen on a still
+      frame, and the video export shows exactly the same ones.
+    - They are lit by the sun and the ambiance, receive the scenery's shadows and take the map's
+      fog. They do not know what is inside or outside: it also snows under a roof (choose "None"
+      for an indoor scene).
 
-  ![Feuilles sur Hossin](docs/particules_hossin.png) ![Vent de sable sur Indar](docs/particules_indar.png)
-  ![Neige sur Esamir](docs/particules_esamir.png)
+  ![Leaves on Hossin](docs/particules_hossin.png) ![Sandstorm on Indar](docs/particules_indar.png)
+  ![Snow on Esamir](docs/particules_esamir.png)
 
-  ![La Couronne, Indar](docs/decor_crown.png) ![Dans une base d'Indar](docs/decor_base.png)
-  ![Hossin jusqu'à l'horizon](docs/decor_hossin.png) ![Vue d'ensemble d'Indar](docs/carte_indar.png)
-- **Poses** : copier, coller et coller en miroir (gauche ↔ droite).
-- <a id="annuler-retablir"></a>**Annuler / rétablir**, et projets sauvegardés en `.psproj` (JSON) dans `Documents/PlanetStudio`.
-- <a id="fenetre-exporter"></a>**Fenêtre Exporter** (bouton 🎬 Exporter de la vue, ou Fichier > Exporter), dans l'esprit
-  d'Adobe Media Encoder : réglages à gauche, aperçu de la caméra de prise à droite (post-traitement
-  compris), barre de temps et transport (début, image précédente, lecture / pause, image suivante,
-  fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés d'une session à l'autre.
-  - **Format de prise de vue** : la caméra de prise a son propre format (largeur × hauteur,
-    enregistré dans le projet, 1920 × 1080 par défaut), réglé par le bouton `▭ 1920×1080` de la
-    barre 🎥 Prise ou par la section « Caméra de prise » de la fenêtre Exporter : 720p, 1080p,
-    1440p, 4K, ultra-large 21:9, cinéma 2,39:1, vertical 9:16, carré, portrait 4:5, photo 3:2, A4,
-    ou personnalisé (proportions verrouillables). Il fixe le cadre de la vue « Prise » et les
-    proportions de toutes les images ; vidéos et photos en sont un multiple (×0,5 à ×4, ou une
-    largeur libre) : par exemple vidéo ×1 en 1080p et photo ×2 en 4K, avec le même cadrage.
-  - **Onglet Vidéo** — formats : H.264 (MP4, jusqu'en 4K), AV1 (MP4, jusqu'en 8K), GIF animé,
-    séquence d'images (PNG, JPEG, TIFF, WebP, BMP, TGA) ; taille : multiple du format de prise
-    (×0,5, ×1, ×1,5, ×2, ×3, ×4) ou largeur libre ; images/s : celle
-    du projet ou 10, 12, 15, 23,976, 24, 25, 29,97, 30, 50, 59,94, 60, 119,88, 120 (l'animation est
-    rééchantillonnée, sa durée ne change pas) ; débit : CBR, VBR 1 passe, VBR 2 passes, CRF, avec
-    débit cible et débit maximal (H.264) ; plage : timeline entière, entrée / sortie (repères posés
-    sous l'aperçu, glissables, enregistrés dans le projet et visibles sur la timeline) ou
-    personnalisée.
-  - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
-    nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
-    prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.
-  - En Rust, sans ffmpeg : H.264 par OpenH264 (compilé depuis ses sources, profil High), AV1 par
-    rav1e, multiplexage MP4 écrit à la main. Le VBR 2 passes met les images de côté dans un fichier
-    temporaire à côté de la vidéo (effacé à la fin) : une passe d'analyse mesure la complexité de
-    chaque seconde, la seconde passe y répartit le débit.
+  ![The Crown, Indar](docs/decor_crown.png) ![Inside an Indar base](docs/decor_base.png)
+  ![Hossin to the horizon](docs/decor_hossin.png) ![Indar overview](docs/carte_indar.png)
+- **Poses**: copy, paste and paste mirrored (left ↔ right).
+- <a id="undo-redo"></a>**Undo / redo**, and projects saved as `.psproj` (JSON) in
+  `Documents/PlanetStudio`.
+- <a id="export-window"></a>**Export window** (🎬 Export button of the view, or File > Export), in
+  the spirit of Adobe Media Encoder: settings on the left, shot camera preview on the right
+  (post-processing included), time bar and transport (start, previous frame, play / pause, next
+  frame, end), file summary and export button at the bottom. Settings are kept from one session
+  to the next.
+  - **Shot format**: the shot camera has its own format (width × height, saved in the project,
+    1920 × 1080 by default), set with the `▭ 1920×1080` button of the 🎥 Shot bar or in the "Shot
+    camera" section of the Export window: 720p, 1080p, 1440p, 4K, ultrawide 21:9, cinema 2.39:1,
+    vertical 9:16, square, portrait 4:5, photo 3:2, A4, or custom (aspect ratio can be locked). It
+    sets the frame of the "Shot" view and the aspect ratio of every image; videos and photos are a
+    multiple of it (×0.5 to ×4, or a free width): for example a ×1 video in 1080p and a ×2 photo in
+    4K, with the same framing.
+  - **Video tab** — formats: H.264 (MP4, up to 4K), AV1 (MP4, up to 8K), animated GIF, image
+    sequence (PNG, JPEG, TIFF, WebP, BMP, TGA); size: a multiple of the shot format (×0.5, ×1,
+    ×1.5, ×2, ×3, ×4) or a free width; frames per second: the project's, or 10, 12, 15, 23.976, 24,
+    25, 29.97, 30, 50, 59.94, 60, 119.88, 120 (the animation is resampled, its length does not
+    change); bitrate: CBR, 1-pass VBR, 2-pass VBR, CRF, with target and maximum bitrate (H.264);
+    range: whole timeline, in / out (markers set under the preview, draggable, saved in the
+    project and visible on the timeline) or custom.
+  - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
+    file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
+    format (×2 by default), post-processing and render quality in the window.
+  - In Rust, without ffmpeg: H.264 with OpenH264 (built from its sources, High profile), AV1 with
+    rav1e, MP4 muxing written by hand. 2-pass VBR sets the frames aside in a temporary file next
+    to the video (deleted at the end): an analysis pass measures the complexity of each second,
+    and the second pass distributes the bitrate accordingly. ffmpeg (with GPU encoders) can be
+    used instead if you choose to download it; it is never installed silently.
 
-### Contrôles
+### Controls
 
-Le menu **Aide** ouvre une fenêtre à trois onglets : *Prise en main* (six étapes, avec les
-touches actuellement réglées), *Souris et caméras*, et *Raccourcis*, où chaque touche se change :
-clic sur la touche, puis appui sur la nouvelle (Échap annule, clic droit efface). Chaque action
-accepte deux touches ; une touche déjà prise est retirée de l'autre action. Les réglages sont
-enregistrés dans `%APPDATA%/PlanetStudio/config.json`. Les touches de déplacement sont lues par
-leur position sur le clavier (Z/Q/S/D en AZERTY = W/A/S/D en QWERTY).
+The **Help** menu opens a window with three tabs: *Getting started* (six steps, with the keys
+currently set), *Mouse and cameras*, and *Shortcuts*, where every key can be changed: click the key,
+then press the new one (Esc cancels, right click clears). Each action accepts two keys; a key already
+used is removed from the other action. The settings are saved in
+`%APPDATA%/PlanetStudio/config.json`. Movement keys are read by their position on the keyboard
+(W/A/S/D on QWERTY = Z/Q/S/D on AZERTY).
 
-La caméra se pilote comme un drone ou la caméra d'observateur d'un jeu : clic droit tenu pour
-regarder, Z/Q/S/D pour voler dans la direction du regard. Le vol accélère et freine en douceur. Le
-menu 🚁 en haut de la vue règle la vitesse, la sensibilité de la souris, l'inertie et l'inversion
-verticale (enregistrées dans la configuration).
+The camera flies like a drone or a game's spectator camera: hold the right mouse button to look
+around, and use W/A/S/D to fly in the direction you look. Flight speeds up and slows down smoothly.
+The 🚁 menu at the top of the view sets speed, mouse sensitivity, inertia and vertical inversion
+(saved in the configuration).
 
-Touches par défaut :
+Default keys (QWERTY positions):
 
-
-| Action | Contrôle |
+| Action | Control |
 |---|---|
-| Regarder autour (vol libre) | clic droit tenu (curseur caché) |
-| Voler | Z/Q/S/D (W/A/S/D en QWERTY), A/E en tenant le clic droit ou Pg.Préc/Pg.Suiv pour descendre/monter, Maj = plus vite |
-| Vitesse de vol | clic droit + molette, ou le menu 🚁 de la vue |
-| Avancer / reculer d'un cran | molette |
-| Orbite autour du point visé | Alt + clic gauche |
-| Glisser la vue | clic milieu, ou Alt + Maj + clic |
-| Lecture / pause | Espace |
-| Image précédente / suivante | Flèche gauche / droite |
-| Poser une clé | K |
-| Gizmo rotation / translation | E / W |
-| Cadrer la sélection | F |
-| Caméra de travail / de prise | C |
-| Photo par la caméra de prise | P |
-| Annuler / rétablir | Ctrl+Z / Ctrl+Y (ou Ctrl+Maj+Z) |
-| Supprimer l'acteur sélectionné | Suppr |
-| Enregistrer | Ctrl+S |
+| Look around (free flight) | right mouse button held (cursor hidden) |
+| Fly | W/A/S/D, Q/E while holding the right button or PgDn/PgUp to go down/up, Shift = faster |
+| Flight speed | right click + wheel, or the view's 🚁 menu |
+| Step forward / back | wheel |
+| Orbit around the target point | Alt + left click |
+| Pan the view | middle click, or Alt + Shift + click |
+| Play / pause | Space |
+| Previous / next frame | Left / Right arrow |
+| Set a key | K |
+| Rotation / translation gizmo | E / W |
+| Frame the selection | F |
+| Put the grid under the character | G |
+| Work / shot camera | C |
+| Photo from the shot camera | P |
+| Copy / paste pose (mirrored) | Ctrl+C / Ctrl+V (Ctrl+Shift+V) |
+| Undo / redo | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) |
+| Delete the selected actor | Del |
+| Save | Ctrl+S |
 
-## Outils en ligne de commande
+## Command-line tools
 
-`flcli` sert à explorer et extraire les assets :
+`flcli` is used to explore and extract assets:
 
 ```bash
 cargo run --release -p flcli -- list .. prowler
-cargo run --release -p flcli -- extract .. Armor_TR_Male ./extrait
+cargo run --release -p flcli -- extract .. Armor_TR_Male ./extracted
 cargo run --release -p flcli -- info .. Armor_TR_Male_HeavyAssault_Base.adr
-cargo run --release -p flcli -- obj .. Armor_TR_Male_HeavyAssault_Base.adr soldat.obj
+cargo run --release -p flcli -- obj .. Armor_TR_Male_HeavyAssault_Base.adr soldier.obj
 ```
 
-Le studio a aussi un mode de rendu sans fenêtre, utile pour les tests et les vignettes :
+The studio also has a windowless render mode, useful for tests and thumbnails:
 
 ```bash
-planet-studio --capture <dossier_jeu> sortie.png Armor_TR_Male_HeavyAssault_Base.adr Head_Male_Caucasian.adr --pose R_ELBOW=0,0,70 --yaw 30
+planet-studio --capture <game_folder> output.png Armor_TR_Male_HeavyAssault_Base.adr Head_Male_Caucasian.adr --pose R_ELBOW=0,0,70 --yaw 30
 ```
 
-Un modèle suivi de `@OS` est lié à cet os du premier modèle au lieu d'être fusionné (armes d'un MAX :
-`Armor_TR_Male_Max_Look001.adr Weapon_TR_MaxAntiInfantryLeft001.adr@L_WEAPON`).
-Pour un gros plan, `--zoom 4 --aim 0.35` rapproche la caméra et monte la visée de 35 cm.
-`--light 1,-0.3,-0.35` change la direction de la lumière (utile pour juger le relief en lumière rasante).
-`--no-shadows` coupe les ombres et `--ground-shadow 0.4` règle l'opacité de l'ombre au sol.
-`--actors-lit` empêche le décor d'ombrer les personnages (ils gardent le soleil sous les arbres).
-Qualité : `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,
-`--flora-quality basse|haute`, `--water-quality basse|haute`, `--terrain-quality basse|moyenne|haute|ultra`,
-`--shadow-quality off|low|medium|high|ultra`, `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`,
-`--ao 0.8`, `--ao-radius 0.3`, `--no-bloom` et `--no-ao` (capture : « Équilibré » sans
-suréchantillonnage par défaut), `--texture-sharpness 0.5` et `--no-bicubic`.
-Post-traitement : `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
-`--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (ou
-`--no-game-grading`, étalonnage du jeu selon l'heure), `--vignette 0.3`, `--grain 0.2`,
-`--sharpen 0.5`, `--dof auto` (ou une distance en mètres) et `--dof-blur 1.5`.
-`--sun-preset coucher` (ou `studio`, `midi`, `matin`, `nuit`) choisit un soleil prédéfini ;
-`--sun 70,20` (azimut, hauteur), `--sun-color 1,0.8,0.6` et `--sun-int 1.2` le règlent finement.
-`--light` reste prioritaire pour donner une direction brute. `--sun-key 0:midi --sun-key 90:coucher`
-anime le soleil (préréglage, ou `IMAGE:azimut,hauteur[,r,v,b[,intensité]]`) ; avec `--video`,
-chaque image a son soleil, et une image fixe prend celui de `--time` ou `--bake-frame`.
-`--amb-key 0:1 --amb-key 150:0.25` anime l'intensité d'ambiance (`IMAGE:intensité[,rotation[,r,v,b]]`,
-les trois derniers nombres donnant le fond) ; `--background 0.02,0.02,0.05` fixe le fond.
-`--ambiance esamir` (ou `studio`, `indar`, `indar-savane`, `amerish`, `nexus`, `dome`, `exterieur`) choisit l'ambiance, avec
-`--ambiance-rot 90` et `--ambiance-int 1.5`. La variable `AMBIANCE_PNG=pano.png` enregistre le
-panorama construit. `--camo defaut` (ou `aucun`, ou un nom de texture comme `Woodland_TC`) habille
-tous les personnages, avec `--camo-scale 6` et `--camo-int 0.8`. `--decal defaut` (ou `aucune`,
-ou un nom comme `Decal_AGONcyan_128`) pose une décalcomanie, avec `--decal-opacity 0.8`.
-`--decor Indar:139,-2376,250` charge le décor d'une carte autour du point (x, z) du jeu, dans un
-rayon de 250 m. `--no-flora` retire la végétation, `--no-terrain` le terrain, `--decor-ground 218.9`
-impose la hauteur du sol
-et `--decor-shadow 300` la zone ombrée. `--sky-hour 21` choisit le ciel de la carte (heure de 0 à
-24) et `--no-sky` le retire. Sans option `--sun*`, le soleil et l'ambiance suivent aussi cette
-heure. `--no-fog` retire le brouillard et `--fog-density 2` le double ; `--no-sky-light` garde
-l'ambiance de `--ambiance` au lieu de celle du ciel ; `--indar-perso` (après `--look`) applique
-l'ambiance d'Indar de PlanetSideLocal. La variable `CIEL_PNG=pano.png` enregistre l'ambiance tirée
-du ciel. `--decor-lights 0` éteint
-les lampes du décor (`--decor-lights 2` les double). `--no-effects` retire les effets animés du
-décor (`EFFETS=1` en donne la liste). `--no-sun-rays` retire les
-rayons du soleil et `--sun-rays 2` les renforce.
-`--particles neige` (ou `auto`, `aucune`, `feuilles`, `sable`, `papillons`) choisit les particules d'ambiance
-(« auto » par défaut, selon le continent du décor), avec `--particles-density 2`, `--particles-size 1.5`,
-`--wind 2` (force du vent) et `--wind-dir 90` (direction, en degrés ; 0 = +X). Elles sont prises à
-l'instant de `--bake-frame` (ou `--time`), à 30 images/s. Sans asset, seul le décor est rendu. `--eye x,y,z`,
-`--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
+Some option values are French words, as written below (`apercu`, `equilibre`, `coucher`…).
+
+- A model followed by `@BONE` is linked to that bone of the first model instead of being merged
+  (MAX weapons: `Armor_TR_Male_Max_Look001.adr Weapon_TR_MaxAntiInfantryLeft001.adr@L_WEAPON`).
+- For a close-up, `--zoom 4 --aim 0.35` brings the camera closer and raises the aim by 35 cm.
+  `--light 1,-0.3,-0.35` changes the light direction (useful to judge relief under grazing
+  light).
+- `--no-shadows` turns shadows off and `--ground-shadow 0.4` sets the ground shadow's opacity.
+  `--actors-lit` stops the scenery from shading the characters (they keep the sun under the
+  trees).
+- Quality: `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,
+  `--flora-quality basse|haute`, `--water-quality basse|haute`,
+  `--terrain-quality basse|moyenne|haute|ultra`, `--shadow-quality off|low|medium|high|ultra`,
+  `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`, `--ao 0.8`, `--ao-radius 0.3`,
+  `--no-bloom` and `--no-ao` (capture: "Balanced" without supersampling by default),
+  `--texture-sharpness 0.5` and `--no-bicubic`.
+- Post-processing: `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
+  `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (or
+  `--no-game-grading`, the game's color grading by hour), `--vignette 0.3`, `--grain 0.2`,
+  `--sharpen 0.5`, `--dof auto` (or a distance in meters) and `--dof-blur 1.5`.
+- Sun: `--sun-preset coucher` (or `studio`, `midi`, `matin`, `nuit`) picks a preset sun;
+  `--sun 70,20` (azimuth, height), `--sun-color 1,0.8,0.6` and `--sun-int 1.2` fine-tune it.
+  `--light` still wins to give a raw direction. `--sun-key 0:midi --sun-key 90:coucher` animates
+  the sun (a preset, or `FRAME:azimuth,height[,r,g,b[,intensity]]`); with `--video`, every frame
+  has its own sun, and a still image takes the one at `--time` or `--bake-frame`.
+- Ambiance: `--amb-key 0:1 --amb-key 150:0.25` animates the ambiance intensity
+  (`FRAME:intensity[,rotation[,r,g,b]]`, the last three numbers giving the background);
+  `--background 0.02,0.02,0.05` sets the background. `--ambiance esamir` (or `studio`, `indar`,
+  `indar-savane`, `amerish`, `nexus`, `dome`, `exterieur`) picks the ambiance, with
+  `--ambiance-rot 90` and `--ambiance-int 1.5`. The `AMBIANCE_PNG=pano.png` variable saves the
+  built panorama.
+- Camo and decal: `--camo defaut` (or `aucun`, or a texture name such as `Woodland_TC`) dresses
+  every character, with `--camo-scale 6` and `--camo-int 0.8`. `--decal defaut` (or `aucune`, or a
+  name such as `Decal_AGONcyan_128`) applies a decal, with `--decal-opacity 0.8`.
+- Scenery: `--decor Indar:139,-2376,250` loads a map's scenery around the game point (x, z),
+  within a 250 m radius. `--no-flora` removes vegetation, `--no-terrain` the terrain,
+  `--decor-ground 218.9` forces the ground height and `--decor-shadow 300` the shaded area.
+- Sky: `--sky-hour 21` picks the map's sky (hour from 0 to 24) and `--no-sky` removes it. Without a
+  `--sun*` option, the sun and the ambiance also follow that hour. `--no-fog` removes the fog and
+  `--fog-density 2` doubles it; `--no-sky-light` keeps the `--ambiance` ambiance instead of the
+  sky's; `--indar-perso` (after `--look`) applies PlanetSideLocal's Indar look. The
+  `CIEL_PNG=pano.png` variable saves the ambiance taken from the sky.
+- `--decor-lights 0` turns off the scenery lamps (`--decor-lights 2` doubles them).
+  `--no-effects` removes the scenery's animated effects (`EFFETS=1` lists them). `--no-sun-rays`
+  removes the sun rays and `--sun-rays 2` strengthens them.
+- Particles: `--particles neige` (or `auto`, `aucune`, `feuilles`, `sable`, `papillons`) picks the
+  ambient particles ("auto" by default, from the scenery's continent), with
+  `--particles-density 2`, `--particles-size 1.5`, `--wind 2` (wind strength) and `--wind-dir 90`
+  (direction, in degrees; 0 = +X). They are taken at the instant of `--bake-frame` (or `--time`),
+  at 30 frames/s.
+- Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
+  `--size 1280x720` set the camera and the image size.
 
 ```bash
-planet-studio --capture <dossier_jeu> crown.png --decor Indar:1098,64,300 --eye 150,90,150 --target 0,0,0
-flcli carte <dossier_jeu> Indar indar.png     # vue d'ensemble, objets en points
-flcli zone <dossier_jeu> Indar Biolab         # acteurs placés et nombre d'instances
-flcli terrain <dossier_jeu> Indar 0 0         # chunks .cnk1 autour de (0, 0), contrôle du repère
-flcli normales <dossier_jeu> Amerish 0 0      # convention des normales rangées dans les textures
-flcli melange <dossier_jeu> Indar 0 0         # cartes de mélange des écosystèmes (PNG), vérifiées par la flore
-flcli eco <dossier_jeu> Indar 15              # où pousse l’herbe verte (écosystème 15)
-flcli zone <dossier_jeu> Indar @2342,-2079,8  # acteurs ayant une instance à moins de 8 m du point
-flcli png <dossier_jeu> snow_strip.dds neige.png  # décode une texture en PNG
-flcli versions <dossier_jeu> sky_amerish.xml copies   # chaque copie d'un asset dans les archives
-flcli audit <dossier_jeu> Hossin              # acteurs, textures, effets et matériaux du décor
+planet-studio --capture <game_folder> crown.png --decor Indar:1098,64,300 --eye 150,90,150 --target 0,0,0
+flcli carte <game_folder> Indar indar.png     # overview, objects as dots
+flcli zone <game_folder> Indar Biolab         # placed actors and instance counts
+flcli terrain <game_folder> Indar 0 0         # .cnk1 chunks around (0, 0), coordinate frame check
+flcli normales <game_folder> Amerish 0 0      # convention of the normals stored in the textures
+flcli melange <game_folder> Indar 0 0         # ecosystem blend maps (PNG), checked against the flora
+flcli eco <game_folder> Indar 15              # where green grass grows (ecosystem 15)
+flcli zone <game_folder> Indar @2342,-2079,8  # actors with an instance less than 8 m from the point
+flcli png <game_folder> snow_strip.dds snow.png   # decodes a texture to PNG
+flcli versions <game_folder> sky_amerish.xml copies   # every copy of an asset in the archives
+flcli audit <game_folder> Hossin              # the scenery's actors, textures, effects and materials
 ```
 
-Animation FBX Mixamo transférée sur un soldat (ici l'image 110, à 30 i/s) :
+A Mixamo FBX animation transferred onto a soldier (here frame 110, at 30 fps):
 
 ```bash
-planet-studio --capture <dossier_jeu> sortie.png Armor_TR_Male_HeavyAssault_Base.adr Head_Male_Caucasian.adr --anim Dancing.fbx --bake-frame 110
+planet-studio --capture <game_folder> output.png Armor_TR_Male_HeavyAssault_Base.adr Head_Male_Caucasian.adr --anim Dancing.fbx --bake-frame 110
 ```
 
-Contenu d'un FBX (hiérarchie, positions de repos et en milieu d'animation) :
+Contents of an FBX (hierarchy, rest positions and mid-animation positions):
 
 ```bash
 cargo run --release -p flcli -- fbx Dancing.fbx
@@ -690,520 +714,496 @@ cargo run --release -p flcli -- fbx Dancing.fbx
 ## Architecture
 
 ```
-crates/forgelight   bibliothèque de lecture des formats du jeu
-  pack.rs           archives .pack2 (index CRC64, zlib)
-  namelist.rs       reconstruction des noms de fichiers (et noms devinés des acteurs non cités)
-  dme.rs            modèles DMOD v4 et matériaux DMAT (taille d'index : le bit de poids fort est un drapeau)
-  materials.rs      materials_3.xml (dispositions des sommets)
-  model.rs          décodage des sommets, poids et os
-  skeleton.rs       noms des os, hiérarchie, poses
-  adr.rs            acteurs (.adr)
-  morpheme.rs       réseaux Morpheme (.mrn) : squelette, tables, clips NSA
-  fbx.rs            animations de squelette FBX binaires (exports Mixamo)
-  dds.rs            textures BC1 à BC7 (couleur en sRGB, cartes _N et _S en linéaire)
-  tga.rs            images TGA (dômes d'ambiance)
-  zone.rs           cartes (.zone) : écosystèmes, objets et lumières placés, vue d'ensemble par tuiles
-  terrain.rs        terrain (.cnk1 à .cnk5) : quarts, maillage monde, hauteur en un point
-  lzham.rs          décompression LZHAM alpha (enveloppe zlib), en Rust pur
-crates/flcli        outil en ligne de commande
-crates/studio       l'éditeur (eframe/egui + wgpu)
-  render.rs         rendu skinné hors écran, MSAA 1 à 8×
-  environment.rs    ambiances : panoramas du jeu, harmoniques sphériques, reflets
-  camo.rs           camouflages : catalogue des motifs, réglages par acteur
-  decal.rs          décalcomanies : catalogue, réglages par acteur
-  skins.rs          skins des soldats : armures et casques du jeu par faction, sexe et classe
-  decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
-  sky.rs            ciel des cartes : dôme, astres et nuages du jeu selon l'heure (sky_<carte>.xml)
-  particles.rs      particules d'ambiance : effets par continent, réglages, textures
-  forcefield.wgsl   boucliers et portes IFF : shaders du jeu
-  fx/               effets animés du décor : décodeurs `.fxd` et `.xml`, tables du jeu, rendu, lumières
-  wake.rs           sillage des personnages dans l'eau du décor (relu dans la timeline)
-  app/decor_ui.rs   fenêtre de choix de la carte et du lieu
-  scene.rs          acteurs, liens, historique, format projet
-  anim.rs           pistes et interpolation
-  clips.rs          application et mélange des clips du jeu
-  retarget.rs       transfert d'une animation Mixamo sur le squelette des soldats
-  dance.rs          danses générées par cinématique inverse (IK à deux os)
-  video.rs          export MP4 : encodage H.264 (OpenH264) et AV1 (rav1e), débit, multiplexage ISO BMFF
-  export.rs         fil d'écriture des exports : MP4 1 ou 2 passes, GIF animé, images et séquences
-  app/export_ui.rs  fenêtre Exporter : onglets Vidéo / Image, aperçu, transport, repères d'entrée et de sortie
-  quality.rs        qualité graphique : réglages, préréglages, application au rendu
-  post.rs           post-traitement : occlusion ambiante, bloom, assemblage final
+crates/forgelight   library that reads the game's formats
+  pack.rs           .pack2 archives (CRC64 index, zlib)
+  namelist.rs       file name reconstruction (and guessed names of unreferenced actors)
+  dme.rs            DMOD v4 models and DMAT materials (index size: the high bit is a flag)
+  materials.rs      materials_3.xml (vertex layouts)
+  model.rs          vertex, weight and bone decoding
+  skeleton.rs       bone names, hierarchy, poses
+  adr.rs            actors (.adr)
+  morpheme.rs       Morpheme networks (.mrn): skeleton, tables, NSA clips
+  fbx.rs            binary FBX skeleton animations (Mixamo exports)
+  dds.rs            BC1 to BC7 textures (color in sRGB, _N and _S maps in linear)
+  tga.rs            TGA images (ambiance domes)
+  zone.rs           maps (.zone): ecosystems, placed objects and lights, tiled overview
+  terrain.rs        terrain (.cnk1 to .cnk5): quarters, world mesh, height at a point
+  lzham.rs          LZHAM alpha decompression (zlib wrapper), in pure Rust
+crates/flcli        command-line tool
+crates/studio       the editor (eframe/egui + wgpu)
+  render.rs         off-screen skinned rendering, MSAA 1 to 8×
+  environment.rs    ambiances: game panoramas, spherical harmonics, reflections
+  camo.rs           camos: pattern catalog, per-actor settings
+  decal.rs          decals: catalog, per-actor settings
+  skins.rs          soldier skins: the game's armors and helmets by faction, sex and class
+  decor.rs          map scenery: selection within a radius, parallel loading
+  relief.rs         scenery relief: ground under a point, steps, walls and slopes
+  walk.rs           automatic walk between two positions, with the game's cycles
+  foot_ik.rs        feet resting on the ground (two-bone leg IK, for display)
+  sky.rs            map skies: the game's dome, celestial bodies and clouds by hour (sky_<map>.xml)
+  particles.rs      ambient particles: effects by continent, settings, textures
+  forcefield.wgsl   shields and IFF doors: the game's shaders
+  fx/               the scenery's animated effects: `.fxd` and `.xml` decoders, game tables, rendering, lights
+  wake.rs           characters' wake in the scenery's water (replayed from the timeline)
+  app/decor_ui.rs   map and place selection window
+  scene.rs          actors, links, history, project format
+  anim.rs           tracks and interpolation
+  clips.rs          applying and blending the game's clips
+  retarget.rs       transferring a Mixamo animation onto the soldiers' skeleton
+  dance.rs          dances generated with inverse kinematics (two-bone IK)
+  video.rs          MP4 export: H.264 (OpenH264) and AV1 (rav1e) encoding, bitrate, ISO BMFF muxing
+  export.rs         export writing thread: 1- or 2-pass MP4, animated GIF, images and sequences
+  app/export_ui.rs  Export window: Video / Image tabs, preview, transport, in and out markers
+  quality.rs        graphics quality: settings, presets, applying them to rendering
+  post.rs           post-processing: ambient occlusion, bloom, final composite
   app.rs            interface, gizmos, timeline
 ```
 
-### Formats décodés
+### Decoded formats
 
-- **pack2** : en-tête `PAK\x01`, puis une table de 32 octets par asset. Les noms sont identifiés par
-  un CRC-64 Jones (réfléchi, init et xorout à `!0`) appliqué au nom en MAJUSCULES. Les données
-  compressées commencent par `A1B2C3D4`, suivi de la taille (big-endian) et d'un flux zlib.
-- **Hachage Jenkins one-at-a-time en arithmétique signée** : il identifie les définitions de matériau
-  (nom tel quel), ainsi que les textures et les os (nom en MAJUSCULES).
-- **DME** : la disposition des sommets vient de `materials_3.xml`. Les indices d'os sont locaux à
-  chaque draw call et sont traduits via la bone map. Les matrices de liaison inverses sont au format
-  4x3 de D3D.
-- **Squelette** : les `.dme` ne contiennent ni noms ni parents. Les noms sont retrouvés par un
-  dictionnaire de noms hachés, et la hiérarchie par des règles sur le rig humain de PS2, avec un repli
-  spatial pour les os inconnus.
+- **pack2**: a `PAK\x01` header, then a 32-byte table entry per asset. Names are identified by a
+  Jones CRC-64 (reflected, init and xorout at `!0`) applied to the UPPERCASE name. Compressed data
+  starts with `A1B2C3D4`, followed by the size (big-endian) and a zlib stream.
+- **Jenkins one-at-a-time hash in signed arithmetic**: it identifies material definitions (name
+  as is), as well as textures and bones (UPPERCASE name).
+- **DME**: the vertex layout comes from `materials_3.xml`. Bone indices are local to each draw call
+  and are translated through the bone map. Inverse bind matrices are in D3D's 4x3 format.
+- **Skeleton**: `.dme` files contain neither names nor parents. Names are recovered from a
+  dictionary of hashed names, and the hierarchy from rules on the PS2 human rig, with a spatial
+  fallback for unknown bones.
 
-- **Morpheme (.mrn)** : le fichier est un bundle d'entrées typées (1 = squelette avec noms, parents et
-  pose de liaison ; 2 = table squelette → canaux sous forme de bitset ; 13 = noms des clips ;
-  15 = clips). Les clips NSA contiennent deux sortes de canaux :
-  - des canaux constants, quantifiés sur 3×16 bits ;
-  - des canaux échantillonnés, stockés image par image : positions sur 11:11:10 bits, rotations sur
-    3×16 bits sous forme de vecteurs « tangente du quart d'angle ».
+- **Morpheme (.mrn)**: the file is a bundle of typed entries (1 = skeleton with names, parents and
+  bind pose; 2 = skeleton → channels table as a bitset; 13 = clip names; 15 = clips). NSA clips
+  hold two kinds of channels:
+  - constant channels, quantized on 3×16 bits;
+  - sampled channels, stored frame by frame: positions on 11:11:10 bits, rotations on 3×16 bits
+    as "tangent of the quarter angle" vectors.
 
-  Les clips « Additive » contiennent des écarts purs. Ils se composent en base × écart dans le repère
-  local de chaque os, ordre vérifié visuellement. Chaque canal a une moyenne (u8) et des jeux de
-  quantification partagés. Un bloc
-  « trajectoire » séparé donne le déplacement de la racine depuis le début du clip
-  (positions sur 11:11:10 bits, rotations sur 3×16 bits). La pose de liaison du
-  squelette Morpheme correspond à celle des `.dme` à 0,06° près.
+  "Additive" clips hold pure deltas. They compose as base × delta in each bone's local frame, an
+  order checked visually. Each channel has a mean (u8) and shared quantization sets. A separate
+  "trajectory" block gives the root's motion since the start of the clip (positions on 11:11:10
+  bits, rotations on 3×16 bits). The Morpheme skeleton's bind pose matches the `.dme` one within
+  0.06°.
 
-- **FBX (Mixamo)** : FBX binaire 7.x (champs d'en-tête sur 64 bits à partir de 7500, tableaux
-  zlib). On évalue chaque nœud `Model` comme le SDK FBX : T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹
-  · Soff · Sp · S · Sp⁻¹, avec les angles d'Euler dans l'ordre `RotationOrder`. Les pré-rotations ne
-  comptent que si `RotationActive` vaut 1. Les courbes sont interpolées linéairement et
-  rééchantillonnées à leur cadence, déduite des clés (en général 30 ou 60 i/s). La pose de repos
-  vient des propriétés des nœuds (la T-pose chez Mixamo), ou de la `BindPose` si le fichier en a une.
-- **Transfert Mixamo → soldat** : Mixamo est en T-pose et le soldat en A-pose, avec des axes locaux
-  différents. Chaque os du soldat est d'abord tourné pour pointer comme son équivalent Mixamo au
-  repos. Pour les mains et les doigts, la largeur de la main (index → auriculaire) fixe aussi la
-  rotation sur l'axe de l'os. On applique ensuite, image par image, la rotation monde de l'os Mixamo
-  par rapport à son repos, puis on repasse en rotations locales. Le repère du FBX est aligné sur
-  celui du soldat d'après les hanches et le cou. Les longueurs d'os restent celles du soldat. Hips
-  pilote le COG ; PELVIS, les os de torsion (`SHOULDERROLL`, `FOREARM`) et les armes suivent leur
-  parent.
-- **Textures de matériau** : le rôle des canaux a été déduit des images (le shader du jeu,
-  `Character.efb`, n'est pas dans les archives lues) :
-  - `_N` est au format DXT5nm : X dans A, Y dans G (R copie G, B est un masque). La convention est
-    celle d'OpenGL (Y vers le haut de l'image), vérifiée par le rotationnel de la carte. Les
-    sommets des personnages n'ont pas de normale mais une tangente (+u) et une binormale (−v) ;
-    `flcli info` affiche cette orientation.
-  - `_S` : R métal, G brillance (rugosité = 1 − G), B émissif, A occlusion des reflets. Le B est
-    certain (il allume exactement les LED et emblèmes). G est une brillance et non une rugosité :
-    il est plus fort sur l'œil (231) que sur la peau (189), faible sur les tissus TR (75), et
-    très fort sur la combinaison VS, satinée en jeu (240). R et A restent une interprétation PBR
-    cohérente à l'œil (lire R comme une simple intensité des reflets délave les casques peints).
-  - Le relief de détail (`_DS` + cubemap de motifs) se répète sur UV1 autant de fois que le dit le
-    paramètre flottant `-560293637` du matériau (`forgelight::slot::DETAIL_REPEAT`) : 40 sur les
-    tenues et les véhicules, 6 sur un petit objet de décor. Sans lui, un seul motif couvre tout
-    le corps et dessine de grandes taches.
+- **FBX (Mixamo)**: binary FBX 7.x (64-bit header fields from 7500 on, zlib arrays). Each `Model`
+  node is evaluated like the FBX SDK does: T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹ · Soff · Sp · S
+  · Sp⁻¹, with Euler angles in `RotationOrder` order. Pre-rotations only count if
+  `RotationActive` is 1. Curves are interpolated linearly and resampled at their rate, deduced from
+  the keys (usually 30 or 60 fps). The rest pose comes from the node properties (the T-pose at
+  Mixamo), or from the `BindPose` if the file has one.
+- **Mixamo → soldier transfer**: Mixamo is in T-pose and the soldier in A-pose, with different
+  local axes. Each soldier bone is first rotated to point like its Mixamo counterpart at rest. For
+  the hands and fingers, the hand's width (index → little finger) also sets the rotation around
+  the bone's axis. Then, frame by frame, the Mixamo bone's world rotation relative to its rest is
+  applied, and converted back to local rotations. The FBX frame is aligned with the soldier's from
+  the hips and neck. Bone lengths stay the soldier's. Hips drives the COG; PELVIS, the twist bones
+  (`SHOULDERROLL`, `FOREARM`) and weapons follow their parent.
+- **Material textures**: the role of the channels was deduced from the images (the game's shader,
+  `Character.efb`, is not in the archives that are read):
+  - `_N` is in DXT5nm format: X in A, Y in G (R copies G, B is a mask). The convention is
+    OpenGL's (Y toward the top of the image), checked with the map's curl. Character vertices have
+    no normal but a tangent (+u) and a binormal (−v); `flcli info` shows this orientation.
+  - `_S`: R metal, G gloss (roughness = 1 − G), B emissive, A reflection occlusion. B is certain
+    (it lights exactly the LEDs and emblems). G is a gloss and not a roughness: it is higher on
+    the eye (231) than on the skin (189), low on TR fabrics (75), and very high on the VS suit,
+    satin in the game (240). R and A remain a PBR interpretation that looks consistent (reading R
+    as a mere reflection intensity washes out painted helmets).
+  - The detail relief (`_DS` + pattern cubemap) repeats over UV1 as many times as the material's
+    float parameter `-560293637` says (`forgelight::slot::DETAIL_REPEAT`): 40 on outfits and
+    vehicles, 6 on a small scenery object. Without it, a single pattern covers the whole body and
+    draws large patches.
 
-- **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
-  `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
-  `-1295769314`, relief `789998085`, brillance `67211600`, choix du relief de détail (`_DS`)
-  `1716414136`, motifs de détail `-125639093`, décalcomanie `-305773271`, camouflage
-  `-1880953979` (constantes `forgelight::slot`). `flcli info` les affiche.
-- **Jeux d'UV des personnages** : UV0 pour l'atlas partagé entre classes (`_C`, `_N`, `_S`,
-  `_DS`), UV1 pour un dépliage complet du corps (le camouflage), UV2 pour la projection du
-  décalcomanie (déborde de 0..1, centrée selon `DecalTintTranslations` de l'`.adr`).
-- **Camouflage** : le masque est le canal B de `_N` (blanc sur la tenue, noir sur bottes, gants,
-  ceinture, genouillères, emblèmes, et nul sur le visage). `_DS` n'est pas un masque de
-  camouflage : son codage change d'une faction à l'autre ; il choisit sans doute le motif de
-  relief de détail. Le jeu n'a pas de liste des camouflages (objets définis côté serveur) :
-  le catalogue retient les textures nommées `*camo*` ou `*_TC`, hors décor et icônes. Le mélange
-  exact du jeu est inconnu : PlanetStudio multiplie le motif par la luminosité de `_C`
-  (rapportée à 0,2 en linéaire), ce qui garde plis et ombrage peints et assombrit le motif sur
-  une tenue sombre. L'alpha des motifs (constant à 0,41 sur les camouflages par défaut) n'est pas
-  utilisé.
-- **Décalcomanie** : le carré 0..1 de UV2 tombe sur la face extérieure des épaulières (les
-  deux côtés), et nulle part sur les casques. Tous les `.adr` lus la placent au centre
-  (`xUvLocation` = `yUvLocation` = 0,5, échelle 1, rotation 0) : ce placement n'est donc pas lu.
-  La texture se pose par son alpha. `white.dds`, qui occupe l'emplacement sur les armures VS et
-  les casques, est un carré blanc opaque : il est traité comme « pas de décalcomanie ». Le
-  catalogue retient les `Decal_*.dds`, sans les variantes 32 et 64 pixels des icônes.
-- **Ombres** : carte de profondeur 4096×4096 rendue depuis le soleil en projection
-  orthographique, recalculée à chaque image. Elle est cadrée sur les os des personnages (position
-  courante = matrice de skinning × position de repos), avec 40 cm de marge pour l'épaisseur des
-  corps. Le plan lointain va 200 m au-delà, pour que le sol reçoive l'ombre. Filtrage 3×3 pour
-  des bords doux. Contre l'« acné » d'ombre : biais de profondeur à la passe d'ombre, et décalage
-  de 1,5 texel le long de la normale géométrique tournée vers le soleil. Le sol est un carré de
-  200 m à la hauteur de la grille (y = 0), dessiné en noir avec pour alpha l'ombre reçue.
-  Avec un décor, une seconde couche de la carte (tableau de 2) reçoit le décor seul, cadrée sur
-  sa zone large ; les personnages gardent leur couche cadrée serrée (ombre nette). Le décor
-  multiplie sa couleur par `1 − opacité × (1 − ombre perso) × soleil non masqué par le décor`.
-- **Cartes (`.zone`, version 1)** : `ZONE`, version, six offsets absolus (écosystèmes, flore, murs
-  invisibles, objets, lumières, inconnu), puis la grille du terrain (tuiles de 64 m ; Indar,
-  Amerish, Esamir et Hossin font 128 × 128 tuiles, soit 8 192 m de côté). La section objets donne,
-  par acteur (`.adr`), sa distance d'affichage puis ses instances de 57 octets : position,
-  rotation et échelle (4 × f32 chacune), identifiant (u32), « pas d'ombre » (u8) et
-  multiplicateur de LOD (f32). La rotation est en radians, x = lacet (autour de Y), y = tangage,
-  z = roulis, composée comme `D3DXMatrixRotationYawPitchRoll` (Ry · Rx · Rz) ; les bâtiments
-  faits de plusieurs pièces s'assemblent bien ainsi. La lecture tombe exactement sur l'offset des
-  lumières pour toutes les cartes. Les noms des cartes ne sont dans aucun autre fichier : ils sont
-  essayés directement (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload).
-  La section lumières donne un nombre (u32), puis pour chacune : nom et nom de teinte (chaînes :
+- **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
+  `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss
+  `67211600`, detail relief choice (`_DS`) `1716414136`, detail patterns `-125639093`, decal
+  `-305773271`, camo `-1880953979` (`forgelight::slot` constants). `flcli info` shows them.
+- **Character UV sets**: UV0 for the atlas shared between classes (`_C`, `_N`, `_S`, `_DS`), UV1
+  for a full unwrap of the body (the camo), UV2 for the decal projection (goes beyond 0..1, centered
+  according to the `.adr`'s `DecalTintTranslations`).
+- **Camo**: the mask is the B channel of `_N` (white on the outfit, black on boots, gloves, belt,
+  knee pads, emblems, and zero on the face). `_DS` is not a camo mask: its encoding changes from
+  one faction to another; it probably picks the detail relief pattern. The game has no camo list
+  (objects defined server-side): the catalog keeps the textures named `*camo*` or `*_TC`, excluding
+  scenery and icons. The game's exact blend is unknown: PlanetStudio multiplies the pattern by the
+  luminance of `_C` (relative to 0.2 in linear), which keeps the painted folds and shading and
+  darkens the pattern on a dark outfit. The patterns' alpha (constant at 0.41 on default camos) is
+  not used.
+- **Decal**: the 0..1 square of UV2 falls on the outer face of the shoulder pads (both sides), and
+  nowhere on helmets. Every `.adr` read places it at the center (`xUvLocation` = `yUvLocation` =
+  0.5, scale 1, rotation 0): this placement is therefore not read. The texture is applied through
+  its alpha. `white.dds`, which fills the slot on VS armors and helmets, is an opaque white square:
+  it is treated as "no decal". The catalog keeps the `Decal_*.dds`, without the 32 and 64 pixel
+  icon variants.
+- **Shadows**: a 4096×4096 depth map rendered from the sun with an orthographic projection,
+  recomputed every frame. It is framed on the characters' bones (current position = skinning
+  matrix × rest position), with a 40 cm margin for body thickness. The far plane goes 200 m
+  beyond, so the ground receives the shadow. 3×3 filtering for soft edges. Against shadow acne:
+  depth bias in the shadow pass, and a 1.5 texel offset along the geometric normal turned toward
+  the sun. The ground is a 200 m square at grid height (y = 0), drawn in black with the received
+  shadow as alpha. With scenery, a second layer of the map (an array of 2) receives the scenery
+  alone, framed on its wide area; the characters keep their tightly framed layer (sharp shadow).
+  The scenery multiplies its color by
+  `1 − opacity × (1 − character shadow) × sun not blocked by the scenery`.
+- **Maps (`.zone`, version 1)**: `ZONE`, version, six absolute offsets (ecosystems, flora,
+  invisible walls, objects, lights, unknown), then the terrain grid (64 m tiles; Indar, Amerish,
+  Esamir and Hossin are 128 × 128 tiles, i.e. 8,192 m across). The objects section gives, per actor
+  (`.adr`), its draw distance and then its 57-byte instances: position, rotation and scale (4 × f32
+  each), identifier (u32), "no shadow" (u8) and LOD multiplier (f32). Rotation is in radians,
+  x = yaw (around Y), y = pitch, z = roll, composed like `D3DXMatrixRotationYawPitchRoll`
+  (Ry · Rx · Rz); buildings made of several pieces fit together correctly this way. Reading lands
+  exactly on the lights offset for every map. Map names are in no other file: they are tried
+  directly (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload).
+  The lights section gives a count (u32), then for each light: name and tint name (strings:
   `PointLight_…`, `White`, `WarmLight`, `Orange`, `blue_ampstationlegs`, `WarpGateBlue`…), type
-  (u16 : 1 ponctuelle, 2 projecteur), 3 octets à 0, position et rotation (4 f32 chacune, rotation
-  comme les objets ; un tangage positif pointe le projecteur vers le bas), portée (m) et un second
-  nombre lu comme l'intensité (0,12 pour un voyant, 1 pour une lampe d'arche, 2,8 à 4 pour un
-  grand projecteur), couleur (A, R, V, B), 5 octets, cône (4 f32 : angles entiers intérieur et
-  extérieur en radians, exposant ; π/4, π/3, 1 par défaut sur les ponctuelles), une chaîne vide
-  et un identifiant (u32). La lecture finit exactement sur l'offset suivant (7 166 lumières sur
-  Amerish, 4 712 ponctuelles et 2 454 projecteurs).
-  La section écosystèmes donne, pour chacun : numéro, nom, textures de détail `_cnx` (couleur,
-  normale X dans l'alpha) et `_sbny` (normale Y dans l'alpha), répétitions par tuile de 64 m,
-  force du mélange, spéculaire et lissé min/max, matériau physique (`grass`, `rockgrey`…), puis
-  ses couches de flore (densité, échelles, pente, altitudes, nom, teintes). La lecture tombe
-  exactement sur l'offset de la flore pour les quatre continents.
-- **Vue d'ensemble** : `<carte>_Tile_<a>_<b>_LOD<n>.dds`, tuiles de couleur du terrain (256 px),
-  LOD 0 = 256 m … LOD 3 = 2 048 m. `a` suit le z du monde et `b` le x ; dans une tuile, les
-  colonnes suivent z et les lignes x croissant (la ligne 0 au x minimal). Ce repère a été vérifié
-  en superposant les objets de la carte aux bâtiments peints sur les tuiles.
-- **Textures des décors** : sur les matériaux `Structure`, la liste des textures contient aussi
-  des textures de détail (`Shared_MetalSurface_*_C.dds`) ; la couleur, le relief et la brillance
-  sont donc pris dans leur emplacement (mêmes hash que les personnages) avant de deviner par le
-  nom. Les textures du décor sont limitées à 1 024 px (mips supérieurs ignorés).
-- **Palettes imposées** (`PALETTE_OVERRIDES` dans `forgelight/src/lib.rs`) : PlanetStudio lit les
-  matériaux intégrés au `.dme` et ignore le `paletteName` des `.adr`. Une table remplace les
-  textures de certains matériaux par celles d'un `.dma`, en gardant leur définition (donc la
-  disposition des sommets). Seul cas : les nervures du dôme du Biolab
-  (`FacilityBioLab_Shield2_LOD0.dme`, matériau 0). Le jeu les habille d'Auraxium (`gold.dds`,
-  shader `Auraxium.efb`), ce qui donne des bandes jaunes mates faute de ce shader. On reprend
-  l'ancienne palette `Shield2_LOD0.dma`, en métal gris des bâtiments (`FacilityBuildings_C/N/S`).
-  Sa coque n'est pas reprise : la texture intérieure y fait des taches turquoise.
-- **Décors du Biolab** (`forgelight/src/lib.rs`, `load_dme`) : plusieurs modèles ont gardé des
-  textures enneigées d'Esamir (variante d'alias « Default1 », sans doute un reste d'Auraxmas :
-  il existe un `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Hors d'Esamir, une couleur `Esamir_*` dont
-  le relief appartient à une autre famille est remplacée par la couleur assortie au relief
-  (`FacilityBioLab_Dirt_C`, `MutatedTrees_Bark_C`), et une texture `Esamir_*` qui a une
-  variante `_NoSnow` prend celle-ci (lierre). Les feuilles des grands arbres
-  (`Flora_TallTree_01`) n'ont pas de couleur propre : la forme est le canal B de
-  `TallTree_Leaves_S` et la couleur vient des teintes du `.adr` (violet, jaune). Le studio compose
-  donc `TallTree_Leaves_C.dds` (`MASKED_FOLIAGE`) ; les nuances sont une approximation. Les
-  maillages `Invisible` ou `OcclusionModel` (volumes de collision, qui faisaient des plaques
-  grises sous les arbres mutants) et `Designer` sans texture ou peints de la couleur de
-  remplissage `medium_slate_blue.dds` (occluders des bâtiments de cour
-  `Common_Structures_CourtyardBuilding_A_Occluder*`, qui bouchaient les fenêtres d'un panneau
-  lavande) ne sont pas dessinés.
-- **Ciel (`sky_<carte>.xml`)** : absent de la namelist, retrouvé par son nom. La section `<Dome>`
-  liste par heure la texture du dôme (`sky_Indar_Dome_1200.tga`…, 128 × 256, équirectangulaire :
-  zénith en haut, horizon au milieu). Hossin et VR reprennent les dômes d'Indar ;
-  Esamir a les siens. Sans fichier (quickload), le ciel d'Indar sert de repli.
-  **Amerish** : la table des terrains (`ObjectTerrainData`) cite `sky_amerish.xml`, un ancien
-  ciel (dômes d'Indar, brouillard gris-blanc dense, étalonnage neutre) qui délavait tout le
-  décor. Le jeu live affiche en fait un ciel de `data_x64_0.pack2` au nom inconnu (hash
-  `0x3490E7B6CF249CF5`, identique à `sky_searhus.xml`) : dômes `sky_amerish_dome_*`, lune et
-  étoiles de `amerish_starfield.xml`, tables `amerish_colorkey_*` (sarcelle la nuit, rouge
-  écrasé), pas de brouillard le jour et un voile léger (1 575 m, 0,25). Les captures de nuit
-  du jeu (grosse lune bleutée à cratères, ombres sarcelle) n'existent qu'avec lui ; le studio le
-  charge pour Amerish. Son cycle est décalé de 12 h (lune haute à 12 h du fichier, soleil à
-  0 h) : l'heure du studio y est avancée de 12 h, si bien que 13 h reste le plein jour.
-  Sa nuit est calée sur des captures du jeu live : le sol éclairé par la lune y correspondait,
-  mais le ciel sortait bien plus clair. Dans le jeu, le haut du ciel n'est que le noir relevé en
-  sarcelle par `amerish_colorkey_night` : le dôme, son horizon (brouillard, voile), les nuages et
-  l'air éclairé (rayons) sont donc ramenés à ×0,1 en pleine nuit, les astres (lune, étoiles) à
-  ×0,4, en proportion de la force de la lune (×1 au soleil de midi). Le bas du dôme n'est
-  ramené qu'à ×0,5 (dégradé jusqu'à 37° de hauteur, brouillard lointain compris) : la lueur
-  sarcelle au-dessus des crêtes, plus claire que le zénith, comme dans le jeu. Avant/après, ciel
-  (20, 84, 130) → (3, 42, 76) pour (0, 35, 67) dans le jeu, lune (73, 188, 221) →
-  (55, 170, 206) pour (70, 161, 194). La texture du disque (`esamir_planets.dds`) est presque
-  unie (211 à 222 en sRGB) alors que la lune du jeu montre des cratères bien marqués : son
-  contraste est accentué (exposant 6 autour de la valeur médiane), ce qui donne l'écart des
-  captures entre taches et fond (vert de 149 à 190, 136 à 185 dans le jeu).
-  Les fonds d'étoiles sont toujours dessinés derrière les autres astres (Amerish et Nexus leur
-  donnent `Depth` −2, ce qui les aurait mis devant la lune), et la nuit le disque de la lune cache
-  le ciel derrière lui comme les planètes.
-  `<SunLight>` donne la lumière par heure (`Direction` : `Heading`, `Pitch` ; `Color` : RVB et
-  `Brightness`, environ 12 à 14 en plein jour, 2 à 5 la nuit). `<Fog>` donne la couleur, la
-  densité par mètre qui décroît au-dessus d'un plancher (`Distribution` : `Density`, `Gradient`,
-  `Floor`) et la distance où tout se fond dans le ciel (`FadeRange`). Les
-  valeurs sont interpolées entre les heures (le cap par le plus court chemin).
-  Le brouillard suit le shader `fog` du jeu, désassemblé pour PlanetSideLocal : sa couleur vient
-  d'une sonde du ciel (dôme, relief `<Probe>`, brume elle-même, voir `environment::from_sky`) et
-  du soleil diffusé. Ce shader ne lit ni `Range` ni le voile `<Haze>` de `<Post>` : le studio ne
-  s'en sert plus. Une différence avec le jeu : l'alpha des dômes, un exposant HDR
-  (`2^(16 a − 8)`), n'est pas appliqué. Le ciel garde la luminosité de sa texture : plus
-  sombre qu'en jeu à midi sur Indar, Amerish et Hossin, plus claire la nuit.
-  La section `<Post>` donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
-  du jeu » (post-traitement) :
-  - `<Exposure WhitePoint>` : 11,3 en plein jour sur Indar, 4,8 à l'aube et au coucher, 4,5 la
-    nuit. Comme dans le jeu (ses shaders d'éclairage divisent la lumière par `g_whitePoint`),
-    le studio divise la lumière par ce point blanc, une fois ramenée aux unités du jeu (une
-    intensité 1 du studio vaut 12). Il applique ensuite la courbe du `tonemap.fx` du jeu. Elle
-    porte sur le logarithme de la luminance, `x = 0,4 log2 L`, et vaut
-    `0,5 + 0,5 x / (1 + |x|^p)^(1/p)`, avec p = 3 dans les ombres et 4,5 dans les lumières. La
-    teinte est gardée ; au-dessus du gris, les couleurs chaudes glissent vers le jaune, puis
-    vers le blanc avec x². Le point blanc fait donc office d'exposition : bas la nuit, il
-    éclaircit l'image.
-  - `<ColorGrading>` : tables `colorkey` par heure (RGB, 256 × 16 : x = tranche de bleu × 16 +
-    rouge, y = vert), mêlées entre deux clés. Sur Indar, `colorkey_mildcontrast.tga` de 8 h à
-    19 h 30 (courbe en S légère : −0,04 dans les ombres, +0,02 dans les lumières) et
-    `colorkey_identity.tga` la nuit ; Amerish, Esamir, Hossin et Nexus ont leurs tables
-    d'aube, de midi, de coucher et de nuit. Lues en trilinéaire sur l'image encodée sRGB.
+  (u16: 1 point, 2 spot), 3 zero bytes, position and rotation (4 f32 each, rotation like the
+  objects; a positive pitch points the spotlight down), range (m) and a second number read as the
+  intensity (0.12 for an indicator light, 1 for an arch lamp, 2.8 to 4 for a big spotlight), color
+  (A, R, G, B), 5 bytes, cone (4 f32: full inner and outer angles in radians, exponent; π/4, π/3, 1
+  by default on point lights), an empty string and an identifier (u32). Reading ends exactly on
+  the next offset (7,166 lights on Amerish, 4,712 point lights and 2,454 spotlights).
+  The ecosystems section gives, for each one: number, name, `_cnx` detail textures (color, normal X
+  in alpha) and `_sbny` (normal Y in alpha), repeats per 64 m tile, blend strength, specular and
+  min/max smoothness, physical material (`grass`, `rockgrey`…), then its flora layers (density,
+  scales, slope, altitudes, name, tints). Reading lands exactly on the flora offset for the four
+  continents.
+- **Overview**: `<map>_Tile_<a>_<b>_LOD<n>.dds`, the terrain's color tiles (256 px), LOD 0 = 256 m
+  … LOD 3 = 2,048 m. `a` follows world z and `b` world x; within a tile, columns follow z and rows
+  increasing x (row 0 at minimum x). This frame was checked by overlaying the map's objects on the
+  buildings painted on the tiles.
+- **Scenery textures**: on `Structure` materials, the texture list also contains detail textures
+  (`Shared_MetalSurface_*_C.dds`); color, relief and gloss are therefore taken from their slot
+  (same hashes as the characters) before guessing from the name. Scenery textures are capped at
+  1,024 px (higher mips ignored).
+- **Forced palettes** (`PALETTE_OVERRIDES` in `forgelight/src/lib.rs`): PlanetStudio reads the
+  materials embedded in the `.dme` and ignores the `.adr`'s `paletteName`. A table replaces the
+  textures of some materials with those of a `.dma`, keeping their definition (and so the vertex
+  layout). Only case: the ribs of the Biolab dome (`FacilityBioLab_Shield2_LOD0.dme`, material 0).
+  The game dresses them in Auraxium (`gold.dds`, `Auraxium.efb` shader), which gives matte yellow
+  stripes without that shader. The older `Shield2_LOD0.dma` palette is used instead, in the
+  buildings' grey metal (`FacilityBuildings_C/N/S`). Its hull is not taken over: the inner texture
+  makes turquoise patches there.
+- **Biolab scenery** (`forgelight/src/lib.rs`, `load_dme`): several models kept Esamir's snowy
+  textures (alias variant "Default1", probably a leftover from Auraxmas: there is a
+  `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Outside Esamir, an `Esamir_*` color whose relief belongs to
+  another family is replaced by the color matching the relief (`FacilityBioLab_Dirt_C`,
+  `MutatedTrees_Bark_C`), and an `Esamir_*` texture that has a `_NoSnow` variant takes that one
+  (ivy). The leaves of the big trees (`Flora_TallTree_01`) have no color of their own: the shape is
+  the B channel of `TallTree_Leaves_S` and the color comes from the `.adr`'s tints (purple,
+  yellow). The studio therefore composes `TallTree_Leaves_C.dds` (`MASKED_FOLIAGE`); the shades are
+  an approximation. `Invisible` or `OcclusionModel` meshes (collision volumes, which made grey
+  slabs under the mutant trees) and `Designer` meshes with no texture or painted with the
+  `medium_slate_blue.dds` filler color (occluders of the courtyard buildings
+  `Common_Structures_CourtyardBuilding_A_Occluder*`, which blocked the windows with a lavender
+  panel) are not drawn.
+- **Sky (`sky_<map>.xml`)**: missing from the namelist, found by its name. The `<Dome>` section
+  lists the dome texture by hour (`sky_Indar_Dome_1200.tga`…, 128 × 256, equirectangular: zenith at
+  the top, horizon in the middle). Hossin and VR reuse Indar's domes; Esamir has its own. Without a
+  file (quickload), Indar's sky is the fallback.
+  **Amerish**: the terrain table (`ObjectTerrainData`) cites `sky_amerish.xml`, an old sky (Indar's
+  domes, dense grey-white fog, neutral color grading) that washed out the whole scenery. The live
+  game actually shows a sky from `data_x64_0.pack2` with an unknown name (hash
+  `0x3490E7B6CF249CF5`, identical to `sky_searhus.xml`): `sky_amerish_dome_*` domes, moon and stars
+  from `amerish_starfield.xml`, `amerish_colorkey_*` tables (teal at night, crushed red), no fog in
+  daytime and a light veil (1,575 m, 0.25). The game's night captures (big bluish cratered moon,
+  teal shadows) only exist with it; the studio loads it for Amerish. Its cycle is shifted by 12 h
+  (moon high at the file's 12:00, sun at 0:00): the studio's hour is moved forward by 12 h there,
+  so 13:00 stays full day.
+  Its night is matched on captures from the live game: the moonlit ground matched, but the sky came
+  out much brighter. In the game, the top of the sky is only black raised to teal by
+  `amerish_colorkey_night`: the dome, its horizon (fog, veil), the clouds and the lit air (rays) are
+  therefore brought down to ×0.1 at full night, the celestial bodies (moon, stars) to ×0.4, in
+  proportion to the moon's strength (×1 with the noon sun). The bottom of the dome is only brought
+  down to ×0.5 (gradient up to 37° of height, distant fog included): the teal glow above the
+  ridges, brighter than the zenith, as in the game. Before/after, sky (20, 84, 130) → (3, 42, 76)
+  for (0, 35, 67) in the game, moon (73, 188, 221) → (55, 170, 206) for (70, 161, 194). The disc
+  texture (`esamir_planets.dds`) is almost flat (211 to 222 in sRGB) while the game's moon shows
+  well-marked craters: its contrast is boosted (exponent 6 around the median value), which gives
+  the captures' gap between spots and background (green from 149 to 190, 136 to 185 in the game).
+  Star fields are always drawn behind the other celestial bodies (Amerish and Nexus give them
+  `Depth` −2, which would have put them in front of the moon), and at night the moon's disc hides
+  the sky behind it like the planets do.
+  `<SunLight>` gives the light by hour (`Direction`: `Heading`, `Pitch`; `Color`: RGB and
+  `Brightness`, about 12 to 14 in full day, 2 to 5 at night). `<Fog>` gives the color, the density
+  per meter decreasing above a floor (`Distribution`: `Density`, `Gradient`, `Floor`) and the
+  distance at which everything fades into the sky (`FadeRange`). Values are interpolated between
+  hours (the heading the shortest way).
+  The fog follows the game's `fog` shader, disassembled for PlanetSideLocal: its color comes from a
+  sky probe (dome, `<Probe>` relief, the haze itself, see `environment::from_sky`) and from the
+  scattered sun. That shader reads neither `Range` nor the `<Haze>` veil of `<Post>`: the studio no
+  longer uses them. One difference with the game: the domes' alpha, an HDR exponent
+  (`2^(16 a − 8)`), is not applied. The sky keeps its texture's brightness: darker than in the game
+  at noon on Indar, Amerish and Hossin, brighter at night.
+  The `<Post>` section gives the exposure and color grading, which the studio applies with "Game
+  color grading" (post-processing):
+  - `<Exposure WhitePoint>`: 11.3 in full day on Indar, 4.8 at dawn and sunset, 4.5 at night. As in
+    the game (its lighting shaders divide the light by `g_whitePoint`), the studio divides the
+    light by this white point, once brought back to game units (a studio intensity of 1 is 12).
+    It then applies the curve of the game's `tonemap.fx`. It works on the logarithm of the
+    luminance, `x = 0.4 log2 L`, and is `0.5 + 0.5 x / (1 + |x|^p)^(1/p)`, with p = 3 in the shadows
+    and 4.5 in the highlights. Hue is kept; above grey, warm colors slide toward yellow, then toward
+    white with x². The white point therefore acts as the exposure: low at night, it brightens the
+    image.
+  - `<ColorGrading>`: `colorkey` tables by hour (RGB, 256 × 16: x = blue slice × 16 + red,
+    y = green), blended between two keys. On Indar, `colorkey_mildcontrast.tga` from 8:00 to 19:30
+    (a light S-curve: −0.04 in the shadows, +0.02 in the highlights) and `colorkey_identity.tga` at
+    night; Amerish, Esamir, Hossin and Nexus have their dawn, noon, sunset and night tables. Read
+    trilinearly on the sRGB-encoded image.
 
-  Le bloom, l'occlusion et les reflets de l'objectif (`<Lens>`) de cette section ne sont pas lus.
-  La saleté de l'objectif de `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise` : disques flous
-  et granuleux, éclairés par le bloom) est reproduite par le réglage « Saleté de l'objectif »
-  du post-traitement, avec les valeurs d'Indar (les mêmes sur tous les continents, à l'intensité
-  près), sans lire le fichier.
-  `<Dome>` donne aussi, par clé, une correction d'exposition du dôme (`EvComp`) : −2 IL à 7 h,
-  +1,2 IL à 13 h, +2 IL à 21 h sur Indar. Le studio l'interpole entre les clés et l'applique au
-  dôme, à son horizon (brouillard, voile) et à ses reflets, relativement à 0,9 IL (ciel de midi
-  ×1,23, du coucher ×2,1) : sans elle, le ciel du coucher (`sky_Indar_Dome_1600.tga`) restait
-  violet sombre. Esamir et Nexus ont une autre échelle (5,5 et 4,3 IL à 13 h, pour des dômes
-  pas plus sombres que celui d'Indar) : prise telle quelle, elle rendait le ciel d'Esamir 24 fois
-  plus lumineux et noyait le décor dans un brouillard blanc. Le studio décale l'échelle de ces
-  cartes pour que leur `EvComp` de 13 h vaille celui d'Indar (1,2), en gardant les écarts entre
-  heures. Le jeu fond sans doute les dômes l'un dans l'autre ; le studio passe d'un dôme
-  au suivant à l'heure de la clé (à 20 h 45 sur Indar, encore le dôme bleu de midi).
-  `<Includes>` cite deux fichiers partagés entre cartes (Hossin, Oshur, le tutoriel et la VR
-  reprennent les étoiles d'Indar ; Amerish, Esamir, Koltyr et Nexus ont les leurs) :
-  - `<carte>_starfield.xml`, `<Satellites>` : chaque astre est un carré texturé (case `UVs` d'un
-    atlas comme `esamir_planets.dds`) dans la direction `Orientation` (`Yaw` = cap, `Pitch` =
-    hauteur, même repère que le soleil), de largeur `Size` en tangente de l'angle (0,075 pour le
-    soleil, 0,65 à 0,85 pour la grosse planète), teinté par `Color` × `Brightness` (ramenée à 12
-    = couleur telle quelle). `<Sun/>` marque le soleil ; `Depth` donne l'ordre de dessin. Les
-    fonds d'étoiles (`indar_starfield01.dds`, `Size` 3, texture répétée 8 fois) sont ajoutés au
-    ciel, avec une luminosité au carré pour qu'ils s'éteignent le jour (le jeu les noie dans
-    l'exposition du ciel clair, que le studio ne reproduit pas). Les planètes aussi s'ajoutent
-    au ciel : la lumière de l'atmosphère est devant elles, si bien qu'en plein jour elles sont
-    pâles et jamais plus sombres que le ciel (la grosse planète d'Indar, basse sur l'horizon toute
-    la journée, faisait sinon un dôme noir). Elles ne cachent le fond qu'à la tombée de la nuit,
-    d'autant plus que le soleil est faible ;
-  - `<carte>_Clouds.xml`, `<Clouds>` : `DensityTexture` (`sky_<carte>_clouds.dds`) contient trois
-    formes de cumulus (R, G, B) et un voile de stratus (A), mêlés par `TextureDensityWeights`, avec
-    `CumulusContrast` (exposant), `CumulusTiling` et `StratusTiling` (répétitions),
-    `CumulusScroll` (défilement) et `Color`. Le studio projette la texture sur un plafond plat,
-    la lit en bicubique (sinon le contraste fait ressortir la grille de ses pixels, très
-    agrandis), et éclaire les nuages par le soleil courant. `SilverLining` et les réglages
-    d'animation interne (`CumulusAnimation*`) ne sont pas repris.
-- **Terrain (`<carte>_<a>_<b>.cnk<n>`)** : en-tête `CNK<n>`, version, taille décompressée,
-  taille compressée, puis un flux compressé. Ce flux est du **LZHAM alpha 8** (2012) dans une
-  enveloppe zlib : `5E D1` = méthode 14 (LZHAM), fenêtre de 2^20 octets, somme de contrôle %31
-  juste. La version 1.0 de LZHAM (2015) n'est pas compatible. Viennent ensuite 2 bits de
-  configuration (`00` : codes de Huffman, mise à jour normale des tables), puis les blocs.
-  `lzham.rs` traduit le décodeur de référence (codeur arithmétique binaire sur 11 bits, codes
-  préfixes quasi adaptatifs, 64 tables de littéraux selon les deux octets précédents) ; la somme
-  Adler-32 finale est vérifiée. Un chunk de 3 Mo se décompresse en 20 ms environ.
+  The bloom, occlusion and lens flares (`<Lens>`) of this section are not read. The lens dirt of
+  `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise`: blurry, grainy discs lit by the bloom) is
+  reproduced by the "Lens dirt" post-processing setting, with Indar's values (the same on every
+  continent, apart from the intensity), without reading the file.
+  `<Dome>` also gives, per key, a dome exposure correction (`EvComp`): −2 EV at 7:00, +1.2 EV at
+  13:00, +2 EV at 21:00 on Indar. The studio interpolates it between keys and applies it to the
+  dome, its horizon (fog, veil) and its reflections, relative to 0.9 EV (noon sky ×1.23, sunset sky
+  ×2.1): without it, the sunset sky (`sky_Indar_Dome_1600.tga`) stayed dark purple. Esamir and Nexus
+  use another scale (5.5 and 4.3 EV at 13:00, for domes no darker than Indar's): taken as is, it
+  made Esamir's sky 24 times brighter and drowned the scenery in white fog. The studio shifts these
+  maps' scale so that their 13:00 `EvComp` equals Indar's (1.2), keeping the gaps between hours.
+  The game probably cross-fades the domes; the studio switches from one dome to the next at the
+  key's hour (at 20:45 on Indar, still the blue noon dome).
+  `<Includes>` cites two files shared between maps (Hossin, Oshur, the tutorial and VR reuse
+  Indar's stars; Amerish, Esamir, Koltyr and Nexus have their own):
+  - `<map>_starfield.xml`, `<Satellites>`: each celestial body is a textured square (a `UVs` cell
+    of an atlas such as `esamir_planets.dds`) in the `Orientation` direction (`Yaw` = heading,
+    `Pitch` = height, same frame as the sun), `Size` wide as the tangent of the angle (0.075 for
+    the sun, 0.65 to 0.85 for the big planet), tinted by `Color` × `Brightness` (brought back so
+    that 12 = color as is). `<Sun/>` marks the sun; `Depth` gives the draw order. Star fields
+    (`indar_starfield01.dds`, `Size` 3, texture repeated 8 times) are added to the sky, with a
+    squared brightness so they fade out in daytime (the game drowns them in the bright sky's
+    exposure, which the studio does not reproduce). Planets are also added to the sky: the
+    atmosphere's light is in front of them, so in full day they are pale and never darker than the
+    sky (Indar's big planet, low on the horizon all day long, otherwise made a black dome). They
+    only hide the background at nightfall, more so as the sun gets weaker;
+  - `<map>_Clouds.xml`, `<Clouds>`: `DensityTexture` (`sky_<map>_clouds.dds`) holds three cumulus
+    shapes (R, G, B) and a stratus veil (A), blended by `TextureDensityWeights`, with
+    `CumulusContrast` (exponent), `CumulusTiling` and `StratusTiling` (repeats), `CumulusScroll`
+    (scrolling) and `Color`. The studio projects the texture onto a flat ceiling, reads it
+    bicubically (otherwise the contrast brings out the grid of its very enlarged pixels), and lights
+    the clouds with the current sun. `SilverLining` and the internal animation settings
+    (`CumulusAnimation*`) are not used.
+- **Terrain (`<map>_<a>_<b>.cnk<n>`)**: a `CNK<n>` header, version, decompressed size, compressed
+  size, then a compressed stream. That stream is **LZHAM alpha 8** (2012) inside a zlib wrapper:
+  `5E D1` = method 14 (LZHAM), a 2^20-byte window, correct %31 checksum. LZHAM version 1.0 (2015)
+  is not compatible. Then come 2 configuration bits (`00`: Huffman codes, normal table updates),
+  then the blocks. `lzham.rs` translates the reference decoder (11-bit binary arithmetic coder,
+  quasi-adaptive prefix codes, 64 literal tables based on the two previous bytes); the final
+  Adler-32 checksum is verified. A 3 MB chunk decompresses in about 20 ms.
 
-  Une fois décompressé (niveaux 1 à 5), le chunk contient :
-  - 4 textures, une par quart : couleur (`ColorNX`, DDS 512 px, normale X du monde dans l'alpha),
-    spéculaire (`SpecNY`, normale Z du monde dans l'alpha ; `flcli normales` : cos moyen 0,96 à
-    0,99 avec les normales du maillage) et 4 petits blocs : les numéros des écosystèmes présents
-    sur chaque tuile de 64 m du quart. Faute de carte de mélange (voir `.cnk0`), le studio y prend, par quart, l'écosystème de sol et celui
-    de roche les plus présents (les premiers de chaque liste comptent davantage) ;
-  - une grille de hauteurs (4 × 65 × 65) ;
-  - des indices (u16), des sommets de 12 octets (x, y de 0 à 64 dans le quart, hauteur lointaine
-    et proche en 1/32 m, couleur) et un lot de rendu par quart.
+  Once decompressed (levels 1 to 5), the chunk contains:
+  - 4 textures, one per quarter: color (`ColorNX`, 512 px DDS, world normal X in alpha), specular
+    (`SpecNY`, world normal Z in alpha; `flcli normales`: mean cos 0.96 to 0.99 with the mesh
+    normals) and 4 small blocks: the numbers of the ecosystems present on each 64 m tile of the
+    quarter. Without a blend map (see `.cnk0`), the studio takes from them, per quarter, the most
+    common ground and rock ecosystems (the first ones of each list count more);
+  - a height grid (4 × 65 × 65);
+  - indices (u16), 12-byte vertices (x, y from 0 to 64 in the quarter, far and near height in
+    1/32 m, color) and one draw batch per quarter.
 
-  Un chunk de niveau n couvre 4 · 2^(n-1) tuiles de 64 m, avec un sommet tous les 2^n m. Le
-  repère a été trouvé en essayant toutes les combinaisons (axes, ordre des quarts, sens) et en
-  gardant celle où arbustes et rochers tombent sur le sol (`flcli terrain` : écart médian de
-  0,9 m sur Indar, 1,25 m sur Hossin, contre 2,7 m et plus pour les autres combinaisons).
-  - Dans le nom, `a` suit le z du monde et `b` le x.
-  - Le quart 0 est au coin minimal, le 1 vers +z, le 2 vers +x, le 3 vers +x +z.
-  - Dans un quart, x et y des sommets suivent x et z du monde.
+  A level n chunk covers 4 · 2^(n-1) tiles of 64 m, with one vertex every 2^n m. The frame was
+  found by trying every combination (axes, quarter order, direction) and keeping the one where
+  shrubs and rocks land on the ground (`flcli terrain`: median gap of 0.9 m on Indar, 1.25 m on
+  Hossin, against 2.7 m and more for the other combinations).
+  - In the name, `a` follows world z and `b` world x.
+  - Quarter 0 is at the minimum corner, 1 toward +z, 2 toward +x, 3 toward +x +z.
+  - Within a quarter, the vertices' x and y follow world x and z.
 
-  Le studio découpe le terrain en cellules de 512 m. Chaque cellule vient entièrement du `.cnk1`
-  (dans le rayon) ou du `.cnk3` (au-delà), sans recouvrement. Le `.cnk0` sert à la flore du
-  sol (voir plus bas).
-  Pour que les quarts de 128 m ne se voient pas :
-  - chaque quart a sa propre texture, lue sans boucler (`ClampToEdge`) : en répétition, le
-    filtrage mêlait le bord opposé de la texture et traçait une fine ligne sombre sur chaque bord ;
-  - une jupe verticale (12 m sous les quarts proches, 40 m sous les lointains) pend sous les
-    arêtes de bord : le terrain proche (un sommet tous les 2 m) et le lointain (8 m) ne tombent
-    pas l'un sur l'autre, et le ciel passait par les fissures ;
-  - les normales des sommets communs à deux quarts sont moyennées ;
-  - le détail des écosystèmes s'estompe près des bords dont le voisin a un autre détail.
-- **Flore du sol (`<carte>_<a>_<b>.cnk0`)** : même enveloppe que les autres chunks (`CNK0`,
-  LZHAM alpha), 4 × 4 tuiles de 64 m. Les plantes y sont déjà placées par le jeu (34,6 millions
-  sur Hossin, 55 millions sur Amerish). Contenu décompressé :
-  - 16 tuiles : rang x, y (absolus, en tuiles : x suit le z du monde, y le x), deux u32, puis
-    leurs écosystèmes (numéro, puis une liste de plantes par couche de flore de l'écosystème),
-    un index, une image DDS (mélange des écosystèmes, voir plus bas) et un dernier bloc (la liste
-    des écosystèmes, dans un autre ordre, non utilisée) ;
-  - un maillage fin du terrain : sommets par côté, grille de hauteurs (4 octets par point),
-    indices (u16), sommets de 16 octets (x, z de 0 à 64 dans la tuile, hauteur lointaine et
-    proche en 1/32 m, 8 octets) et un lot de rendu par tuile (jusqu'à 5 120 triangles).
-  - Une plante = position compactée (u32) + teinte (octets B, V, R, A, comme une couleur
-    Direct3D). Bits 0 à 13 : le triangle de la tuile ; bits 14 à 22 et 23 à 31 : coordonnées
-    barycentriques sur 512 (leurs histogrammes décroissent en ligne droite et sont corrélés à
-    −0,5 : u + v ≤ 1). `flcli flore` vérifie le repère contre le `.cnk1` : écart médian 0,00 m
-    sur Hossin (3,3 m à 90 % avec les axes échangés) ; les nénuphars, limités à 0 à 4 m
-    d'altitude, y tombent tous sauf 14 sur 1,76 million.
-  - Le `.zone` donne, par écosystème, ses couches (densité, échelle min/max, pente, altitude,
-    alpha min, nom de la plante, teintes) et, dans sa section flore, le modèle (`.dme`) et la
-    texture de chaque plante. Le jeu tire le cap et l'échelle de chaque plante ; le studio les
-    tire de sa valeur compactée (stable d'un chargement à l'autre), dans les bornes de la couche.
-  - **Carte de mélange** d'une tuile : DXT5 (DXT1 quand la tuile a quatre écosystèmes ou moins),
-    64 px pour 64 m. L'écosystème 0 de la liste de la tuile fait le fond ; R, V, B, A sont la
-    présence des écosystèmes 1 à 4, peints l'un sur l'autre dans cet ordre (canaux sans
-    écosystème à 0 ; l'alpha d'une DXT1 vaut 255). Les lignes suivent le x du monde, les colonnes
-    le z. Vérifié avec la flore (`flcli melange`) : sous les plantes d'un écosystème, son canal
-    vaut environ 230 sur 255 et les autres restent bas (herbe verte : A ≈ 150 ; roche : B ≈ 200).
-    Le studio assemble les quatre tuiles d'un quart de 128 m en une carte de 128 px, lue sans
-    déborder d'une tuile sur l'autre (les canaux n'y désignent pas les mêmes écosystèmes), et
-    range les détails de tous les écosystèmes employés dans deux tableaux de textures (couleur
-    rapportée à sa moyenne et hauteur de mélange ; relief).
-  - Matériau `FloraModel` : couleur (atlas) multipliée par la teinte de la plante là où le masque
-    `_TM` est blanc. La teinte passe au GPU dans la ligne w (inutilisée) de la matrice de
-    l'instance.
-- **Anticrénelage** :
-  - MSAA : les échantillons sont résolus par le post-traitement, en moyenne pondérée par
-    1 / (1 + luminosité). Une moyenne simple en HDR, écrêtée ensuite à 1, gardait un bord
-    crénelé partout où un côté dépasse 1 (ciel clair, émissifs, reflet du soleil). 2× et 8× ne
-    sont proposés que si la carte les accepte pour `Rgba16Float` et `Depth32Float` (fonction
-    `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` demandée à la création de l'appareil) ;
-  - feuillages : « alpha to coverage » sur les pipelines opaques. L'alpha est aiguisé sur un
-    pixel (`(a − 0,5) / fwidth(a) + 0,5`), donc la découpe reste nette de près mais ses bords
-    sont répartis sur les échantillons MSAA. L'alpha est aussi renforcé de 10 % par niveau de mip
-    (4 au plus) : les mips moyennent l'alpha, et un arbre lointain se dégarnissait. Plus fort,
-    le renfort fait ressortir les bords colorés (souvent cyan) des textures de feuillage ;
-  - reflets : la variance de la normale entre pixels voisins (`dpdx`, `dpdy`) élargit la
-    rugosité (Kaplanyan et Tokuyoshi, noyau borné à 0,18) ;
-  - FXAA : version compacte de celui de Timothy Lottes, sur l'image finale (copie intermédiaire
-    sRGB), en luminosité perceptive ; les zones peu contrastées ne sont pas touchées.
-- **Eau (qualité haute)** : six vagues directionnelles de 0,9 à 9 m de longueur d'onde, animées
-  par le temps de la timeline. Chacune s'efface quand sa longueur d'onde n'est plus que de
-  quelques pixels au sol (sinon, moiré au loin). Le reflet vient du dôme du ciel de la carte
-  (le panorama d'ambiance, 256×128, est trop flou), avec la part de Fresnel de l'ambiance ; un
-  rayon renvoyé vers le bas par une vague est ramené juste au-dessus de l'horizon.
-- **Eau des marais (`SwampWater`, effet `Water2013.efb`, technique `Swamp`)** : le shader du
-  jeu n'est pas dans les archives. Les noms des paramètres du matériau ont été retrouvés par
-  leur hash Jenkins (constantes `forgelight::slot::WATER_*`) : `BumpMap1` (rides),
-  `BumpMap2` (tourbillons), `Foam` et `FoamNormal` (bulles), `Overlay` (algues), `Tint`
-  (0,18 / 0,18 / 0 : olive sans bleu), `WaterTiling` (0,8), `FoamDepthBias` (0,14). D'autres
-  (90, 14,185, 0,008…) restent anonymes. Le maillage `Hossin_Props_Water_LOD0.dme` est un plan
-  de 1 024 m posé 122 fois sur la carte, à des hauteurs différentes. Dans `Algae_OC`, RGB est la
-  couleur des algues et A l'eau libre (blanc) ou couverte (gris, 73) ; les deux sont corrélés à
-  −0,92. Les reliefs sont en DXT5nm (X dans A, Y dans G) sans le suffixe `_N` : ils sont lus en
-  linéaire. Le studio répète les textures en mètres (algues 9 m, bulles 2,5 m, rides 3,1 et
-  4,7 m, tourbillons 7,3 m, calés à l'œil sur des captures du jeu), teinte les algues par
-  `Tint` à mi-force (×2,2 en linéaire : vers sRGB 112 / 119 / 60 au soleil de midi, comme en
-  jeu), leur donne une rugosité de 0,6 et le relief des bulles, et laisse à l'eau libre les
-  rides, les tourbillons et 60 % du reflet (eau trouble). Les ronds sont procéduraux : une case
-  de 4 m sur deux fait naître un rond toutes les 3,5 à 8,5 s en un point tiré au hasard ; il
-  s'élargit à 0,7 m/s (crêtes de 0,2 m) et s'éteint en 3 s. Les effets placés par le jeu
-  (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`, `_Fishswarm`, 15 en tout) ne sont pas lus. La
-  transparence (fond vaseux visible) n'est pas reproduite.
-- **Sillage dans l'eau** (`wake.rs`) : pour chaque personnage (acteur racine qui a des os
-  `L_ANKLE` et `R_ANKLE`, 6 au plus), la position des chevilles est relue dans ses pistes aux
-  instants passés, sans toucher à la pose courante (seules les chaînes d'os jusqu'aux
-  chevilles sont évaluées). La hauteur de l'eau vient des instances des maillages d'eau du
-  décor (point ramené dans le repère de l'instance, testé contre la boîte du modèle). Le shader
-  reçoit, dans les globales, la traînée (30 points : tous les 0,125 s sur 2 s, puis tous les
-  0,75 s jusqu'à 12 s) et 8 ronds émis tous les 0,35 s à des instants fixes de la timeline (sans
-  cela, un rond garderait la même taille d'une image à l'autre), avec leur force selon la
-  vitesse du personnage à cet instant. Chaque morceau de traînée donne l'eau brassée (largeur
-  0,45 + 0,35 × âge m, décroissance exp(−âge / 1,6), réduite à 20 % à l'arrêt) et le chenal des
-  algues (exp(−âge / 9)) ; un bruit de valeur animé fait les plaques d'écume, leur grain et les
-  remous. Les ronds s'élargissent à 1 m/s (crêtes de 0,25 m). Un personnage est mouillé à moins
-  de 1 m du milieu de ses chevilles, jusqu'à 8 cm au-dessus de l'eau, et jusqu'à 40 cm en
-  courant.
-- **Photos par tuiles** : au-delà de 4096 pixels de côté (image suréchantillonnée), l'image est
-  découpée en tuiles d'au plus 4096 pixels, marges comprises. Chaque tuile est rendue avec une
-  projection décentrée (une matrice d'échelle et de translation en coordonnées normalisées,
-  composée avant la projection de la caméra) et une marge de 256 pixels tout autour, pour que
-  l'occlusion, le bloom et la profondeur de champ voient leurs voisins. Seul le cœur est gardé,
-  réduit puis recopié à sa place. Le cœur est un multiple du suréchantillonnage ; le vignettage
-  et le grain sont calculés dans le repère de l'image entière. Les ombres sont cadrées sur les
-  personnages, pas sur la caméra : elles ne changent pas d'une tuile à l'autre. La netteté d'un
-  export suréchantillonné est appliquée après la réduction, sur le processeur (même calcul que
-  le shader).
-- **Étalonnage** (à l'assemblage) : exposition et balance des blancs en lumière linéaire (la
-  balance garde la luminosité), rendu des tons, contraste autour du gris moyen (0,18) puis
-  saturation, vignettage, grain. Le « filmique doux » est l'identité jusqu'à 0,6, puis une
-  approche exponentielle du blanc à dérivée continue. ACES (approximation de Narkowicz) divise
-  par 4 à 5 les tons très sombres : une scène de nuit demande alors +0,5 à +1 IL. Netteté :
-  d'après AMD FidelityFX CAS, sur les 4 voisins, atténuée là où le contraste est déjà fort.
-- **Profondeur de champ** : rayon du cercle de confusion = flou × |1 − mise au point / distance|
-  (lentille mince), borné à 1,5 fois le flou de l'infini. Chaque pixel moyenne 48 points d'une
-  spirale tournée au hasard dans son propre cercle ; un point dont le cercle n'atteint pas le
-  pixel n'y participe pas (un personnage net ne bave pas sur le fond). Le cercle d'un pixel est le plus net de ses
-  échantillons MSAA : le contour d'un personnage net garde son anticrénelage. Les points sont lus
-  entre les pixels (bilinéaire), puis chaque pixel flou est moyenné avec ses voisins aussi flous,
-  sur un demi-écart entre points (16 lectures) : plus de grain en damier sur les petites lumières
-  du fond, et un voisin net n'y entre pas. Limite : un premier plan
-  flou ne déborde pas sur un sujet net derrière lui. L'occlusion est appliquée avant le flou.
-- **Post-traitement** : la scène est dessinée en HDR (`Rgba16Float`), puis :
-  - occlusion ambiante à demi-résolution à partir de la seule profondeur (relue dans la cible
-    multiéchantillonnée) : normale reconstruite à partir des voisins, 12 points dans un
-    hémisphère tourné au hasard par pixel, puis lissage de 4 lectures filtrées à l'assemblage ;
-  - bloom : extraction au-dessus d'un seuil de 1 (avec un genou progressif), 6 réductions
-    (filtre « dual Kawase »), remontée en additionnant les niveaux ;
-  - profondeur de champ (au choix) ;
-  - assemblage : couleur × occlusion + bloom, étalonnage, vers l'image finale sRGB (l'occlusion
-    s'efface sur ce qui dépasse 1 à 2,5 : néons, LED, reflets vifs) ;
-  - FXAA puis netteté (au choix).
+  The studio cuts the terrain into 512 m cells. Each cell comes entirely from the `.cnk1` (within
+  the radius) or from the `.cnk3` (beyond), without overlap. The `.cnk0` is used for the ground
+  flora (see below).
+  So that the 128 m quarters do not show:
+  - each quarter has its own texture, read without wrapping (`ClampToEdge`): when repeating,
+    filtering mixed in the opposite edge of the texture and drew a thin dark line on each edge;
+  - a vertical skirt (12 m under near quarters, 40 m under far ones) hangs under the edge seams:
+    the near terrain (one vertex every 2 m) and the far one (8 m) do not line up, and the sky showed
+    through the cracks;
+  - normals of vertices shared by two quarters are averaged;
+  - ecosystem detail fades near edges whose neighbor has a different detail.
+- **Ground flora (`<map>_<a>_<b>.cnk0`)**: same wrapper as the other chunks (`CNK0`, LZHAM alpha),
+  4 × 4 tiles of 64 m. Plants are already placed there by the game (34.6 million on Hossin, 55
+  million on Amerish). Decompressed contents:
+  - 16 tiles: x, y rank (absolute, in tiles: x follows world z, y world x), two u32, then their
+    ecosystems (number, then a list of plants per flora layer of the ecosystem), an index, a DDS
+    image (ecosystem blend, see below) and a last block (the list of ecosystems, in another order,
+    not used);
+  - a fine terrain mesh: vertices per side, height grid (4 bytes per point), indices (u16), 16-byte
+    vertices (x, z from 0 to 64 in the tile, far and near height in 1/32 m, 8 bytes) and one draw
+    batch per tile (up to 5,120 triangles).
+  - A plant = packed position (u32) + tint (B, G, R, A bytes, like a Direct3D color). Bits 0 to 13:
+    the tile's triangle; bits 14 to 22 and 23 to 31: barycentric coordinates over 512 (their
+    histograms decrease linearly and are correlated at −0.5: u + v ≤ 1). `flcli flore` checks the
+    frame against the `.cnk1`: median gap of 0.00 m on Hossin (3.3 m at the 90th percentile with
+    swapped axes); water lilies, limited to 0 to 4 m of altitude, all land there except 14 out of
+    1.76 million.
+  - The `.zone` gives, per ecosystem, its layers (density, min/max scale, slope, altitude, min
+    alpha, plant name, tints) and, in its flora section, each plant's model (`.dme`) and texture.
+    The game draws each plant's heading and scale at random; the studio derives them from its
+    packed value (stable from one load to the next), within the layer's bounds.
+  - **Blend map** of a tile: DXT5 (DXT1 when the tile has four ecosystems or fewer), 64 px for
+    64 m. Ecosystem 0 of the tile's list is the background; R, G, B, A are the presence of
+    ecosystems 1 to 4, painted one over the other in that order (channels with no ecosystem at 0;
+    a DXT1's alpha is 255). Rows follow world x, columns z. Checked with the flora
+    (`flcli melange`): under an ecosystem's plants, its channel is about 230 out of 255 and the
+    others stay low (green grass: A ≈ 150; rock: B ≈ 200). The studio assembles the four tiles of a
+    128 m quarter into a 128 px map, read without spilling from one tile into another (the channels
+    do not mean the same ecosystems there), and stores the details of every ecosystem used in two
+    texture arrays (color relative to its mean and blend height; relief).
+  - `FloraModel` material: color (atlas) multiplied by the plant's tint where the `_TM` mask is
+    white. The tint goes to the GPU in the (unused) w row of the instance matrix.
+- **Anti-aliasing**:
+  - MSAA: samples are resolved by the post-processing, as an average weighted by
+    1 / (1 + luminance). A plain HDR average, clipped to 1 afterwards, kept a jagged edge wherever
+    one side goes above 1 (bright sky, emissives, sun highlight). 2× and 8× are only offered if the
+    card supports them for `Rgba16Float` and `Depth32Float` (the
+    `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` feature requested when creating the device);
+  - foliage: "alpha to coverage" on the opaque pipelines. Alpha is sharpened over one pixel
+    (`(a − 0.5) / fwidth(a) + 0.5`), so the cutout stays sharp up close but its edges are spread
+    over the MSAA samples. Alpha is also boosted by 10% per mip level (4 at most): mips average the
+    alpha, and a distant tree got thinner. Any stronger, the boost brings out the colored (often
+    cyan) edges of foliage textures;
+  - highlights: the variance of the normal between neighboring pixels (`dpdx`, `dpdy`) widens the
+    roughness (Kaplanyan and Tokuyoshi, kernel capped at 0.18);
+  - FXAA: a compact version of Timothy Lottes's, on the final image (an intermediate sRGB copy), in
+    perceptual luminance; low-contrast areas are left untouched.
+- **Water (high quality)**: six directional waves from 0.9 to 9 m in wavelength, animated by the
+  timeline's time. Each one fades out when its wavelength is down to a few pixels on the ground
+  (otherwise, moiré in the distance). The reflection comes from the map's sky dome (the 256×128
+  ambiance panorama is too blurry), with the ambiance's Fresnel share; a ray sent downward by a wave
+  is brought back just above the horizon.
+- **Swamp water (`SwampWater`, `Water2013.efb` effect, `Swamp` technique)**: the game's shader is
+  not in the archives. The names of the material's parameters were recovered from their Jenkins
+  hash (`forgelight::slot::WATER_*` constants): `BumpMap1` (ripples), `BumpMap2` (swirls), `Foam`
+  and `FoamNormal` (bubbles), `Overlay` (algae), `Tint` (0.18 / 0.18 / 0: olive with no blue),
+  `WaterTiling` (0.8), `FoamDepthBias` (0.14). Others (90, 14.185, 0.008…) remain anonymous. The
+  `Hossin_Props_Water_LOD0.dme` mesh is a 1,024 m plane placed 122 times on the map, at different
+  heights. In `Algae_OC`, RGB is the algae color and A open water (white) or covered (grey, 73); the
+  two are correlated at −0.92. The reliefs are in DXT5nm (X in A, Y in G) without the `_N` suffix:
+  they are read as linear. The studio repeats the textures in meters (algae 9 m, bubbles 2.5 m,
+  ripples 3.1 and 4.7 m, swirls 7.3 m, matched by eye on game captures), tints the algae by `Tint`
+  at half strength (×2.2 in linear: toward sRGB 112 / 119 / 60 under the noon sun, as in the game),
+  gives them a roughness of 0.6 and the bubbles' relief, and leaves open water the ripples, the
+  swirls and 60% of the reflection (murky water). Rings are procedural: one 4 m cell out of two
+  spawns a ring every 3.5 to 8.5 s at a random point; it spreads at 0.7 m/s (0.2 m crests) and dies
+  out in 3 s. The effects placed by the game (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`,
+  `_Fishswarm`, 15 in all) are not read. Transparency (a visible muddy bottom) is not reproduced.
+- **Wake in water** (`wake.rs`): for each character (a root actor with `L_ANKLE` and `R_ANKLE`
+  bones, 6 at most), the ankle positions are replayed from its tracks at past instants, without
+  touching the current pose (only the bone chains down to the ankles are evaluated). The water
+  height comes from the instances of the scenery's water meshes (point brought into the instance's
+  frame, tested against the model's box). The shader receives, in the globals, the trail (30
+  points: every 0.125 s over 2 s, then every 0.75 s up to 12 s) and 8 rings emitted every 0.35 s at
+  fixed timeline instants (otherwise a ring would keep the same size from one frame to the next),
+  with their strength depending on the character's speed at that instant. Each piece of trail gives
+  the churned water (width 0.45 + 0.35 × age m, decay exp(−age / 1.6), reduced to 20% when
+  standing still) and the channel in the algae (exp(−age / 9)); an animated value noise makes the
+  foam patches, their grain and the eddies. Rings spread at 1 m/s (0.25 m crests). A character is
+  wet within 1 m of the middle of its ankles, up to 8 cm above the water, and up to 40 cm when
+  running.
+- **Tiled photos**: beyond 4096 pixels on a side (supersampled image), the image is split into
+  tiles of at most 4096 pixels, margins included. Each tile is rendered with an off-center
+  projection (a scale and translation matrix in normalized coordinates, composed before the
+  camera's projection) and a 256-pixel margin all around, so that occlusion, bloom and depth of
+  field see their neighbors. Only the core is kept, scaled down and copied into place. The core is
+  a multiple of the supersampling; vignette and grain are computed in the whole image's frame.
+  Shadows are framed on the characters, not the camera: they do not change from one tile to the
+  next. The sharpening of a supersampled export is applied after scaling down, on the CPU (same
+  computation as the shader).
+- **Color grading** (at composite time): exposure and white balance in linear light (the balance
+  keeps the luminance), tone mapping, contrast around middle grey (0.18) then saturation, vignette,
+  grain. "Soft filmic" is the identity up to 0.6, then an exponential approach to white with a
+  continuous derivative. ACES (Narkowicz's approximation) divides very dark tones by 4 to 5: a
+  night scene then needs +0.5 to +1 EV. Sharpening: after AMD FidelityFX CAS, on the 4 neighbors,
+  toned down where the contrast is already high.
+- **Depth of field**: circle of confusion radius = blur × |1 − focus distance / distance| (thin
+  lens), capped at 1.5 times the blur at infinity. Each pixel averages 48 points of a randomly
+  rotated spiral within its own circle; a point whose circle does not reach the pixel does not
+  contribute (a sharp character does not bleed onto the background). A pixel's circle is the
+  sharpest of its MSAA samples: the outline of a sharp character keeps its anti-aliasing. Points
+  are read between pixels (bilinear), then each blurred pixel is averaged with its equally blurred
+  neighbors, over half the gap between points (16 reads): no more checkerboard grain on small
+  background lights, and a sharp neighbor does not get in. Limitation: a blurred foreground does
+  not spill over a sharp subject behind it. Occlusion is applied before the blur.
+- **Post-processing**: the scene is drawn in HDR (`Rgba16Float`), then:
+  - half-resolution ambient occlusion from depth alone (read back from the multisampled target):
+    normal rebuilt from the neighbors, 12 points in a hemisphere randomly rotated per pixel, then
+    smoothing with 4 filtered reads at composite time;
+  - bloom: extraction above a threshold of 1 (with a progressive knee), 6 downsamples ("dual
+    Kawase" filter), upsampling by adding the levels;
+  - depth of field (optional);
+  - composite: color × occlusion + bloom, color grading, into the final sRGB image (occlusion fades
+    out on what goes above 1 to 2.5: neons, LEDs, bright highlights);
+  - FXAA then sharpening (optional).
 
-  Sans effets, l'image est la même qu'avant, à l'anticrénelage près sur quelques bords, désormais
-  moyennés en lumière linéaire. L'occlusion s'applique à toute la lumière, soleil compris (un
-  choix courant en temps réel, plus simple que de l'isoler sur l'ambiance), et la grille et les
-  gizmos sont dessinés avant elle.
-- **Champs de force** (`forcefield.wgsl`) : shaders `ForceFieldColor`, `ForceFieldColor_planar` et
-  `AdditiveGlow` du jeu, d'après leur désassemblage, avec les réglages du matériau et de la palette
-  de l'acteur (`Mesh::params`). La lumière des éclairs est une radiance, divisée par le point blanc,
-  alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
-  fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
-  la profondeur, dans une passe à part.
-- **Panneaux `Glow`** (`glow_bands` dans `render.rs`) : technique `EmissiveWith3Textures` du jeu.
-  Trois textures (`Color1` à `Color3`), chacune sur son jeu d'UV, sont pesées par leur alpha, qui
-  défile à part (`AScroll`n) : ce sont les impulsions. La somme se fait en valeurs sRGB, puis
-  l'éclairage ajoute couleur × 2^(8 e − 4), où e est la somme des alphas.
-- **Particules d'ambiance** : sans état ni calcul sur le processeur. Chaque particule est un
-  carré instancié dont le shader déduit tout de son numéro et du temps : elle naît en un point
-  tiré au hasard, vit quelques secondes (fondus d'entrée et de sortie), puis renaît ailleurs.
-  Elle reste dans une boîte qui suit la caméra (position ramenée modulo la boîte), posée sur le
-  sol pour le sable et la neige soufflée. Une particule plus petite que 0,7 pixel est grossie
-  avec une opacité réduite d'autant, pour ne pas scintiller. Les grains de sable sont étirés
-  sur le chemin parcouru en 1/30 s (flou de mouvement). Les pixels transparents des textures du
-  jeu (souvent noirs) prennent la couleur moyenne de la forme avant le calcul des mips, sinon
-  les particules lointaines auraient un liseré sombre.
-- **Panoramas d'ambiance** : `<continent>_ambient_c.dds` (256×128, équirectangulaire) contient
-  le terrain lointain ; son alpha masque le ciel, laissé noir. `<continent>_ambient_n.dds` donne
-  les normales du terrain (RGB) et sa distance (A) ; il n'est pas utilisé. Le jeu ne fournit pas
-  de ciel par continent : PlanetStudio reprend celui de `ambient_blue_dome.tga`, teinté près de
-  l'horizon par la couleur des reliefs lointains. Le panorama est réduit à 9 harmoniques
-  sphériques pour le diffus, et ses mips servent aux reflets selon la rugosité. Toutes les
-  ambiances partagent une même exposition, calée sur le dôme : la neige d'Esamir éclaire plus
-  que la forêt d'Amerish. Les `Sky_<continent>_colorkey_*.tga` sont des tables d'étalonnage
-  des couleurs (16 tranches de 16×16), pas des ciels.
+  Without effects, the image is the same as before, apart from anti-aliasing on a few edges, now
+  averaged in linear light. Occlusion applies to all light, sun included (a common choice in real
+  time, simpler than isolating it on the ambiance), and the grid and gizmos are drawn before it.
+- **Force fields** (`forcefield.wgsl`): the game's `ForceFieldColor`, `ForceFieldColor_planar` and
+  `AdditiveGlow` shaders, from their disassembly, with the settings of the material and of the
+  actor's palette (`Mesh::params`). The lightning's light is a radiance, divided by the white point,
+  while `ForceFieldOpacity` × `ShieldColor` is in image units. PlanetSideLocal does not do this
+  division: its lightning is about ten times brighter. Shields read the depth, in a separate pass.
+- **`Glow` panels** (`glow_bands` in `render.rs`): the game's `EmissiveWith3Textures` technique.
+  Three textures (`Color1` to `Color3`), each on its own UV set, are weighted by their alpha, which
+  scrolls separately (`AScroll`n): these are the pulses. The sum is done in sRGB values, then the
+  lighting adds color × 2^(8 e − 4), where e is the sum of the alphas.
+- **Ambient particles**: no state and no CPU computation. Each particle is an instanced square
+  whose shader deduces everything from its number and the time: it is born at a random point,
+  lives a few seconds (fade in and out), then is reborn elsewhere. It stays in a box that follows
+  the camera (position wrapped modulo the box), resting on the ground for sand and blown snow. A
+  particle smaller than 0.7 pixel is enlarged with its opacity reduced accordingly, so it does not
+  flicker. Sand grains are stretched along the path covered in 1/30 s (motion blur). The
+  transparent pixels of the game's textures (often black) take the shape's mean color before mips
+  are computed, otherwise distant particles would have a dark rim.
+- **Ambiance panoramas**: `<continent>_ambient_c.dds` (256×128, equirectangular) holds the distant
+  terrain; its alpha masks the sky, left black. `<continent>_ambient_n.dds` gives the terrain's
+  normals (RGB) and its distance (A); it is not used. The game provides no sky per continent:
+  PlanetStudio uses the one from `ambient_blue_dome.tga`, tinted near the horizon by the color of
+  the distant relief. The panorama is reduced to 9 spherical harmonics for the diffuse, and its
+  mips are used for reflections according to roughness. All ambiances share the same exposure,
+  matched on the dome: Esamir's snow gives more light than Amerish's forest. The
+  `Sky_<continent>_colorkey_*.tga` files are color grading tables (16 slices of 16×16), not skies.
 
-## Limites actuelles et pistes
+## Current limitations and next steps
 
-- Skins : `Helmet_NC_Male_All_Look013` figure dans la liste mais son maillage
-  (`_LOD0.dme`) n'existe pas dans les archives ; le choisir affiche une erreur. Les matériaux
-  Auraxium (`AuraxiumCharacter`) sont rendus comme une armure ordinaire, sans reflet doré.
-  Dans l'inspecteur, seule la première pièce d'armure et le premier casque fusionnés sur le
-  corps sont remplacés (un soldat monté à la main avec deux armures garde la seconde).
-- Le rendu reste simplifié : un seul soleil (pas de lampes ponctuelles), plus l'ambiance. Le fond
-  est une couleur unie (pas de ciel en dégradé) et la grille garde sa couleur la nuit. L'ombre au sol suppose un sol plat à y = 0 ; l'ambiance n'est pas occultée (pas d'occlusion
-  ambiante). Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
-  `_DS`) et l'affichage du
-  panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
-- Les camouflages ne s'appliquent qu'aux matériaux de personnage qui ont un emplacement de
-  camouflage et une carte de relief ; les véhicules ne sont pas couverts. Un changement de
-  camouflage ou de décalcomanie ne passe pas par Annuler / rétablir. La décalcomanie ne se
-  déplace pas (pas de réglage de position, d'échelle ou de rotation).
-- Terrain : le mélange des écosystèmes suit la carte du jeu (1 m par pixel), mais le shader du jeu
-  n'est pas lu : la façon de mêler les couches (l'une sur l'autre, hauteur de mélange) et la force
-  du détail sont estimées. Sans `.cnk0`, le studio revient à un détail de sol et un de roche par
-  quart de 128 m, estompé sur 16 m au bord des quarts voisins qui en ont un autre.
-- Pas encore lus : les niveaux de détail des objets (toujours le modèle de base). `flcli audit`
-  liste, carte par carte, les effets et les matériaux du décor, et ce qui ne peut pas s'afficher.
-- Effets du décor : ils ne jouent que sur les objets de la carte, pas sur les acteurs ajoutés à la
-  scène. Au plus 256 exemplaires de chaque effet sont dessinés, les plus proches de la caméra. Ceux
-  que le jeu lance au hasard autour du joueur (sable, neige, feuilles) sont tirés autrement : leur
-  densité est la même, mais leurs places ne dépendent que du temps et de la caméra, pour que deux
-  exports soient identiques. Leurs projecteurs n'ont pas d'ombre. L'effet des Auraximas n'est pas
-  joué.
-- Boucliers : la distorsion du décor vu à travers n'est pas reprise.
-- Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
-  `particles.rs`, d'après eux. L'eau est simplifiée : opaque, sans
-  transparence (seuls les marais ont les textures du jeu), et elle ne reflète que le ciel, pas les objets ni le terrain (pas de réflexions
-  en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
-- Certains véhicules sont composés de plusieurs `.adr` (châssis, tourelle…) qu'il faut ajouter et
-  attacher séparément.
+- Skins: `Helmet_NC_Male_All_Look013` is in the list but its mesh (`_LOD0.dme`) does not exist in
+  the archives; choosing it shows an error. Auraxium materials (`AuraxiumCharacter`) are rendered
+  like ordinary armor, without a golden sheen. In the inspector, only the first armor piece and
+  the first helmet merged onto the body are replaced (a soldier assembled by hand with two armors
+  keeps the second one).
+- Rendering stays simplified: a single sun (no point lights), plus the ambiance. The background is
+  a flat color (no gradient sky) and the grid keeps its color at night. The ground shadow assumes
+  a flat ground at y = 0; the ambiance is not occluded (no ambient occlusion). Still to do: the
+  repeated detail relief (`Shared_Characters_*`, chosen by `_DS`) and showing the panorama as a
+  background (it is only 256×128 pixels, too blurry for a backdrop).
+- Camos only apply to character materials that have a camo slot and a relief map; vehicles are not
+  covered. A camo or decal change does not go through Undo / redo. The decal cannot be moved (no
+  position, scale or rotation setting).
+- Terrain: the ecosystem blend follows the game's map (1 m per pixel), but the game's shader is not
+  read: the way the layers are mixed (one over the other, blend height) and the detail strength are
+  estimated. Without `.cnk0`, the studio falls back to one ground detail and one rock detail per
+  128 m quarter, faded over 16 m at the edge of neighboring quarters that have a different one.
+- Not read yet: the objects' levels of detail (always the base model). `flcli audit` lists, map by
+  map, the scenery's effects and materials, and what cannot be displayed.
+- Scenery effects: they only play on the map's objects, not on actors added to the scene. At most
+  256 copies of each effect are drawn, the closest to the camera. Those the game spawns at random
+  around the player (sand, snow, leaves) are drawn differently: their density is the same, but
+  their positions only depend on time and the camera, so that two exports are identical. Their
+  spotlights have no shadows. The Auraxmas effect is not played.
+- Shields: the distortion of the scenery seen through them is not reproduced.
+- Ambient particles do not read the effect `.xml` files: their layers are described in
+  `particles.rs`, based on them. Water is simplified: opaque, with no transparency (only swamps
+  have the game's textures), and it only reflects the sky, not objects or terrain (no screen-space
+  or planar reflections). The objects' own reflections only come from the ambiance.
+- Some vehicles are made of several `.adr` (chassis, turret…) that must be added and attached
+  separately.
 
-## Licence
+## License
 
-PlanetStudio est un logiciel libre, distribué sous la licence
-[GNU GPL version 3 ou ultérieure](LICENSE) : tu peux l'utiliser, l'étudier, le modifier et le
-redistribuer, à condition que toute version redistribuée (modifiée ou non) reste sous la même licence,
-avec son code source. Il est fourni sans aucune garantie.
+PlanetStudio is free software, distributed under the
+[GNU GPL version 3 or later](LICENSE): you may use, study, modify and redistribute it, provided that
+any redistributed version (modified or not) stays under the same license, with its source code. It
+comes with no warranty.
 
-Les bibliothèques utilisées gardent leurs propres licences (MIT, Apache-2.0, BSD, Zlib…). Leurs textes
-sont joints à chaque Release dans `THIRD_PARTY_LICENSES.txt`. Les fichiers de PlanetSide 2 ne font pas
-partie du projet et appartiennent à Daybreak Game Company.
+The libraries it uses keep their own licenses (MIT, Apache-2.0, BSD, Zlib…). Their texts are included
+with each Release in `THIRD_PARTY_LICENSES.txt`. PlanetSide 2 files are not part of the project and
+belong to Daybreak Game Company.
