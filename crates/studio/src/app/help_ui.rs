@@ -220,7 +220,7 @@ fn start_tab(ui: &mut egui::Ui, km: &Keymap) {
     ui.add_space(10.0);
 
     if crate::i18n::en() {
-        step(ui, km, 1, "Add models", "Click **Create soldier**, or double-click an asset in the list on the left.", &[
+        step(ui, km, 1, "Add models", "Click **Create soldier**, [Right click] the ground in the view (**Add a soldier here**), or double-click an asset in the list on the left.", &[
             "[Right click] an asset to **merge** it (head, helmet) or **attach it to a bone** (a weapon on R_WEAPON).",
         ]);
         step(ui, km, 2, "Select a bone", "[Left click] a joint in the viewport, or a bone in the tree on the right.", &[]);
@@ -246,7 +246,7 @@ fn start_tab(ui: &mut egui::Ui, km: &Keymap) {
         ]);
         return;
     }
-    step(ui, km, 1, "Ajouter des modèles", "Cliquez sur **Créer le soldat**, ou double-cliquez sur un asset dans la liste de gauche.", &[
+    step(ui, km, 1, "Ajouter des modèles", "Cliquez sur **Créer le soldat**, faites un [Clic droit] sur le sol de la vue (**Ajouter un soldat ici**), ou double-cliquez sur un asset dans la liste de gauche.", &[
         "[Clic droit] sur un asset pour le **fusionner** (tête, casque) ou l'**attacher à un os** (une arme sur R_WEAPON).",
     ]);
     step(ui, km, 2, "Sélectionner un os", "[Clic gauche] sur une articulation dans la vue, ou sur un os dans l'arbre à droite.", &[]);

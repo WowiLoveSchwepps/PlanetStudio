@@ -69,6 +69,29 @@ struct Config {
     /// langue de l'interface (absente : celle du système)
     #[serde(default)]
     lang: Option<crate::i18n::Lang>,
+    /// personnages posés sur le relief du décor
+    #[serde(default)]
+    ground: GroundSettings,
+}
+
+/// Personnages posés sur le relief du décor (glisser à la souris, marche des animations).
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct GroundSettings {
+    /// suivre le relief
+    follow: bool,
+    /// pente maximale où un personnage peut se tenir (degrés)
+    max_slope: f32,
+    /// marche automatique d'une clé de position à l'autre
+    walk: bool,
+    /// allure de la marche (clips « Male_<allure>_WalkNorth... » du jeu)
+    walk_style: String,
+}
+
+impl Default for GroundSettings {
+    fn default() -> Self {
+        Self { follow: true, max_slope: crate::relief::DEFAULT_MAX_SLOPE, walk: true, walk_style: "Rifle".into() }
+    }
 }
 
 /// Enregistrement automatique : toutes les `minutes` et à la fermeture de l'application.
@@ -239,7 +262,9 @@ enum DragKind {
     TranslateFree,
     /// personnage saisi par le corps et glissé sur le sol : il reste sous le curseur, sur le plan
     /// horizontal `height` ; `offset` = position de sa racine moins le point saisi
-    MoveGround { height: f32, offset: Vec3 },
+    /// `feet` : écart à l'écran du curseur aux pieds au moment de la saisie (pixels) ;
+    /// `reach` : distance de la caméra au-delà de laquelle le sol visé est ignoré (m)
+    MoveGround { height: f32, offset: Vec3, feet: Vec2, reach: f32 },
 }
 
 /// Ajout d'acteur en attente de chargement.
@@ -259,6 +284,20 @@ struct PendingAdd {
     /// reprend le camouflage et la décalcomanie de l'acteur sur lequel il est fusionné
     inherit_look: bool,
 }
+
+/// Menu ouvert par un clic droit dans la vue.
+#[derive(Clone)]
+struct SceneMenu {
+    /// coin du menu (écran)
+    pos: Pos2,
+    /// sol sous le clic : la place (pieds, orientation face à la caméra), ou pourquoi on ne
+    /// peut pas y poser un personnage
+    spot: Result<Transform, String>,
+}
+
+/// Durée et course maximales d'un clic droit qui ouvre le menu (au-delà : visée libre).
+const MENU_CLICK_SECS: f32 = 0.35;
+const MENU_CLICK_TRAVEL: f32 = 6.0;
 
 /// Danse à appliquer à un ou plusieurs acteurs (dès leur chargement pour une troupe).
 #[derive(Clone)]
@@ -287,8 +326,9 @@ impl DanceJob {
                         blend: BlendOptions { mode: BlendMode::Replace, weight: 1.0, mask: None },
                         fade_in: 0,
                         fade_out: 0,
+                        ground: None,
                     };
-                    last = clip.bake(a, last, &opts).0;
+                    last = clip.bake(a, last, &opts).end;
                 }
                 Ok(last)
             }
@@ -494,6 +534,8 @@ pub struct StudioApp {
     decal_filter: String,
     gizmo: GizmoMode,
     drag: Option<DragKind>,
+    /// pente trop forte sous le curseur pendant qu'on glisse un personnage (degrés)
+    ground_blocked: Option<f32>,
     last_mouse: Option<Vec2>,
     /// touches de déplacement enfoncées (position physique : ZQSD en AZERTY = WASD en QWERTY)
     fly_keys: HashSet<egui::Key>,
@@ -505,6 +547,12 @@ pub struct StudioApp {
     fly_vel: Vec3,
     /// visée au clic droit en cours : position du curseur (caché) au moment de l'appui
     look_anchor: Option<Pos2>,
+    /// début du clic droit (pour distinguer un simple clic, qui ouvre le menu, de la visée)
+    look_started: Option<Instant>,
+    /// chemin parcouru par la souris pendant la visée (pixels)
+    look_travel: f32,
+    /// menu du clic droit dans la vue
+    scene_menu: Option<SceneMenu>,
     /// le système envoie les mouvements bruts de la souris (visée sans limite d'écran)
     raw_mouse: bool,
     /// dernier changement de vitesse de vol, pour l'afficher un instant dans la vue
@@ -536,6 +584,9 @@ pub struct StudioApp {
     // animations du jeu
     left_tab: LeftTab,
     network: Option<Arc<forgelight::morpheme::Network>>,
+    /// réseau des soldats (ThirdPerson.mrn) et ses cycles de marche, pour l'allure choisie
+    walk_net: Option<Arc<forgelight::morpheme::Network>>,
+    gaits: Option<(String, Option<Arc<crate::walk::Gaits>>)>,
     network_name: String,
     network_loading: bool,
     mrn_names: Vec<String>,
@@ -826,12 +877,16 @@ impl StudioApp {
             decal_filter: String::new(),
             gizmo: GizmoMode::Rotate,
             drag: None,
+            ground_blocked: None,
             last_mouse: None,
             fly_keys: HashSet::new(),
             fly_moving: false,
             shot_key_touch: None,
             fly_vel: Vec3::ZERO,
             look_anchor: None,
+            look_started: None,
+            look_travel: 0.0,
+            scene_menu: None,
             raw_mouse: false,
             speed_toast: None,
             hover_axis: None,
@@ -851,6 +906,8 @@ impl StudioApp {
             help: Default::default(),
             left_tab: LeftTab::Models,
             network: None,
+            walk_net: None,
+            gaits: None,
             network_name: "ThirdPerson.mrn".into(),
             network_loading: false,
             mrn_names: Vec::new(),
@@ -992,7 +1049,9 @@ impl StudioApp {
                 ChildKind::Merge => PendingAttach::Merge(id),
                 ChildKind::Bone(bone) => PendingAttach::Bone(id, bone),
             };
-            self.request_model(&child, PendingAdd { attach: Some(attach), file: None, select: false, children: Vec::new(), ..Default::default() });
+            // les pièces (tête, casque, armure, arme) font partie de l'étape d'annulation du corps :
+            // un seul Ctrl+Z retire le soldat entier
+            self.request_model(&child, PendingAdd { attach: Some(attach), file: None, select: false, children: Vec::new(), in_edit: true, ..Default::default() });
         }
     }
 
@@ -1603,6 +1662,13 @@ impl StudioApp {
                     self.renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
                     self.game = Some(gd);
                     self.game_setup = false;
+                    // cycles de marche des soldats (marche automatique d'une clé à l'autre)
+                    if self.network.is_none() && !self.network_loading {
+                        if let Some(g) = self.game.clone() {
+                            self.network_loading = true;
+                            self.loader.load_network(g, self.network_name.clone());
+                        }
+                    }
                     // démarrage : rouvre le dernier projet, si l'on n'a encore rien commencé
                     if let Some(p) = self.restore_project.take() {
                         if self.project_file.is_none() && self.scene.actors.is_empty() && self.pending.is_empty() {
@@ -1622,6 +1688,10 @@ impl StudioApp {
                             self.clips = net.main_clips().into_iter().cloned().collect();
                             self.clips.sort_by(|a, b| a.name.cmp(&b.name));
                             self.status = trf!("{name} : {} animations", "{name}: {} animations", self.clips.len());
+                            if name.eq_ignore_ascii_case(crate::walk::NETWORK) {
+                                self.walk_net = Some(net.clone());
+                                self.gaits = None;
+                            }
                             self.network = Some(net);
                             self.clip_dirty = true;
                             if matches!(self.clip_selected, Some(ClipRef::Game(_))) {
@@ -1822,6 +1892,12 @@ impl StudioApp {
 
     /// Crée un soldat complet d'après les choix du panneau.
     fn add_soldier(&mut self) {
+        self.add_soldier_at(None);
+    }
+
+    /// Crée le soldat réglé dans « Créer un soldat » ; `place` : sa position et son orientation
+    /// (sinon à côté des autres).
+    fn add_soldier_at(&mut self, place: Option<Transform>) {
         match self.soldier_parts(
             self.soldier_faction,
             self.soldier_sex,
@@ -1831,7 +1907,7 @@ impl StudioApp {
             &self.soldier_helmet,
         ) {
             Ok((main, children)) => {
-                self.request_model(&main, PendingAdd { select: true, children, ..Default::default() })
+                self.request_model(&main, PendingAdd { select: true, children, place, ..Default::default() })
             }
             Err(e) => self.status = e,
         }
@@ -1981,6 +2057,20 @@ impl StudioApp {
             }
         }
         self.scene.update_world();
+    }
+
+    /// Après un déplacement au sol qui a posé une clé de la racine : le personnage regarde vers
+    /// où il marche (voir [`crate::scene::Actor::face_travel`]).
+    fn face_travel(&mut self) {
+        let frame = self.cur_frame();
+        // un tiers de seconde pour se tourner
+        let turn = (self.fps / 3.0).round().max(1.0) as i32;
+        let Some(a) = self.sel_actor.and_then(|id| self.scene.actor_mut(id)) else { return };
+        if a.attachment.is_some() || a.anim.root.key_at(frame).is_none() {
+            return;
+        }
+        a.face_travel(frame, turn);
+        self.scene.evaluate(self.frame);
     }
 
     /// Pivot et orientation de la sélection.
@@ -2282,6 +2372,8 @@ impl StudioApp {
     fn begin_look(&mut self, ctx: &egui::Context) {
         self.drag = Some(DragKind::Look);
         self.look_anchor = ctx.input(|i| i.pointer.latest_pos());
+        self.look_started = Some(Instant::now());
+        self.look_travel = 0.0;
         if self.shot_view {
             self.begin_shot_control();
         }
@@ -2303,6 +2395,7 @@ impl StudioApp {
         self.raw_mouse |= raw.is_some();
         // mouvements bruts si le système les fournit (pas de bord d'écran), sinon le curseur
         let delta = if self.raw_mouse { raw.unwrap_or(Vec2::ZERO) } else { pointer };
+        self.look_travel += delta.length();
         // curseur ramené à son point de départ : il ne survole pas les panneaux pendant la visée
         if self.raw_mouse {
             if let (Some(a), Some(p)) = (self.look_anchor, pos) {
@@ -3153,7 +3246,11 @@ impl StudioApp {
         }
         self.sel_actor = Some(id);
         self.sel_bone = None;
-        Some(DragKind::MoveGround { height: p.y, offset: root - p })
+        // sur le relief, ce sont les pieds qui visent le sol, à cet écart fixe du curseur
+        let feet = camera::project(vp, root, size).map_or(Vec2::ZERO, |f| f - mouse);
+        // fixée à la saisie (recalculée à chaque image, elle grandirait avec le déplacement)
+        let reach = o.distance(root) * 2.0 + 30.0;
+        Some(DragKind::MoveGround { height: p.y, offset: root - p, feet, reach })
     }
 
     /// Sélection par clic : articulation puis acteur.
@@ -3249,7 +3346,15 @@ impl StudioApp {
             if rmb_down {
                 self.look_step(ui.ctx());
             } else {
+                // simple clic droit (bref, sans bouger) : menu au point cliqué
+                let click = self.look_started.is_some_and(|t| t.elapsed().as_secs_f32() < MENU_CLICK_SECS)
+                    && self.look_travel < MENU_CLICK_TRAVEL;
+                let at = self.look_anchor;
                 self.end_look(ui.ctx());
+                if let Some(at) = at.filter(|_| click) {
+                    let m = Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
+                    self.scene_menu = Some(SceneMenu { pos: at, spot: self.ground_spot(&vp, m, size, view.eye) });
+                }
             }
         }
 
@@ -3373,20 +3478,56 @@ impl StudioApp {
                         }
                     }
                 }
-                Some(DragKind::MoveGround { height, offset }) => {
+                Some(DragKind::MoveGround { height, offset, feet, reach }) => {
                     let snap = ui.input(|i| i.modifiers.ctrl);
                     let cur = self.selection_frame().map(|(p, _)| p);
+                    let footing = self.footing();
                     if let (Some(m), Some(cur)) = (mouse, cur) {
-                        if let Some(p) = ground_point(&vp, m, size, height) {
-                            let mut want = p + offset;
+                        // sur le relief du décor : les pieds vont sur le sol visé, à l'écart
+                        // (à l'écran) qu'ils avaient du curseur à la saisie. Garder le point saisi
+                        // (le torse) sous la souris ne marche pas quand la caméra est à hauteur
+                        // d'homme : ce point est alors presque à la hauteur de l'œil, et tout rayon
+                        // un peu baissé le croiserait juste devant l'objectif.
+                        // Sans relief (hors du terrain, pas de décor) : plan horizontal du point saisi.
+                        let (o, d) = camera::ray(&vp, m + feet, size);
+                        // un rayon au-dessus de l'horizon toucherait le sol bien plus loin (une
+                        // montagne au fond) : on ne cherche qu'autour du personnage, sinon il reste
+                        // où il est. Un mur arrête le rayon : le personnage va à son pied.
+                        let near = |p: &Vec3| footing.is_none() || Vec2::new(p.x - o.x, p.z - o.z).length() <= reach;
+                        let on_relief = footing.as_ref().and_then(|f| f.ray_feet(o, d, reach));
+                        let want = on_relief.or_else(|| ground_point(&vp, m, size, height).map(|p| p + offset)).filter(near);
+                        if let Some(mut want) = want {
                             if snap {
                                 // aimanté aux carreaux de la grille (0,5 m), dans son orientation
                                 let (rot, o) = (self.grid_rotation(), self.grid_origin);
                                 let g = rot.inverse() * (want - o);
                                 want = o + rot * Vec3::new((g.x * 2.0).round() * 0.5, g.y, (g.z * 2.0).round() * 0.5);
                             }
-                            let d = want - cur;
-                            self.apply_world_translation(Vec3::new(d.x, 0.0, d.z));
+                            // pieds à la hauteur visée (l'étage, la marche) ; sans relief : à la sienne
+                            let mut target = Vec3::new(want.x, if on_relief.is_some() { want.y } else { cur.y }, want.z);
+                            let blocked = match footing.as_ref().map(|f| f.place(target)) {
+                                Some(Ok(p)) => {
+                                    target = p;
+                                    None
+                                }
+                                // pente trop forte : le personnage reste où il est
+                                Some(Err(crate::relief::TooSteep(s))) => Some(s),
+                                None => None,
+                            };
+                            if blocked != self.ground_blocked {
+                                self.status = match (blocked, footing.as_ref()) {
+                                    (Some(s), Some(f)) => trf!(
+                                        "Pente trop forte ici ({s:.0}°, au plus {:.0}°) : le personnage reste où il est",
+                                        "Slope too steep here ({s:.0}°, at most {:.0}°): the character stays where it is",
+                                        f.max_slope
+                                    ),
+                                    _ => tr!("Personnage posé sur le sol (Ctrl : aimanté à la grille)", "Character on the ground (Ctrl: snap to grid)").into(),
+                                };
+                                self.ground_blocked = blocked;
+                            }
+                            if blocked.is_none() {
+                                self.apply_world_translation(target - cur);
+                            }
                         }
                     }
                 }
@@ -3402,7 +3543,12 @@ impl StudioApp {
             self.last_mouse = mouse;
         }
         if resp.drag_stopped() && self.drag != Some(DragKind::Look) {
+            // déplacement d'un point A à un point B (deux clés de la racine) : tourné vers B
+            if matches!(self.drag, Some(DragKind::MoveGround { .. })) {
+                self.face_travel();
+            }
             self.drag = None;
+            self.ground_blocked = None;
             self.editing = false;
         }
         let over_monitor = |m: Option<Vec2>| {
@@ -3419,7 +3565,8 @@ impl StudioApp {
             self.hover_axis = None;
         }
         if matches!(self.drag, Some(DragKind::MoveGround { .. })) {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+            let icon = if self.ground_blocked.is_some() { egui::CursorIcon::NotAllowed } else { egui::CursorIcon::Grabbing };
+            ui.ctx().set_cursor_icon(icon);
         } else if self.drag.is_none()
             && self.hover_axis.is_none()
             && resp.hovered()
@@ -3543,9 +3690,9 @@ impl StudioApp {
             if let Some(h) = &hint_en {
                 h.as_str()
             } else if self.shot_view {
-                "Vous pilotez la caméra de prise : clic droit tenu = regarder   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
+                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
             } else {
-                "Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
+                "Clic droit : ajouter un soldat ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
             },
             egui::FontId::proportional(11.5),
             Color32::from_gray(140),
@@ -3567,6 +3714,8 @@ impl StudioApp {
                 self.speed_toast = None;
             }
         }
+
+        self.scene_menu_ui(ui.ctx());
 
         // ---- choix de la caméra (au-dessus de la vue, ajouté en dernier pour recevoir les clics)
         let bar = Rect::from_min_size(rect.min + EVec2::new(8.0, 6.0), EVec2::new(rect.width() - 16.0, 26.0));
@@ -3614,6 +3763,71 @@ impl StudioApp {
 
     /// Aide en bas de la vue, en anglais : les touches sont celles des raccourcis réglés (WASD sur
     /// un clavier QWERTY). Le texte français garde les touches AZERTY par défaut.
+    /// Place pour un personnage sur le sol sous le curseur, face à la caméra : sur le relief du
+    /// décor (refusée si la pente est trop forte), sinon sur la grille (y = 0).
+    fn ground_spot(&self, vp: &Mat4, mouse: Vec2, size: Vec2, eye: Vec3) -> Result<Transform, String> {
+        let feet = match self.footing() {
+            Some(f) => {
+                let (o, d) = camera::ray(vp, mouse, size);
+                let p = f
+                    .ray_feet(o, d, 1500.0)
+                    .ok_or_else(|| tr!("Pas de terrain sous le curseur", "No terrain under the cursor").to_string())?;
+                f.place(p).map_err(|crate::relief::TooSteep(s)| {
+                    trf!("Pente trop forte ici ({s:.0}°, au plus {:.0}°)", "Slope too steep here ({s:.0}°, at most {:.0}°)", f.max_slope)
+                })?
+            }
+            None => ground_point(vp, mouse, size, 0.0).ok_or_else(|| tr!("Pas de sol sous le curseur", "No ground under the cursor").to_string())?,
+        };
+        // face à la caméra : l'avant du personnage (+z) tourné vers l'œil, à l'horizontale
+        let to_eye = eye - feet;
+        let yaw = to_eye.x.atan2(to_eye.z);
+        Ok(Transform { translation: feet, rotation: Quat::from_rotation_y(yaw), scale: Vec3::ONE })
+    }
+
+    /// Menu du clic droit dans la vue.
+    fn scene_menu_ui(&mut self, ctx: &egui::Context) {
+        let Some(menu) = self.scene_menu.clone() else { return };
+        let desc = {
+            let human = self.soldier_faction < 3;
+            let mut parts = vec![FACTIONS[self.soldier_faction].to_string()];
+            if human {
+                parts.push(soldier_word(SEXES[self.soldier_sex].1).to_string());
+            }
+            parts.push(soldier_word(CLASSES[self.soldier_class].1).to_string());
+            parts.join(" · ")
+        };
+        let mut add = None;
+        let area = egui::Area::new(egui::Id::new("scene_menu")).order(egui::Order::Foreground).fixed_pos(menu.pos).show(ctx, |ui| {
+            egui::Frame::menu(ui.style()).show(ui, |ui| {
+                ui.set_min_width(190.0);
+                match &menu.spot {
+                    Ok(place) => {
+                        if ui.button(tr!("➕ Ajouter un soldat ici", "➕ Add a soldier here")).clicked() {
+                            add = Some(*place);
+                        }
+                    }
+                    Err(why) => {
+                        ui.add_enabled(false, egui::Button::new(tr!("➕ Ajouter un soldat ici", "➕ Add a soldier here")));
+                        ui.label(egui::RichText::new(why).small().color(Color32::from_rgb(230, 150, 90)));
+                    }
+                }
+                ui.label(
+                    egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
+                );
+            });
+        });
+        let r = area.response.rect;
+        let close = ctx.input(|i| {
+            i.key_pressed(egui::Key::Escape) || (i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p)))
+        });
+        if let Some(place) = add {
+            self.scene_menu = None;
+            self.add_soldier_at(Some(place));
+        } else if close {
+            self.scene_menu = None;
+        }
+    }
+
     fn viewport_hint_en(&self) -> String {
         let km = &self.config.keymap;
         let k = |a: Action| km.slot_label(a, 0).unwrap_or_else(|| "—".into());
@@ -3622,14 +3836,14 @@ impl StudioApp {
         let (frame, key, cam) = (k(Action::FrameSelection), k(Action::SetKey), k(Action::ToggleCamera));
         if self.shot_view {
             format!(
-                "You are driving the shot camera: right click held = look   {wasd} = fly ({down}/{up} = down/up)   \
+                "You are driving the shot camera: right click held = look, right click = add a soldier   {wasd} = fly ({down}/{up} = down/up)   \
                  wheel = forward   right click + wheel = speed   Alt+click = orbit   {frame} = frame   {key} = camera key   \
                  {cam} = work   {} = photo",
                 k(Action::Photo)
             )
         } else {
             format!(
-                "Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
+                "Right click: add a soldier here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
                  Alt+click: orbit   Middle click: pan   Drag a character: move it (Ctrl: grid)   {}/{}: gizmo   \
                  {frame}: frame   {}: play   {key}: key   {cam}: shot",
                 k(Action::GizmoRotate),
@@ -4226,6 +4440,8 @@ impl StudioApp {
         let root_motion = self.clip_root_motion && clip.has_root_motion() && self.clip_mode == BlendMode::Replace;
         let (mode, weight, fade_in, fade_out, part) =
             (self.clip_mode, self.clip_weight, self.clip_fade_in, self.clip_fade_out, self.clip_part);
+        let ground = if root_motion { self.footing() } else { None };
+        let mut blocked = None;
         self.begin_edit();
         let mut last = start;
         if let Some(a) = self.scene.actor_mut(target) {
@@ -4249,10 +4465,12 @@ impl StudioApp {
                         blend: blend.clone(),
                         fade_in: if l == 0 { fade_in } else { 0 },
                         fade_out: if l + 1 == loops { fade_out } else { 0 },
+                        ground: ground.clone(),
                     };
-                    let (e, r) = clip.bake(a, last, &opts);
-                    last = e;
-                    root = r;
+                    let baked = clip.bake(a, last, &opts);
+                    last = baked.end;
+                    root = baked.root;
+                    blocked = blocked.or(baked.blocked);
                 }
             }
         }
@@ -4269,7 +4487,18 @@ impl StudioApp {
                 "{} écrit dans la timeline, images {start} à {last}{}",
                 "{} written to the timeline, frames {start} to {last}{}",
                 clip.name,
-                if root_motion { tr!(" (avec déplacement)", " (with root motion)") } else { "" }
+                match (root_motion, blocked) {
+                    (true, Some((f, crate::relief::Stop::Steep(_)))) => trf!(
+                        " (avec déplacement, arrêté par une pente trop forte à l'image {f})",
+                        " (with root motion, stopped by a too steep slope at frame {f})"
+                    ),
+                    (true, Some((f, crate::relief::Stop::Wall))) => trf!(
+                        " (avec déplacement, arrêté par un mur à l'image {f})",
+                        " (with root motion, stopped by a wall at frame {f})"
+                    ),
+                    (true, None) => tr!(" (avec déplacement)", " (with root motion)").into(),
+                    _ => String::new(),
+                }
             )
         };
     }
@@ -4284,6 +4513,7 @@ impl StudioApp {
         let t = (t0.elapsed().as_secs_f32() * self.clip_speed) % clip.duration().max(0.01);
         let clip = clip.clone();
         let root_motion = self.clip_root_motion && self.clip_mode == BlendMode::Replace;
+        let ground = if root_motion { self.footing() } else { None };
         let (mode, weight, part) = (self.clip_mode, self.clip_weight, self.clip_part);
         if let Some(a) = self.scene.actor_mut(target) {
             let sk = a.model.skeleton.clone();
@@ -4297,6 +4527,10 @@ impl StudioApp {
             }
             if root_motion && clip.has_root_motion() {
                 a.root_pose = clip.root_at(&a.root_pose, t);
+                // aperçu : les pieds sur le sol (sans arrêt aux pentes, il repart en boucle)
+                if let Some(y) = ground.as_ref().filter(|_| a.attachment.is_none()).and_then(|g| g.ground_y(a.root_pose.translation.x, a.root_pose.translation.z, a.root_pose.translation.y)) {
+                    a.root_pose.translation.y = y;
+                }
             }
             self.scene.update_world();
             ctx.request_repaint();
@@ -6216,6 +6450,8 @@ impl eframe::App for StudioApp {
         self.capture_binding(ctx);
         self.fly(ctx, dt);
         self.record_tick(dt);
+        self.scene.ground = self.footing();
+        self.scene.walking = self.walking();
         self.scene.evaluate(self.frame);
         self.apply_preview(ctx);
 

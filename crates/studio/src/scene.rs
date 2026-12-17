@@ -84,6 +84,38 @@ impl Actor {
         }
     }
 
+    /// Entre deux clés de la racine posées au sol : la racine suit le sol (voir [`ground_between_keys`]).
+    pub fn follow_ground(&mut self, g: &crate::relief::Footing, frame: f32) {
+        if let Some(y) = ground_between_keys(&self.anim.root, g, frame) {
+            self.root_pose.translation.y = y;
+        }
+    }
+
+    /// Marche automatique d'une clé de position à l'autre (voir [`crate::walk`]) : il regarde où
+    /// il va et ses jambes suivent le cycle de marche ou de course. Sans relief, une clé compte
+    /// comme posée si le trajet n'est pas plus raide qu'une forte pente (pas un vol).
+    pub fn walk(&mut self, w: &crate::walk::Walking, ground: Option<&crate::relief::Footing>, frame: f32) {
+        let on_ground = |k: &Key| match ground {
+            Some(g) => key_on_ground(g, k),
+            None => true,
+        };
+        let Some(s) = crate::walk::stride(&self.anim.root, &self.anim.bones, frame, w.fps, &w.gaits, on_ground) else { return };
+        if ground.is_none() {
+            let keys = &self.anim.root.keys;
+            let i = keys.partition_point(|k| (k.frame as f32) <= frame);
+            let d = Vec3::from(keys[i].t) - Vec3::from(keys[i - 1].t);
+            if d.y.abs() > 0.7 * Vec3::new(d.x, 0.0, d.z).length() {
+                return;
+            }
+        }
+        crate::walk::apply(&w.gaits, &s, &self.model.skeleton, &mut self.pose, &mut self.root_pose);
+    }
+
+    /// Tourne le personnage vers où il va (voir [`face_travel`]).
+    pub fn face_travel(&mut self, frame: i32, turn: i32) {
+        face_travel(&mut self.anim.root, frame, turn);
+    }
+
     /// Écrit une transformation locale d'os comme clé à l'image donnée.
     pub fn key_bone(&mut self, bone: usize, frame: i32, tr: Transform, interp: Interp) {
         if bone < self.anim.bones.len() {
@@ -129,6 +161,88 @@ impl Actor {
     }
 }
 
+/// Écart maximal (m) entre une clé de la racine et le sol sous elle pour qu'elle compte comme
+/// posée au sol (voir [`ground_between_keys`]).
+const KEY_ON_GROUND: f32 = 0.3;
+
+/// Hauteur de la racine à l'image `frame` quand elle est entre deux clés posées au sol : on
+/// rejoue la marche depuis la clé d'avant, tous les 10 cm du chemin, en suivant le sol d'un pas
+/// à l'autre (les marches d'un escalier une à une, les bosses) au lieu de la ligne droite d'une
+/// clé à l'autre. `None` ailleurs (sur une clé, avant la première, après la dernière, ou si une
+/// des deux clés est en l'air : un saut).
+pub fn ground_between_keys(track: &Track, g: &crate::relief::Footing, frame: f32) -> Option<f32> {
+    let keys = &track.keys;
+    let i = keys.partition_point(|k| (k.frame as f32) <= frame);
+    if i == 0 || i >= keys.len() || keys[i - 1].frame as f32 == frame {
+        return None;
+    }
+    let (a, b) = (&keys[i - 1], &keys[i]);
+    if !(key_on_ground(g, a) && key_on_ground(g, b)) {
+        return None;
+    }
+    let mut y = g.ground_y(a.t[0], a.t[2], a.t[1])?;
+    let (mut f, mut p) = (a.frame as f32, Vec3::from(a.t));
+    while f < frame {
+        let next = (f + 1.0).min(frame);
+        let q = track.sample(next)?.translation;
+        // pas de 10 cm au plus : une course rapide ne saute pas de marches
+        let n = (Vec3::new(q.x - p.x, 0.0, q.z - p.z).length() / 0.1).ceil().max(1.0) as usize;
+        for k in 1..=n {
+            let r = if n == 1 { q } else { track.sample(f + (next - f) * k as f32 / n as f32)?.translation };
+            y = g.ground_y(r.x, r.z, y).unwrap_or(y);
+        }
+        (f, p) = (next, q);
+    }
+    Some(y)
+}
+
+/// Clé de la racine posée au sol (à moins de [`KEY_ON_GROUND`] du sol sous elle).
+fn key_on_ground(g: &crate::relief::Footing, k: &Key) -> bool {
+    g.ground_y(k.t[0], k.t[2], k.t[1]).is_some_and(|y| (y - k.t[1]).abs() < KEY_ON_GROUND)
+}
+
+/// Tourne le personnage vers où il va : la clé de la racine à `frame` (arrivée B) et la clé
+/// d'avant (départ A) regardent de A vers B. S'il attendait immobile en A, il se tourne juste
+/// avant de partir (en `turn` images) ; s'il arrivait d'ailleurs en A, il se tourne sur place en
+/// A avant de repartir. Rien si A et B sont à moins de 30 cm.
+pub fn face_travel(track: &mut Track, frame: i32, turn: i32) {
+    let keys = &mut track.keys;
+    let Ok(b) = keys.binary_search_by_key(&frame, |k| k.frame) else { return };
+    if b == 0 {
+        return;
+    }
+    let a = b - 1;
+    let (pa, pb) = (Vec3::from(keys[a].t), Vec3::from(keys[b].t));
+    let d = Vec3::new(pb.x - pa.x, 0.0, pb.z - pa.z);
+    if d.length() < 0.3 {
+        return;
+    }
+    // nouvelle orientation : la même, tournée autour de la verticale vers B
+    let face = |r: [f32; 4]| {
+        let q = Quat::from_array(r).normalize();
+        let fwd = q * Vec3::Z;
+        let turn = Quat::from_rotation_y(d.x.atan2(d.z) - fwd.x.atan2(fwd.z));
+        (turn * q).normalize().to_array()
+    };
+    let old = keys[a];
+    let new_a = face(old.r);
+    keys[b].r = face(keys[b].r);
+    // immobile juste avant A (il attendait, ou une clé de demi-tour déjà posée)
+    let still_before = a > 0 && Vec3::from(keys[a - 1].t).distance(pa) < 0.05;
+    if a == 0 || still_before {
+        keys[a].r = new_a;
+        // il attendait depuis longtemps : il garde son orientation jusqu'à `turn` images du départ
+        if still_before && keys[a].frame - keys[a - 1].frame > turn {
+            track.set_key(Key { frame: old.frame - turn, ..old });
+        }
+    } else if keys[b].frame - keys[a].frame > 2 * turn {
+        // il arrivait d'ailleurs : arrivé en A, il se tourne sur place puis repart
+        track.set_key(Key { frame: old.frame + turn, r: new_a, ..old });
+    } else {
+        keys[a].r = new_a;
+    }
+}
+
 pub struct Scene {
     pub actors: Vec<Actor>,
     pub camera: CamTrack,
@@ -137,11 +251,24 @@ pub struct Scene {
     /// ambiance animée : rotation et intensité (sans clé : réglages fixes)
     pub ambiance: AmbTrack,
     pub next_id: u64,
+    /// relief du décor : les pieds des personnages qui s'y tiennent s'y posent (IK des jambes,
+    /// à l'affichage seulement, les clés ne changent pas)
+    pub ground: Option<crate::relief::Footing>,
+    /// marche automatique d'une clé de position à la suivante (à l'affichage seulement)
+    pub walking: Option<crate::walk::Walking>,
 }
 
 impl Default for Scene {
     fn default() -> Self {
-        Self { actors: Vec::new(), camera: CamTrack::default(), sun: SunTrack::default(), ambiance: AmbTrack::default(), next_id: 1 }
+        Self {
+            actors: Vec::new(),
+            camera: CamTrack::default(),
+            sun: SunTrack::default(),
+            ambiance: AmbTrack::default(),
+            next_id: 1,
+            ground: None,
+            walking: None,
+        }
     }
 }
 
@@ -266,8 +393,18 @@ impl Scene {
 
     /// Évalue toutes les poses et matrices monde à une image.
     pub fn evaluate(&mut self, frame: f32) {
+        let ground = self.ground.as_ref();
         for a in &mut self.actors {
             a.evaluate_local(frame);
+            if a.attachment.is_some() {
+                continue;
+            }
+            if let Some(g) = ground {
+                a.follow_ground(g, frame);
+            }
+            if let Some(w) = &self.walking {
+                a.walk(w, ground, frame);
+            }
         }
         self.update_world();
     }
@@ -301,7 +438,11 @@ impl Scene {
             let a = &mut self.actors[i];
             a.root_world = root;
             if merged.is_empty() {
-                a.world = a.model.skeleton.world_matrices(&a.pose, root);
+                let planted = match (&attachment, &self.ground) {
+                    (None, Some(g)) => crate::foot_ik::plant(&a.model.skeleton, &a.pose, root, g),
+                    _ => None,
+                };
+                a.world = planted.unwrap_or_else(|| a.model.skeleton.world_matrices(&a.pose, root));
             } else {
                 // fusion : os de même nom déformés comme ceux du parent, les autres suivent leur hiérarchie
                 let sk = &a.model.skeleton;
@@ -552,4 +693,76 @@ pub fn quat_from_euler_deg(e: Vec3) -> Quat {
 pub fn euler_deg_from_quat(q: Quat) -> Vec3 {
     let (y, x, z) = q.to_euler(glam::EulerRot::YXZ);
     Vec3::new(x.to_degrees(), y.to_degrees(), z.to_degrees())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::relief::{Footing, Relief};
+
+    /// Sol plat à y = 0 et escalier de 8 marches (25 cm × 40 cm) qui monte vers +x depuis x = 0,
+    /// puis palier à 2 m.
+    fn stairs() -> Footing {
+        let slab = |x0: f32, x1: f32, y: f32| {
+            let p = |x: f32, z: f32| Vec3::new(x, y, z);
+            [[p(x0, -2.0), p(x1, -2.0), p(x0, 2.0)], [p(x1, -2.0), p(x1, 2.0), p(x0, 2.0)]]
+        };
+        let mut solids: Vec<[Vec3; 3]> = slab(-10.0, 0.0, 0.0).to_vec();
+        for k in 0..8 {
+            solids.extend(slab(k as f32 * 0.4, (k + 1) as f32 * 0.4, (k + 1) as f32 * 0.25));
+        }
+        solids.extend(slab(3.2, 10.0, 2.0));
+        Footing { relief: Arc::new(Relief::new(Vec::new(), solids).unwrap()), ground: 0.0, max_slope: 35.0 }
+    }
+
+    fn key(frame: i32, t: [f32; 3], yaw_deg: f32) -> Key {
+        let tr = Transform { translation: Vec3::from(t), rotation: Quat::from_rotation_y(yaw_deg.to_radians()), scale: Vec3::ONE };
+        Key::new(frame, &tr, Interp::Smooth)
+    }
+
+    fn yaw(k: &Key) -> f32 {
+        let f = Quat::from_array(k.r) * Vec3::Z;
+        f.x.atan2(f.z).to_degrees()
+    }
+
+    /// De A (en bas) à B (sur le palier) : à chaque image la racine est sur une marche, jamais
+    /// dans l'escalier ni au-dessus.
+    #[test]
+    fn walks_on_each_step_between_keys() {
+        let g = stairs();
+        let track = Track { keys: vec![key(0, [-3.0, 0.0, 0.0], 0.0), key(100, [6.0, 2.0, 0.0], 0.0)] };
+        for f in 1..100 {
+            let p = track.sample(f as f32).unwrap().translation;
+            let y = ground_between_keys(&track, &g, f as f32).unwrap();
+            let step = if p.x < 0.0 { 0.0 } else if p.x >= 3.2 { 2.0 } else { ((p.x / 0.4).floor() + 1.0) * 0.25 };
+            assert!((y - step).abs() < 1e-4, "image {f} : x {:.2}, y {y} au lieu de {step}", p.x);
+        }
+        // une clé en l'air (un saut) : trajectoire laissée telle quelle
+        let jump = Track { keys: vec![key(0, [-3.0, 0.0, 0.0], 0.0), key(100, [-1.0, 1.5, 0.0], 0.0)] };
+        assert_eq!(ground_between_keys(&jump, &g, 50.0), None);
+    }
+
+    /// Il attendait en A en regardant ailleurs : A et B regardent vers B, il se tourne juste avant
+    /// de partir ; ajuster B de nouveau n'empile pas de clés.
+    #[test]
+    fn faces_point_b() {
+        let mut track = Track { keys: vec![key(0, [0.0, 0.0, 0.0], 57.5), key(121, [0.0, 0.0, 0.4], 57.5), key(284, [-14.7, 4.0, -0.7], 57.5)] };
+        // l'attente : une clé à 0 et une à 121 au même endroit (à 40 cm près : il s'est déjà déplacé)
+        track.keys[1].t = [0.0, 0.0, 0.0];
+        face_travel(&mut track, 284, 10);
+        let want = (-14.7f32).atan2(-0.7).to_degrees();
+        let frames: Vec<i32> = track.keys.iter().map(|k| k.frame).collect();
+        assert_eq!(frames, [0, 111, 121, 284]);
+        assert!((yaw(&track.keys[1]) - 57.5).abs() < 0.01);
+        assert!((yaw(&track.keys[2]) - want).abs() < 0.01 && (yaw(&track.keys[3]) - want).abs() < 0.01);
+        track.keys[3].t = [-14.0, 4.0, -2.0];
+        face_travel(&mut track, 284, 10);
+        assert_eq!(track.keys.len(), 4);
+        // arrivé d'ailleurs en B, il repart vers C : il se tourne sur place en B
+        track.set_key(key(400, [-14.0, 4.0, 8.0], 0.0));
+        face_travel(&mut track, 400, 10);
+        let frames: Vec<i32> = track.keys.iter().map(|k| k.frame).collect();
+        assert_eq!(frames, [0, 111, 121, 284, 294, 400]);
+        assert!(yaw(&track.keys[4]).abs() < 0.01 && yaw(&track.keys[5]).abs() < 0.01);
+    }
 }

@@ -222,6 +222,8 @@ pub struct DecorData {
     pub noise: Option<Vec<u8>>,
     /// flore du sol, posée ensuite autour de la caméra (`None` : végétation désactivée)
     pub ground_flora: Option<GroundFlora>,
+    /// relief du terrain, pour poser les personnages au sol (`None` sans terrain)
+    pub relief: Option<std::sync::Arc<crate::relief::Relief>>,
 }
 
 pub fn is_flora(actor: &str) -> bool {
@@ -470,6 +472,8 @@ pub fn load(
         let pts = terrain.quads.iter().flat_map(|q| &q.model.meshes).flat_map(|m| &m.vertices);
         effects.ground = crate::fx::Ground::new(settings.radius.max(200.0), pts.map(|v| Vec3::from(v.position) - origin));
     }
+    // (les instances ne sont encore que les objets : le terrain n'y est pas)
+    let relief = terrain_relief(&terrain.quads, origin, solid_triangles(&models, &instances, origin)).map(std::sync::Arc::new);
     textures.extend(terrain.details);
     for t in terrain.quads {
         instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: t.near, tint: None });
@@ -491,7 +495,7 @@ pub fn load(
     let beacons = beacons(game, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);
     let noise = crate::sky::noise_volume(game);
-    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora })
+    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora, relief })
 }
 
 // ---------------------------------------------------------------- flore du sol
@@ -1281,6 +1285,44 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
     Ok(out)
 }
 
+/// Relief du terrain chargé : le proche (un sommet tous les 2 m), puis le lointain (8 m). x et z
+/// passent dans le repère du studio, la hauteur reste celle du jeu (voir [`crate::relief`]).
+fn terrain_relief(quads: &[TerrainQuad], origin: Vec3, solids: Vec<[Vec3; 3]>) -> Option<crate::relief::Relief> {
+    let meshes = |near: bool| -> Vec<crate::relief::ReliefMesh> {
+        quads
+            .iter()
+            .filter(|q| q.near == near)
+            .flat_map(|q| &q.model.meshes)
+            .map(|m| {
+                let v = m.vertices.iter().map(|v| Vec3::new(v.position[0] - origin.x, v.position[1], v.position[2] - origin.z)).collect();
+                (v, m.indices.clone())
+            })
+            .collect()
+    };
+    use forgelight::terrain::vertex_spacing;
+    crate::relief::Relief::new(vec![(vertex_spacing(1), meshes(true)), (vertex_spacing(3), meshes(false))], solids)
+}
+
+/// Triangles des objets posés où un personnage peut se tenir (bâtiments, escaliers, rochers,
+/// caisses ; pas la végétation), en x, z du studio et hauteur du monde (voir [`crate::relief`]).
+fn solid_triangles(models: &[(String, Arc<Model>)], instances: &[DecorInstance], origin: Vec3) -> Vec<[Vec3; 3]> {
+    let by_name: std::collections::HashMap<&str, &Model> = models.iter().map(|(n, m)| (n.as_str(), m.as_ref())).collect();
+    // la matrice d'une instance mène au studio (sol du décor à y = 0) : on remet l'altitude
+    let lift = Vec3::new(0.0, origin.y, 0.0);
+    instances
+        .par_iter()
+        .filter(|i| !is_flora(&i.asset) && !i.asset.starts_with("terrain/"))
+        .flat_map_iter(|i| {
+            let mut out = Vec::new();
+            for mesh in by_name.get(i.asset.as_str()).map_or(&[][..], |m| &m.meshes) {
+                let pos: Vec<Vec3> = mesh.vertices.iter().map(|v| i.matrix.transform_point3(Vec3::from(v.position)) + lift).collect();
+                out.extend(mesh.indices.chunks_exact(3).filter_map(|t| Some([*pos.get(t[0] as usize)?, *pos.get(t[1] as usize)?, *pos.get(t[2] as usize)?])));
+            }
+            out
+        })
+        .collect()
+}
+
 /// Envoie le décor chargé au renderer (textures, modèles, instances).
 pub fn upload(renderer: &mut crate::render::Renderer, data: &DecorData) {
     renderer.forget_prefix("terrain/");
@@ -1355,6 +1397,240 @@ pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Relief d'un vrai décor comparé à la hauteur exacte du terrain du jeu (dossier du jeu
+    /// pris dans la configuration du studio). `cargo test -- --ignored relief_real`
+    #[test]
+    #[ignore]
+    fn relief_real_terrain() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let zone = Zone::parse(&game.read("Indar.zone").unwrap()).unwrap();
+        let s = DecorSettings { zone: "Indar".into(), center: [-300.0, 250.0], radius: 500.0, ground: None, ..DecorSettings::default() };
+        let t0 = std::time::Instant::now();
+        let parts = load_terrain(&game, &zone, &s).unwrap();
+        let t1 = std::time::Instant::now();
+        let ground = parts.ground.unwrap();
+        let origin = Vec3::new(s.center[0], ground, s.center[1]);
+        let relief = terrain_relief(&parts.quads, origin, Vec::new()).unwrap();
+        println!("terrain {:?}, relief {:?}", t1 - t0, t1.elapsed());
+        use forgelight::terrain::{chunk_name, Chunk};
+        let (mut worst, mut n, mut slopes) = (0.0f32, 0, Vec::new());
+        for i in 0..400 {
+            let (x, z) = (s.center[0] - 200.0 + (i % 20) as f32 * 20.3, s.center[1] - 200.0 + (i / 20) as f32 * 20.7);
+            // chunk .cnk1 qui contient le point : 4 × 4 tuiles, a suit z et b suit x
+            let h = &zone.header;
+            let tile = |v: f32, start: i32| start + ((v / h.tile_size).floor() as i32 - start).div_euclid(4) * 4;
+            let (a, b) = (tile(z, h.start_y), tile(x, h.start_x));
+            let exact = game.read(&chunk_name("Indar", a, b, 1)).and_then(|d| Chunk::parse(&d)).ok().and_then(|c| c.height_at(a, b, x, z));
+            let Some(exact) = exact else { continue };
+            let got = relief.height(x - origin.x, z - origin.z).unwrap();
+            worst = worst.max((got - exact).abs());
+            n += 1;
+            slopes.push(relief.slope_deg(x - origin.x, z - origin.z).unwrap());
+        }
+        slopes.sort_by(f32::total_cmp);
+        println!("{n} points, écart max {worst:.3} m ; pentes médiane {:.1}°, 90e centile {:.1}°, max {:.1}°", slopes[slopes.len() / 2], slopes[slopes.len() * 9 / 10], slopes[slopes.len() - 1]);
+        assert!(n > 100 && worst < 0.01);
+    }
+
+    /// Marches sur le sol de vraies bases (terrain et bâtiments, comme dans le studio) : depuis un
+    /// point, 20 m dans 8 directions ; hauteurs rencontrées (marches, sols) et ce qui arrête.
+    /// `cargo test --release -- --ignored real_buildings --nocapture`
+    #[test]
+    #[ignore]
+    fn real_buildings() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        // devant l'escalier métallique d'Amerish ; dans la grande salle à escalier d'Indar
+        for (zone, center, start) in [("Amerish", [1112.0, 648.0], Vec3::new(7.1, -4.03, -7.0)), ("Indar", [1460.0, -1179.0], Vec3::new(0.0, 0.13, 0.0))] {
+            let s = DecorSettings { zone: zone.into(), center, radius: 250.0, flora: false, ..DecorSettings::default() };
+            let (p, t) = (AtomicUsize::new(0), AtomicUsize::new(0));
+            let d = load(&game, &s, &HashSet::new(), &p, &t).unwrap();
+            let relief = d.relief.clone().unwrap();
+
+            let f = crate::relief::Footing { relief, ground: d.settings.ground.unwrap(), max_slope: 35.0 };
+            println!("{zone} : {} triangles d'objets, sol à {:.2}", f.relief.solid_triangles(), f.ground);
+            let mut walls = 0;
+            for k in 0..8 {
+                let a = k as f32 * std::f32::consts::FRAC_PI_4;
+                let dir = Vec3::new(a.sin(), 0.0, a.cos());
+                let mut p = f.place(start).unwrap();
+                let mut log = format!("{:>4}° : {:.2}", k * 45, p.y);
+                for _ in 0..400 {
+                    match f.walk(p, p + dir * 0.05) {
+                        Ok(q) => {
+                            if (q.y - p.y).abs() > 0.08 {
+                                log += &format!(" → {:.2}", q.y);
+                            }
+                            p = q;
+                        }
+                        Err(crate::relief::Stop::Wall) => {
+                            log += " ▮ mur";
+                            walls += 1;
+                            break;
+                        }
+                        Err(crate::relief::Stop::Steep(a)) => {
+                            log += &format!(" ✕ pente {a:.0}°");
+                            break;
+                        }
+                    }
+                }
+                println!("{log}  (à {:.1} m)", glam::Vec2::new(p.x - start.x, p.z - start.z).length());
+            }
+            assert!(f.relief.solid_triangles() > 100_000 && walls > 0);
+        }
+    }
+
+    /// Le déplacement A → B du soldat « (5) » du projet `carre_noir_bug` (escalier d'Indar) :
+    /// la racine sur les marches à chaque image, tournée vers B.
+    /// `cargo test --release -- --ignored user_stairs --nocapture`
+    #[test]
+    #[ignore]
+    fn user_stairs() {
+        use crate::anim::{Interp, Key, Track};
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let s = DecorSettings { zone: "Indar".into(), center: [0.0, 0.0], radius: 250.0, ground: Some(327.25), flora: false, ..DecorSettings::default() };
+        let (p, t) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let d = load(&game, &s, &HashSet::new(), &p, &t).unwrap();
+        let g = crate::relief::Footing { relief: d.relief.clone().unwrap(), ground: 327.25, max_slope: 35.0 };
+        let k = |f: i32, t: [f32; 3]| Key { frame: f, t, r: [0.0, 0.51171714, 0.0, 0.859154], s: [1.0; 3], interp: Interp::Smooth };
+        let mut track = Track { keys: vec![k(0, [-98.51459, 23.908325, -55.656445]), k(121, [-98.53233, 23.908264, -55.214813]), k(284, [-113.26534, 27.977356, -56.328938])] };
+        for key in &track.keys {
+            println!("clé {} : sol {:?} (clé à {:.3})", key.frame, g.ground_y(key.t[0], key.t[2], key.t[1]), key.t[1]);
+        }
+        crate::scene::face_travel(&mut track, 284, 10);
+        for key in &track.keys {
+            let f = glam::Quat::from_array(key.r) * Vec3::Z;
+            println!("clé {} : orientation {:.1}°", key.frame, f.x.atan2(f.z).to_degrees());
+        }
+        let mut worst = 0.0f32;
+        for f in 121..=284 {
+            let p = track.sample(f as f32).unwrap().translation;
+            let y = crate::scene::ground_between_keys(&track, &g, f as f32).unwrap_or(p.y);
+            // le sol juste sous la racine posée (doit être elle-même)
+            let under = g.ground_y(p.x, p.z, y).unwrap();
+            worst = worst.max((under - y).abs());
+            // l'ancienne version : le sol sous la ligne droite d'une clé à l'autre
+            let old = g.ground_y(p.x, p.z, p.y).unwrap_or(p.y);
+            if f % 12 == 1 || (old - y).abs() > 0.3 {
+                println!("image {f} : x {:.2} z {:.2}  ligne droite {:.2}  ancienne {:.2}  sur le sol {:.2}", p.x, p.z, p.y, old, y);
+            }
+            // jamais sous la ligne droite de plus d'une marche : il ne passe pas sous l'escalier
+            assert!(y > p.y - 0.8, "image {f} : {y:.2} sous l'escalier");
+        }
+        println!("écart max racine / sol sous elle : {worst:.3} m");
+        assert!(worst < 0.01);
+    }
+
+    /// Marche automatique du soldat « (5) » de `carre_noir_bug` sur l'escalier d'Indar, avec le
+    /// vrai squelette et le vrai cycle du jeu : il regarde où il va, le pied posé ne glisse pas.
+    /// `cargo test --release -- --ignored user_walk --nocapture`
+    #[test]
+    #[ignore]
+    fn user_walk() {
+        use crate::anim::{Interp, Key};
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let s = DecorSettings { zone: "Indar".into(), center: [0.0, 0.0], radius: 250.0, ground: Some(327.25), flora: false, ..DecorSettings::default() };
+        let (p, t) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let d = load(&game, &s, &HashSet::new(), &p, &t).unwrap();
+        let net = game.load_network(crate::walk::NETWORK).unwrap();
+        let gaits = std::sync::Arc::new(crate::walk::Gaits::load(&net, "Rifle").unwrap());
+        println!("marche {} ({:.2} m/cycle), course {:?}", gaits.walk.clip.name, gaits.walk.stride, gaits.run.as_ref().map(|r| (&r.clip.name, r.stride)));
+        let model = std::sync::Arc::new(game.load_model("Armor_TR_Male_HeavyAssault_Base.adr").unwrap());
+        let mut scene = crate::scene::Scene::default();
+        let id = scene.add("Armor_TR_Male_HeavyAssault_Base.adr", model);
+        scene.ground = Some(crate::relief::Footing { relief: d.relief.clone().unwrap(), ground: 327.25, max_slope: 35.0 });
+        scene.walking = Some(crate::walk::Walking { gaits, fps: 30.0 });
+        let k = |f: i32, t: [f32; 3]| Key { frame: f, t, r: [0.0, 0.51171714, 0.0, 0.859154], s: [1.0; 3], interp: Interp::Smooth };
+        scene.actor_mut(id).unwrap().anim.root.keys = vec![k(0, [-98.51459, 23.908325, -55.656445]), k(121, [-98.53233, 23.908264, -55.214813]), k(284, [-113.26534, 27.977356, -56.328938])];
+        let rig = crate::dance::Rig::find(&scene.actor(id).unwrap().model.skeleton).unwrap();
+        let mut prev: Option<[Vec3; 2]> = None;
+        let (mut slide, mut planted, mut worst_dir) = (0.0f32, 0usize, 0.0f32);
+        for f in 121..=284 {
+            scene.evaluate(f as f32);
+            let a = scene.actor(id).unwrap();
+            let feet = [a.world[rig.ankle[0]].w_axis.truncate(), a.world[rig.ankle[1]].w_axis.truncate()];
+            let root = a.root_world.w_axis.truncate();
+            let fwd = a.root_world.z_axis.truncate();
+            // direction : vers B (le trajet va vers -x)
+            if f > 140 && f < 270 {
+                let dir = (Vec3::new(-113.26534, 0.0, -56.328938) - Vec3::new(root.x, 0.0, root.z)).normalize();
+                worst_dir = worst_dir.max(Vec3::new(fwd.x, 0.0, fwd.z).normalize().angle_between(dir).to_degrees());
+            }
+            if let Some(pf) = prev {
+                // pied posé = celui qui bouge le moins ; il ne doit pas avancer
+                let mv = |s: usize| Vec3::new(feet[s].x - pf[s].x, 0.0, feet[s].z - pf[s].z).length();
+                let m = mv(0).min(mv(1));
+                slide += m;
+                planted += 1;
+                if f % 10 == 0 {
+                    println!("image {f} : racine x {:.2} y {:.2}  pieds y {:.2} {:.2}  pied posé glisse {:.3} m/image", root.x, root.y, feet[0].y, feet[1].y, m);
+                }
+            }
+            prev = Some(feet);
+        }
+        let path = Vec3::new(-113.26534 + 98.53233, 0.0, -56.328938 + 55.214813).length();
+        println!("chemin {path:.2} m ; pied posé : {slide:.2} m en tout sur {planted} images ; écart de direction max {worst_dir:.1}°");
+        assert!(worst_dir < 10.0);
+        // le cycle du jeu glisse déjà de lui-même (44 à 56 % de sa distance, voir walk::real::gait_slide)
+        assert!(slide < path * 0.65, "le pied posé glisse de {slide:.2} m");
+    }
+
+    /// Pieds d'un vrai soldat posés en travers de vraies pentes d'Indar : chaque cheville à sa
+    /// hauteur de repos au-dessus du sol sous elle. `cargo test -- --ignored feet_on_real`
+    #[test]
+    #[ignore]
+    fn feet_on_real_slopes() {
+        use crate::relief::Footing;
+        use glam::{Mat4, Quat};
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let sk = game.load_model("Armor_TR_Male_HeavyAssault_Base.adr").unwrap().skeleton;
+        let zone = Zone::parse(&game.read("Indar.zone").unwrap()).unwrap();
+        let s = DecorSettings { zone: "Indar".into(), center: [-300.0, 250.0], radius: 300.0, ground: None, ..DecorSettings::default() };
+        let parts = load_terrain(&game, &zone, &s).unwrap();
+        let origin = Vec3::new(s.center[0], parts.ground.unwrap(), s.center[1]);
+        let f = Footing { relief: std::sync::Arc::new(terrain_relief(&parts.quads, origin, Vec::new()).unwrap()), ground: 0.0, max_slope: 90.0 };
+        let bone = |n: &str| sk.bones.iter().position(|b| b.name == n).unwrap();
+        let (la, ra) = (bone("L_ANKLE"), bone("R_ANKLE"));
+        let rest = sk.bones[la].bind_world.w_axis.y;
+        let (mut tested, mut worst) = (0, 0.0f32);
+        for i in 0..2000 {
+            let (x, z) = ((i % 50) as f32 * 7.3 - 180.0, (i / 50) as f32 * 7.7 - 150.0);
+            let Some(slope) = f.relief.slope_deg(x, z) else { continue };
+            if !(15.0..35.0).contains(&slope) {
+                continue;
+            }
+            // en travers de la pente : le sol monte sur le côté du personnage
+            let n = f.relief.normal(x, z).unwrap();
+            let yaw = n.x.atan2(n.z) + std::f32::consts::FRAC_PI_2;
+            let p = Vec3::new(x, f.ground_y(x, z, 0.0).unwrap(), z);
+            let root = Mat4::from_rotation_translation(Quat::from_rotation_y(yaw), p);
+            let before = sk.world_matrices(&sk.rest_pose(), root);
+            let Some(w) = crate::foot_ik::plant(&sk, &sk.rest_pose(), root, &f) else { continue };
+            let gap = |m: &[Mat4], b: usize| {
+                let a = m[b].w_axis.truncate();
+                a.y - f.ground_y(a.x, a.z, 0.0).unwrap()
+            };
+            let (gl, gr) = (gap(&w, la), gap(&w, ra));
+            if tested < 6 {
+                println!(
+                    "pente {slope:4.1}° : chevilles au-dessus du sol avant {:+.3} / {:+.3}, après {gl:+.3} / {gr:+.3} (repos {rest:.3}), bassin {:+.3}",
+                    gap(&before, la), gap(&before, ra), w[bone("COG")].w_axis.y - before[bone("COG")].w_axis.y
+                );
+            }
+            worst = worst.max((gl - rest).abs()).max((gr - rest).abs());
+            tested += 1;
+            if tested == 20 {
+                break;
+            }
+        }
+        println!("{tested} pentes, écart max à la hauteur de repos {worst:.3} m");
+        assert!(tested >= 10 && worst < 0.03);
+    }
 
     /// Un projet enregistré avant la lumière du ciel garde son ambiance ; un nouveau décor la prend.
     #[test]

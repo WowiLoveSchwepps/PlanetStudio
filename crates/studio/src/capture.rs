@@ -544,10 +544,11 @@ pub fn run(args: &[String]) -> Result<()> {
                     },
                     fade_in: if l == 0 && li > 0 { fade_in } else { 0 },
                     fade_out: 0,
+                    ground: None,
                 };
-                let (e, r) = clip.bake(a, end, &opts);
-                end = e;
-                root_tr = r;
+                let baked = clip.bake(a, end, &opts);
+                end = baked.end;
+                root_tr = baked.root;
             }
             last = last.max(end);
         }

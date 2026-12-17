@@ -34,6 +34,8 @@ pub(super) struct DecorState {
     particles_prepared: Option<crate::particles::Kind>,
     /// flore du sol du décor affiché, posée autour des caméras
     pub flora: Option<crate::decor::GroundFlora>,
+    /// relief du terrain affiché, pour poser les personnages au sol
+    pub relief: Option<std::sync::Arc<crate::relief::Relief>>,
 }
 
 impl Default for DecorState {
@@ -53,6 +55,7 @@ impl Default for DecorState {
             sun_on_load: false,
             particles_prepared: None,
             flora: None,
+            relief: None,
         }
     }
 }
@@ -87,6 +90,7 @@ impl StudioApp {
         self.decor.applied = None;
         self.decor.info.clear();
         self.decor.flora = None;
+        self.decor.relief = None;
         self.renderer.clear_decor();
         self.force_render = true;
     }
@@ -100,6 +104,7 @@ impl StudioApp {
             Ok(mut data) => {
                 crate::decor::upload(&mut self.renderer, &data);
                 self.decor.flora = data.ground_flora.take();
+                self.decor.relief = data.relief.take();
                 if std::mem::take(&mut self.decor.sun_on_load) && data.settings.sun_follows {
                     if let Some(sun) = data.sky.as_ref().and_then(|k| k.sun.clone()) {
                         self.apply_sky_sun(&sun);
@@ -464,6 +469,38 @@ impl StudioApp {
 
     /// Place l'altitude `ground` du jeu sur la grille, en direct, si le décor affiché est chargé au
     /// lieu du brouillon (sinon le réglage attend « Charger le décor »).
+    /// De quoi poser les personnages sur le relief du décor affiché, si c'est demandé.
+    pub(super) fn footing(&self) -> Option<crate::relief::Footing> {
+        let g = &self.config.ground;
+        if !g.follow || !self.renderer.decor_visible || self.decor.loading {
+            return None;
+        }
+        Some(crate::relief::Footing {
+            relief: self.decor.relief.clone()?,
+            ground: self.decor.applied.as_ref()?.ground.unwrap_or(0.0),
+            max_slope: g.max_slope,
+        })
+    }
+
+    /// Marche automatique d'une clé de position à l'autre, si elle est demandée et que les
+    /// cycles de l'allure choisie sont chargés (ils se décodent ici au premier besoin).
+    pub(super) fn walking(&mut self) -> Option<crate::walk::Walking> {
+        let style = &self.config.ground.walk_style;
+        if !self.config.ground.walk {
+            return None;
+        }
+        if self.gaits.as_ref().is_none_or(|(s, _)| s != style) {
+            let net = self.walk_net.clone()?;
+            let gaits = crate::walk::Gaits::load(&net, style).map(std::sync::Arc::new);
+            if gaits.is_none() {
+                self.status = trf!("Pas de cycle de marche pour l'allure {style}", "No walk cycle for the {style} stance");
+            }
+            self.gaits = Some((style.clone(), gaits));
+        }
+        let gaits = self.gaits.as_ref()?.1.clone()?;
+        Some(crate::walk::Walking { gaits, fps: self.fps })
+    }
+
     fn lift_decor(&mut self, ground: f32) {
         if self.decor.loading {
             return;
@@ -607,6 +644,54 @@ impl StudioApp {
                     self.decor.draft.ground = Some(g);
                     self.lift_decor(g);
                 }
+            });
+            ui.horizontal(|ui| {
+                let g = &mut self.config.ground;
+                ui.checkbox(&mut g.follow, tr!("Personnages posés sur le sol", "Characters stand on the ground"))
+                    .on_hover_text(tr!(
+                        "Glissé à la souris, un personnage se pose sur le sol : le terrain, et aussi les \
+                         sols, escaliers et toits des bâtiments, les passerelles, les rochers (pas la \
+                         végétation). Sa marche suit le sol (animation avec déplacement) et monte les \
+                         marches ; un mur, une rambarde ou un meuble l'arrête, comme une pente plus forte \
+                         que le maximum. Sur une pente, chaque pied se pose sur le sol sous lui : le \
+                         bassin descend et la jambe du pied le plus haut se plie.",
+                        "Dragged with the mouse, a character stands on the ground: the terrain, and also \
+                         building floors, stairs and roofs, walkways, rocks (not vegetation). Its walk \
+                         follows the ground (animation with root motion) and climbs steps; a wall, a \
+                         railing or furniture stops it, as does a slope steeper than the maximum. On a \
+                         slope, each foot rests on the ground under it: the pelvis lowers and the leg of \
+                         the higher foot bends."
+                    ));
+                ui.add_enabled(g.follow, egui::Slider::new(&mut g.max_slope, 5.0..=80.0).suffix("°").fixed_decimals(0))
+                    .on_hover_text(tr!("Pente maximale où un personnage peut se tenir", "Steepest slope a character can stand on"));
+            });
+            ui.horizontal(|ui| {
+                let g = &mut self.config.ground;
+                ui.checkbox(&mut g.walk, tr!("Marche automatique", "Automatic walk"))
+                    .on_hover_text(tr!(
+                        "Quand un personnage va d'une position (clé) à une autre éloignée d'au moins \
+                         30 cm, il regarde où il va et marche, ou court s'il va vite (plus de 3 m/s), \
+                         au rythme du chemin parcouru : ses pieds ne glissent pas. Calculé à \
+                         l'affichage, sans écrire de clés : déplacer l'arrivée change la marche. Une \
+                         animation déjà posée sur ses os entre les deux positions garde la main.",
+                        "When a character goes from one position (key) to another at least 30 cm away, \
+                         it faces where it goes and walks, or runs when fast (over 3 m/s), at the pace \
+                         of the distance covered: its feet do not slide. Computed for display, without \
+                         writing keys: moving the destination changes the walk. An animation already \
+                         set on its bones between the two positions takes precedence."
+                    ));
+                let label = |s: &str| {
+                    crate::walk::STYLES.iter().find(|(id, ..)| *id == s).map_or(s.to_string(), |(_, fr, en)| tr!(*fr, *en).to_string())
+                };
+                ui.add_enabled_ui(g.walk, |ui| {
+                    egui::ComboBox::from_id_salt("walk_style").selected_text(label(&g.walk_style)).show_ui(ui, |ui| {
+                        for (id, ..) in crate::walk::STYLES {
+                            ui.selectable_value(&mut g.walk_style, id.to_string(), label(id));
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!("Allure : l'arme ou l'outil que tient le soldat en marchant", "Stance: the weapon or tool the soldier holds while walking"));
+                });
             });
             ui.separator();
             ui.horizontal(|ui| {

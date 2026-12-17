@@ -146,7 +146,7 @@ impl DecodedClip {
     /// Le clip est combiné avec l'animation déjà présente (remplacement pondéré
     /// avec fondus, ou superposition additive). Avec `root_start`, le déplacement
     /// de la racine est aussi écrit. Renvoie la dernière image et la racine finale.
-    pub fn bake(&self, actor: &mut Actor, start: i32, bake: &BakeOptions) -> (i32, Option<Transform>) {
+    pub fn bake(&self, actor: &mut Actor, start: i32, bake: &BakeOptions) -> Baked {
         let sk = actor.model.skeleton.clone();
         let mapping = self.bone_mapping(&sk);
         let frames = ((self.duration() / bake.speed.max(0.01)) * bake.fps).round().max(0.0) as i32;
@@ -162,6 +162,9 @@ impl DecodedClip {
             .collect();
         let root_start = bake.root_start.filter(|_| self.has_root_motion() && bake.blend.mode == BlendMode::Replace);
         let mut root_end = root_start;
+        // sur le relief : seulement pour un personnage libre (sa racine est dans le monde)
+        let ground = bake.ground.as_ref().filter(|_| actor.attachment.is_none());
+        let mut blocked = None;
         for k in 0..=frames {
             let time = k as f32 / bake.fps * bake.speed;
             let w = bake.blend.weight * fade(k, frames, bake.fade_in, bake.fade_out);
@@ -172,12 +175,26 @@ impl DecodedClip {
                 }
             }
             if let Some(r0) = &root_start {
-                let r = self.root_at(r0, time);
+                let mut r = self.root_at(r0, time);
+                if let Some(g) = ground {
+                    let prev = root_end.map_or(r0.translation, |p| p.translation);
+                    // le sol sous ses pieds d'avant : il monte et descend les marches une à une ;
+                    // un mur ou une pente trop forte l'arrête
+                    match blocked.is_none().then(|| g.walk(prev, r.translation)) {
+                        Some(Ok(p)) => r.translation = p,
+                        // arrêté : il continue sur place (il garde le pas de l'animation)
+                        Some(Err(stop)) => {
+                            blocked = Some((start + k, stop));
+                            r.translation = prev;
+                        }
+                        None => r.translation = prev,
+                    }
+                }
                 actor.anim.root.set_key(Key::new(start + k, &r, Interp::Linear));
                 root_end = Some(r);
             }
         }
-        (start + frames, root_end)
+        Baked { end: start + frames, root: root_end, blocked }
     }
 }
 
@@ -243,6 +260,19 @@ pub struct BakeOptions {
     /// fondu d'entrée / de sortie, en images
     pub fade_in: i32,
     pub fade_out: i32,
+    /// relief où poser les pieds pendant le déplacement (root motion) : la racine suit le sol et
+    /// s'arrête devant une pente trop forte
+    pub ground: Option<crate::relief::Footing>,
+}
+
+/// Résultat de [`DecodedClip::bake`].
+pub struct Baked {
+    /// dernière image écrite
+    pub end: i32,
+    /// racine à la fin (pour enchaîner une boucle), si le clip déplace le personnage
+    pub root: Option<Transform>,
+    /// image où le personnage a été arrêté (pente trop forte, mur), et par quoi
+    pub blocked: Option<(i32, crate::relief::Stop)>,
 }
 
 /// Facteur de fondu (lissé) à l'image k d'un clip de `len` images.
@@ -259,4 +289,34 @@ fn fade(k: i32, len: i32, fade_in: i32, fade_out: i32) -> f32 {
         f *= smooth((len - k) as f32 / fade_out as f32);
     }
     f
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Liste les clips de marche et de course de ThirdPerson.mrn, avec leur trajectoire.
+    /// `cargo test --release -- --ignored list_walk_clips --nocapture`
+    #[test]
+    #[ignore]
+    fn list_walk_clips() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = forgelight::GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let net = game.load_network("ThirdPerson.mrn").unwrap();
+        for c in net.main_clips() {
+            let l = c.name.to_ascii_lowercase();
+            if !(l.contains("walk") || l.contains("run") || l.contains("jog") || l.contains("sprint") || l.contains("idle")) || l.contains("additive") {
+                continue;
+            }
+            let d = DecodedClip::decode(&net, c).unwrap();
+            let end = d.trajectory.as_ref().and_then(|t| t.last().copied());
+            println!(
+                "{:<60} {:<28} {:.2}s {}",
+                c.name,
+                c.category,
+                d.duration(),
+                end.map_or("immobile".into(), |(q, p)| format!("dép {:.2} {:.2} {:.2} ({:.2} m/s) rot {:.0}°", p.x, p.y, p.z, p.length() / d.duration(), q.to_euler(glam::EulerRot::YXZ).0.to_degrees()))
+            );
+        }
+    }
 }
