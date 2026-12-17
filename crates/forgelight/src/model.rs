@@ -122,7 +122,7 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
-    /// champs de force : paramètres numériques du matériau, palette de l'acteur comprise
+    /// champs de force et bandes `Glow` : paramètres numériques du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
 }
@@ -176,12 +176,20 @@ impl Mesh {
         is_forcefield_material(&self.material_definition)
     }
 
-    /// Textures `Color1` à `Color3` du matériau `AdditiveGlow` ; celle du maillage à défaut.
+    /// Bandes lumineuses `Glow` (portails de distorsion, arbres corrompus d'Esamir) : surface opaque
+    /// à trois textures défilantes.
+    pub fn is_glow(&self) -> bool {
+        self.material_definition.eq_ignore_ascii_case("Glow")
+    }
+
+    /// Textures `Color1` à `Color3` des matériaux `AdditiveGlow` (celle du maillage à défaut) et
+    /// `Glow`.
     pub fn glow_textures(&self) -> [Option<&String>; 3] {
+        let additive = self.material_definition.eq_ignore_ascii_case("AdditiveGlow");
         ["Color1", "Color2", "Color3"].map(|n| {
             self.slot_texture(crate::hash::jenkins(n.as_bytes()))
-                .or(self.diffuse.as_ref())
-                .filter(|_| self.material_definition.eq_ignore_ascii_case("AdditiveGlow"))
+                .or(self.diffuse.as_ref().filter(|_| additive))
+                .filter(|_| additive || self.is_glow())
         })
     }
 
@@ -503,6 +511,7 @@ impl Model {
             // textures de détail (`Shared_*_C.dds`) qui ne sont pas la couleur de base
             let in_slot = |s: u32| texture_slots.iter().find(|(k, _)| *k == s).map(|(_, t)| t.clone());
             let forcefield = is_forcefield_material(&def_name);
+            let def_glow = def_name.eq_ignore_ascii_case("Glow");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -531,7 +540,7 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
-                params: mat.filter(|_| forcefield).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_glow).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))

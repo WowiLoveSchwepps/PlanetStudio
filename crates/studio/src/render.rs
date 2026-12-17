@@ -823,6 +823,34 @@ fn water_slope(p: vec2<f32>, t: f32, fp: f32) -> vec2<f32> {
     return s;
 }
 
+fn to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let s = max(c, vec3<f32>(0.0));
+    return select(1.055 * pow(s, vec3<f32>(1.0 / 2.4)) - 0.055, s * 12.92, s <= vec3<f32>(0.0031308));
+}
+fn to_linear(c: vec3<f32>) -> vec3<f32> {
+    let s = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(pow((s + 0.055) / 1.055, vec3<f32>(2.4)), s / 12.92, s <= vec3<f32>(0.04045));
+}
+
+// Bandes `Glow` du jeu (technique `EmissiveWith3Textures`, désassemblée) : trois textures, chacune
+// sur son jeu d'UV × `Scale`n, qui défilent de `Scroll`n par seconde, pesées par leur propre alpha,
+// qui défile à part (`AScroll`n : les impulsions). Couleur = somme, en valeurs sRGB que l'éclairage
+// du jeu décode ensuite ; émissif (a) = somme des alphas. La surface est opaque et sans reflet.
+fn glow_bands(i: VOut, bias: f32) -> vec4<f32> {
+    let t = g.quality2.w;
+    let k = mat.eco_layer;
+    let u1 = i.uv * k[0].xy;
+    let u2 = i.uv1 * k[0].zw;
+    let u3 = i.uv2 * k[1].xy;
+    let c1 = to_srgb(textureSampleBias(t_diffuse, s_tex, u1 + t * k[1].zw, bias).rgb);
+    let c2 = to_srgb(textureSampleBias(t_normal, s_tex, u2 + t * k[2].xy, bias).rgb);
+    let c3 = to_srgb(textureSampleBias(t_spec, s_tex, u3 + t * k[2].zw, bias).rgb);
+    let a1 = textureSampleBias(t_diffuse, s_tex, u1 + t * k[3].xy, bias).a;
+    let a2 = textureSampleBias(t_normal, s_tex, u2 + t * k[3].zw, bias).a * k[4].z;
+    let a3 = textureSampleBias(t_spec, s_tex, u3 + t * k[4].xy, bias).a * k[4].w;
+    return vec4<f32>(to_linear(c1 * a1 + c2 * a2 + c3 * a3), clamp(a1 + a2 + a3, 0.0, 1.0));
+}
+
 @fragment
 fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let v = normalize(g.cam_pos.xyz - i.wpos);
@@ -856,6 +884,23 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         if (kd > 0.0) { dif = vec4<f32>(mix(dif.rgb, catmull_rom(t_diffuse, s_main, i.uv, tsz).rgb, kd), dif.a); }
         if (kn > 0.0) { tn = mix(tn, catmull_rom(t_normal, s_main, i.uv, nsz), kn); }
         if (ks > 0.0) { ts = mix(ts, catmull_rom(t_spec, s_tex, i.uv, ssz), ks); }
+    }
+    // bandes `Glow` : leurs textures prennent la place de la couleur, du relief et du `_S`
+    let glowing = mat.extra2.w > 1.5;
+    var glow_light = vec3<f32>(0.0);
+    if (glowing) {
+        let b = glow_bands(i, bias);
+        // canal émissif e du shader `globalLight` : couleur × 2^(8 e − 4), éteint en douceur sous
+        // 0,1875 ; une radiance, ramenée à l'échelle du studio (/ 12)
+        var e = b.a;
+        if (e < 0.1875) {
+            let q = (e - 0.1875) * 5.333333;
+            e = 0.1875 - q * q;
+        }
+        glow_light = b.rgb * exp2(e * 8.0 - 4.0) / 12.0;
+        dif = vec4<f32>(b.rgb, 1.0);
+        tn = vec4<f32>(0.5, 0.5, 0.0, 0.5);
+        ts = vec4<f32>(0.0);
     }
     var base = dif.rgb * actor.tint.rgb;
     // couleur des lumières : celle de _C seule, avant camouflage, décalcomanie, détail répété et
@@ -926,6 +971,10 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         let p = normalize(t * x + b * y + n0 * z);
         // sur une face vue de dos, on garde la même perturbation de l'autre côté
         n = normalize(p - n0 * dot(p, n0) + ng * abs(dot(p, n0)));
+    }
+    // bandes `Glow` : le jeu les éclaire comme si elles faisaient face à la caméra
+    if (glowing) {
+        n = -normalize(vec3<f32>(g.view_proj[0].w, g.view_proj[1].w, g.view_proj[2].w));
     }
     // terrain : la carte donne directement la normale du monde (X dans A, Z dans G), plus fine
     // que le maillage
@@ -1168,7 +1217,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     let e_min = min(emis_base.r, min(emis_base.g, emis_base.b));
     let e_sat = 1.0 - e_min / max(e_max, 1e-4);
     let e_col = emis_base * mix(1.0, 1.0 / max(e_max, 0.15), e_sat);
-    c = c + e_col * emis * EMISSIVE_GAIN * g.flags.y;
+    c = c + e_col * emis * EMISSIVE_GAIN * g.flags.y + glow_light * g.flags.y;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     c = c * g.quality.y;
     c = c + actor.flags.x * rim * 0.45 * vec3<f32>(1.0, 0.75, 0.2);
@@ -1191,7 +1240,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(apply_fog_shadowed(c, i.wpos), out_a);
 }
 
-// Matériau lumineux (`Glow`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
+// Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
 // est derrière, au gain du matériau (extra2.z) et à l'intensité des zones émissives. Le brouillard
 // l'atténue sans l'éclaircir (apply_fog est affine en la couleur). Les champs de force sont dans
 // `forcefield.wgsl`.
@@ -2165,9 +2214,6 @@ struct ScenePipelines {
     /// champs de force du jeu, qui lisent la profondeur : acteurs et décor
     field_mesh: wgpu::RenderPipeline,
     field_decor: wgpu::RenderPipeline,
-    /// profondeur seule, pour les surfaces qui cachent les champs de force
-    hide_mesh: wgpu::RenderPipeline,
-    hide_decor: wgpu::RenderPipeline,
     field_layout: wgpu::BindGroupLayout,
     line_depth: wgpu::RenderPipeline,
     line_overlay: wgpu::RenderPipeline,
@@ -2334,8 +2380,8 @@ struct GpuMesh {
     /// matériau lumineux (voir [`self_lit_gain`]) : sa couleur s'ajoute, sans éclairage, dans la
     /// passe des champs de force ; 0 pour les autres
     self_lit: f32,
-    /// bandes `Glow` : opaques dans le jeu, elles cachent les champs de force derrière elles
-    hides_fields: bool,
+    /// bandes `Glow` (voir [`glow_params`])
+    glow_bands: Option<[[f32; 4]; 5]>,
     /// terrain : textures de détail (minuscules) du sol et de la roche, avec le côté d'une
     /// répétition (m)
     detail: Vec<(String, f32)>,
@@ -2527,12 +2573,30 @@ impl ForceField {
     }
 }
 
+/// Réglages des bandes `Glow` pour `glow_bands` : `Scale`n, `Scroll`n et `AScroll`n des trois
+/// textures (U, V), puis la présence des deux dernières.
+fn glow_params(m: &forgelight::Mesh) -> Option<[[f32; 4]; 5]> {
+    if !m.is_glow() {
+        return None;
+    }
+    let uv = |name: &str, k: u32, d: f32| ["U", "V"].map(|a| m.param(&format!("{name}{k}_{a}")).and_then(|v| v.first().copied()).unwrap_or(d));
+    let pair = |a: [f32; 2], b: [f32; 2]| [a[0], a[1], b[0], b[1]];
+    let has = m.glow_textures().map(|t| t.is_some() as u8 as f32);
+    Some([
+        pair(uv("Scale", 1, 1.0), uv("Scale", 2, 1.0)),
+        pair(uv("Scale", 3, 1.0), uv("Scroll", 1, 0.0)),
+        pair(uv("Scroll", 2, 0.0), uv("Scroll", 3, 0.0)),
+        pair(uv("AScroll", 1, 0.0), uv("AScroll", 2, 0.0)),
+        pair(uv("AScroll", 3, 0.0), [has[1], has[2]]),
+    ])
+}
+
 /// Matériaux lumineux du jeu, dessinés en lumière ajoutée (sans éclairage) : leur couleur est
 /// celle de la lumière, le noir est transparent. Ils n'ont pas de `_S` (dont le canal B porte les
 /// lumières des autres matériaux) : rendus comme une surface ordinaire, ils restaient mats, même
 /// de nuit. Renvoie le gain de leur couleur (linéaire), 0 pour les autres matériaux.
-/// - `Glow`, `GlowBlend*` : bandes lumineuses des portails de distorsion
-///   (`Common_Structures_Warpgate_TilingGlowA_C.dds`), grille des bacs du Biolab ;
+/// - `GlowBlend*` : grille des bacs du Biolab (les bandes `Glow` des portails sont opaques, voir
+///   [`glow_params`]) ;
 /// - `SimpleEmissive` : ampoules unies (`yellow.dds` des mâts d'éclairage) ;
 /// - `BumpRigidHologram*` : écrans des consoles et des murs de moniteurs
 ///   (`Common_Props_MonitorScreenAtlas_01.dds`), plus doux.
@@ -2542,9 +2606,6 @@ fn self_lit_gain(material_definition: &str) -> f32 {
         1.2
     } else if m == "simpleemissive" {
         3.0
-    } else if m == "glow" {
-        // (leur alpha, 0,1 à 0,5, dose la lumière)
-        6.0
     } else if m.starts_with("glowblend") {
         2.5
     } else {
@@ -2818,8 +2879,6 @@ pub struct Renderer {
     ff_decor_pipeline: wgpu::RenderPipeline,
     field_mesh_pipeline: wgpu::RenderPipeline,
     field_decor_pipeline: wgpu::RenderPipeline,
-    hide_mesh_pipeline: wgpu::RenderPipeline,
-    hide_decor_pipeline: wgpu::RenderPipeline,
     /// groupe 3 des champs de force : profondeur de l'image
     field_layout: wgpu::BindGroupLayout,
     /// décor chargé d'une carte (instances regroupées par modèle)
@@ -3228,8 +3287,6 @@ impl Renderer {
             ff_decor: ff_decor_pipeline,
             field_mesh: field_mesh_pipeline,
             field_decor: field_decor_pipeline,
-            hide_mesh: hide_mesh_pipeline,
-            hide_decor: hide_decor_pipeline,
             field_layout,
             line_depth: line_depth_pipeline,
             line_overlay: line_overlay_pipeline,
@@ -3621,8 +3678,6 @@ impl Renderer {
             ff_decor_pipeline,
             field_mesh_pipeline,
             field_decor_pipeline,
-            hide_mesh_pipeline,
-            hide_decor_pipeline,
             field_layout,
             decor: None,
             flora: None,
@@ -3819,35 +3874,6 @@ impl Renderer {
         let mk_mesh = |entry: &str, fs: &str, translucent: bool| mk_mesh_with(shader, &mesh_layout, entry, fs, translucent);
         let field_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_field", true);
         let field_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_field", true);
-        let mk_hide = |entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("champs de force : caches"),
-                layout: Some(&mesh_layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some(entry),
-                    compilation_options: Default::default(),
-                    buffers: &[wgpu::VertexBufferLayout {
-                        array_stride: std::mem::size_of::<forgelight::Vertex>() as u64,
-                        step_mode: wgpu::VertexStepMode::Vertex,
-                        attributes: &mesh_attrs,
-                    }],
-                },
-                fragment: None,
-                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Greater,
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
-                multiview: None,
-                cache: None,
-            })
-        };
-        let (hide_mesh, hide_decor) = (mk_hide("vs_main"), mk_hide("vs_static"));
         let mesh_pipeline = mk_mesh("vs_main", "fs_main", false);
         let decor_pipeline = mk_mesh("vs_static", "fs_main", false);
         let ff_mesh = mk_mesh("vs_main", "fs_self_lit", true);
@@ -3927,7 +3953,7 @@ impl Renderer {
             cache: None,
         });
 
-        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, hide_mesh, hide_decor, field_layout, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
+        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
     }
 
     /// Fond de ciel : sans test ni écriture de profondeur, dessiné avant la scène.
@@ -4451,8 +4477,6 @@ impl Renderer {
         self.ff_decor_pipeline = p.ff_decor;
         self.field_mesh_pipeline = p.field_mesh;
         self.field_decor_pipeline = p.field_decor;
-        self.hide_mesh_pipeline = p.hide_mesh;
-        self.hide_decor_pipeline = p.hide_decor;
         self.field_layout = p.field_layout;
         self.line_depth_pipeline = p.line_depth;
         self.line_overlay_pipeline = p.line_overlay;
@@ -4702,6 +4726,10 @@ impl Renderer {
                 params[16 + 11] = on(mesh.diffuse.as_deref().and_then(flat));
             }
         }
+        if let Some(k) = &mesh.glow_bands {
+            params[15] = 2.0;
+            params[16..36].copy_from_slice(k.as_flattened());
+        }
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
             contents: bytemuck::cast_slice(&params),
@@ -4825,7 +4853,7 @@ impl Renderer {
             .iter()
             .filter(|m| !m.indices.is_empty() && !m.vertices.is_empty() && !is_hidden(m))
             .map(|m| {
-                // `AdditiveGlow` : ses trois textures prennent la place de la couleur, du relief et
+                // `AdditiveGlow` et `Glow` : leurs trois textures prennent la place de la couleur, du relief et
                 // du `_S`
                 let glow = m.glow_textures();
                 let tex = [&m.diffuse, &m.normal_map, &m.specular];
@@ -4860,6 +4888,7 @@ impl Renderer {
                         + if m.material_definition == "Terrain" { "|t" } else { "" }
                         + if is_water(&m.material_definition) { "|w" } else { "" }
                         + &glow.iter().flatten().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>()
+                        + &glow_params(m).map_or(String::new(), |k| format!("|gl{k:?}"))
                         + &if m.is_forcefield() { format!("|ff{:?}", ForceField::of(m)) } else { String::new() }
                         + &if self_lit_gain(&m.material_definition) > 0.0 { format!("|sl{}", self_lit_gain(&m.material_definition)) } else { String::new() }
                         + &m.terrain_detail.iter().map(|d| format!("|{}", d.0.to_ascii_lowercase())).collect::<String>()
@@ -4876,7 +4905,7 @@ impl Renderer {
                     water: is_water(&m.material_definition),
                     ff: ForceField::of(m),
                     self_lit: self_lit_gain(&m.material_definition),
-                    hides_fields: m.material_definition.eq_ignore_ascii_case("Glow"),
+                    glow_bands: glow_params(m),
                     detail: m.terrain_detail.iter().map(|(t, s)| (t.to_ascii_lowercase(), *s)).collect(),
                     detail_edges: m.terrain_edges,
                     blend: m.terrain_blend.as_ref().map(|t| t.to_ascii_lowercase()),
@@ -5880,42 +5909,6 @@ impl Renderer {
                     p
                 };
                 if fields {
-                    // les bandes `Glow`, dessinées en lumière ajoutée, n'ont pas écrit leur
-                    // profondeur : sans elle, le halo de contact du dôme passait à travers
-                    {
-                        let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                            label: Some("champs de force : caches"),
-                            color_attachments: &[],
-                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                                view: &target.depth,
-                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
-                                stencil_ops: None,
-                            }),
-                            timestamp_writes: None,
-                            occlusion_query_set: None,
-                        });
-                        p.set_bind_group(0, &self.globals_bind, &[]);
-                        let hides = |asset: &str| self.models.get(asset).into_iter().flat_map(|m| &m.meshes).filter(|m| m.hides_fields);
-                        let draw = |p: &mut wgpu::RenderPass, m: &GpuMesh, bind: &wgpu::BindGroup, range: std::ops::Range<u32>| {
-                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { return };
-                            p.set_bind_group(1, bind, &[]);
-                            p.set_bind_group(2, mat, &[]);
-                            p.set_vertex_buffer(0, m.vbuf.slice(..));
-                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                            p.draw_indexed(0..m.index_count, 0, range);
-                        };
-                        p.set_pipeline(&self.hide_mesh_pipeline);
-                        for it in items {
-                            let Some(ga) = self.actors.get(&it.id) else { continue };
-                            hides(&it.asset).for_each(|m| draw(&mut p, m, &ga.bind, 0..1));
-                        }
-                        p.set_pipeline(&self.hide_decor_pipeline);
-                        for d in [self.decor.as_ref(), fx_decor].into_iter().flatten().filter(|_| self.decor_visible) {
-                            for b in &d.batches {
-                                hides(&b.asset).for_each(|m| draw(&mut p, m, &d.bind, b.first..b.first + b.count));
-                            }
-                        }
-                    }
                     let depth = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("champs de force : profondeur"),
                         layout: &self.field_layout,

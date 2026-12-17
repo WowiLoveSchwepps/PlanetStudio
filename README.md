@@ -499,11 +499,12 @@ son empreinte.
     Leurs lumières éclairent la scène. Ils suivent la timeline : la vue, les photos et les vidéos
     montrent la même chose. La case est cochée pour un nouveau décor, et décochée dans les
     projets enregistrés avant cette option, qui gardent leur aspect.
-  - **Matériaux lumineux** : les bandes des portails de distorsion (`Glow`), les écrans
-    holographiques des consoles et des murs de moniteurs (`BumpRigidHologram*`), les ampoules
-    unies (`SimpleEmissive`) et la grille des bacs du Biolab (`GlowBlend*`) ajoutent leur lumière
-    au lieu d'être éclairés comme une surface mate ; le noir y est transparent. Ils suivent
-    l'intensité des zones émissives (qualité graphique).
+  - **Matériaux lumineux** : les écrans holographiques des consoles et des murs de moniteurs
+    (`BumpRigidHologram*`), les ampoules unies (`SimpleEmissive`) et la grille des bacs du Biolab
+    (`GlowBlend*`) ajoutent leur lumière au lieu d'être éclairés comme une surface mate ; le noir y
+    est transparent. Les panneaux des portails de distorsion et des arbres corrompus d'Esamir
+    (`Glow`) sont opaques et sombres, parcourus d'impulsions qui suivent la timeline, comme dans le
+    jeu. Tous suivent l'intensité des zones émissives (qualité graphique).
   - **Boucliers** : les dômes des portails de distorsion et des bases (`ForceField`) ont leurs
     éclairs animés et leur halo là où ils touchent le décor, les portes IFF leur vitre teintée à la
     couleur de la faction (`ForceField_planar`), comme dans les shaders du jeu. Le bouclier du stand
@@ -1136,8 +1137,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   de l'acteur (`Mesh::params`). La lumière des éclairs est une radiance, divisée par le point blanc,
   alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
   fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
-  la profondeur, dans une passe à part ; les bandes `Glow`, dessinées en lumière ajoutée, y écrivent
-  d'abord la leur pour les cacher.
+  la profondeur, dans une passe à part.
+- **Panneaux `Glow`** (`glow_bands` dans `render.rs`) : technique `EmissiveWith3Textures` du jeu.
+  Trois textures (`Color1` à `Color3`), chacune sur son jeu d'UV, sont pesées par leur alpha, qui
+  défile à part (`AScroll`n) : ce sont les impulsions. La somme se fait en valeurs sRGB, puis
+  l'éclairage ajoute couleur × 2^(8 e − 4), où e est la somme des alphas.
 - **Particules d'ambiance** : sans état ni calcul sur le processeur. Chaque particule est un
   carré instancié dont le shader déduit tout de son numéro et du temps : elle naît en un point
   tiré au hasard, vit quelques secondes (fondus d'entrée et de sortie), puis renaît ailleurs.
