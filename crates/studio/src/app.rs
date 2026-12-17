@@ -494,6 +494,11 @@ pub struct StudioApp {
     sun_drag: Option<(i32, i32)>,
     /// clé d'ambiance en cours de déplacement
     amb_drag: Option<(i32, i32)>,
+    /// clé de caméra en cours de déplacement
+    cam_drag: Option<(i32, i32)>,
+    /// écart (en images) entre la clé saisie et la souris au moment de la saisir :
+    /// la clé ne saute pas d'une image si on l'attrape un peu à côté
+    key_grab: f32,
     /// zoom de la timeline : plage d'images visible (None = tout, de Début à Fin)
     tl_view: Option<(f32, f32)>,
     /// glisser dans la barre de zoom : (mode, décalage de prise en images)
@@ -854,6 +859,8 @@ impl StudioApp {
             key_drag: None,
             sun_drag: None,
             amb_drag: None,
+            cam_drag: None,
+            key_grab: 0.0,
             tl_view: None,
             tl_bar_drag: None,
             markers: Vec::new(),
@@ -1379,6 +1386,18 @@ impl StudioApp {
         self.scene.sun.set_key(SunKey::new(frame, st, self.interp));
         self.editing = false;
         self.status = trf!("Clé de soleil à l'image {frame}", "Sun key at frame {frame}");
+    }
+
+    /// Supprime une clé de caméra ; après la dernière, la caméra reste où elle la mettait.
+    fn delete_cam_key(&mut self, frame: i32) {
+        self.begin_edit();
+        if self.scene.camera.remove_key(frame) {
+            self.status = trf!(
+                "Clé de caméra de l'image {frame} supprimée (Ctrl+Z pour annuler)",
+                "Camera key at frame {frame} deleted (Ctrl+Z to undo)"
+            );
+        }
+        self.editing = false;
     }
 
     /// Supprime une clé de soleil ; après la dernière, le soleil reste où elle le mettait.
@@ -5269,7 +5288,10 @@ impl StudioApp {
                 self.playing = false;
                 self.set_frame(self.end as f32);
             }
-            ui.checkbox(&mut self.looping, tr!("Boucle", "Loop"));
+            ui.checkbox(&mut self.looping, tr!("Boucle", "Loop")).on_hover_text(tr!(
+                "Rejoue en boucle de Début à Fin, ou entre l'entrée et la sortie si elles sont posées.",
+                "Loops from Start to End, or between the in and out marks if they are set."
+            ));
             ui.separator();
             let mut f = self.cur_frame();
             if ui.add(crate::calc::drag(&mut f).prefix(tr!("Image ", "Frame ")).range(self.start..=self.end)).changed() {
@@ -5615,50 +5637,69 @@ impl StudioApp {
             Stroke::new(2.0_f32, Color32::from_rgb(230, 60, 60)),
         );
 
-        // clic/glisser = déplacer la tête ; glisser une clé = la déplacer ; clic droit sur une clé = la supprimer
-        let near_key = |pos: Pos2| -> Option<i32> {
-            if (pos.y - rows_y[0]).abs() < 9.0 {
-                sel_keys.iter().copied().find(|&k| (fx(k as f32) - pos.x).abs() < 6.0)
-            } else {
-                None
+        // clic/glisser = déplacer la tête ; clic sur une clé = s'y placer ; glisser une clé = la déplacer ;
+        // clic droit sur une clé = la supprimer
+        // clé la plus proche de la souris sur une piste (et non la première trouvée)
+        let nearest = |keys: &[i32], row: f32, pos: Pos2| -> Option<i32> {
+            if (pos.y - row).abs() >= 9.0 {
+                return None;
             }
+            keys.iter()
+                .map(|&k| (k, (fx(k as f32) - pos.x).abs()))
+                .filter(|&(_, d)| d < 7.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(k, _)| k)
         };
-        let near_sun_key = |pos: Pos2| -> Option<i32> {
-            if (pos.y - rows_y[2]).abs() < 9.0 {
-                sun_keys.iter().copied().find(|&k| (fx(k as f32) - pos.x).abs() < 6.0)
-            } else {
-                None
-            }
+        let near_key = |pos: Pos2| nearest(&sel_keys, rows_y[0], pos);
+        let near_cam_key = |pos: Pos2| nearest(&cam_keys, rows_y[1], pos);
+        let near_sun_key = |pos: Pos2| nearest(&sun_keys, rows_y[2], pos);
+        let near_amb_key = |pos: Pos2| nearest(&amb_keys, rows_y[3], pos);
+        let near_any_key = |pos: Pos2| {
+            near_key(pos).or_else(|| near_cam_key(pos)).or_else(|| near_sun_key(pos)).or_else(|| near_amb_key(pos))
         };
-        let near_amb_key = |pos: Pos2| -> Option<i32> {
-            if (pos.y - rows_y[3]).abs() < 9.0 {
-                amb_keys.iter().copied().find(|&k| (fx(k as f32) - pos.x).abs() < 6.0)
-            } else {
-                None
-            }
-        };
+        if self.tl_mark_drag.is_none()
+            && (self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some())
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if resp.hover_pos().and_then(near_mark).is_none() && resp.hover_pos().and_then(near_any_key).is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         if resp.drag_started() {
             self.tl_mark_drag = resp.interact_pointer_pos().and_then(near_mark);
         }
         if resp.drag_started() && self.tl_mark_drag.is_none() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 self.key_drag = near_key(pos).map(|k| (k, k));
-                self.sun_drag = if self.key_drag.is_none() { near_sun_key(pos).map(|k| (k, k)) } else { None };
-                self.amb_drag = if self.key_drag.is_none() && self.sun_drag.is_none() {
+                self.cam_drag = if self.key_drag.is_none() { near_cam_key(pos).map(|k| (k, k)) } else { None };
+                self.sun_drag = if self.key_drag.is_none() && self.cam_drag.is_none() {
+                    near_sun_key(pos).map(|k| (k, k))
+                } else {
+                    None
+                };
+                self.amb_drag = if self.key_drag.is_none() && self.cam_drag.is_none() && self.sun_drag.is_none() {
                     near_amb_key(pos).map(|k| (k, k))
                 } else {
                     None
                 };
-                if self.key_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some() {
+                let grabbed = self.key_drag.or(self.cam_drag).or(self.sun_drag).or(self.amb_drag).map(|(k, _)| k);
+                if let Some(k) = grabbed {
+                    // saisir une clé la sélectionne : la tête s'y place exactement
+                    self.key_grab = k as f32 - xf(pos.x);
+                    self.playing = false;
+                    self.set_frame(k as f32);
                     self.begin_edit();
                 }
             }
         }
         if let Some(pos) = resp.interact_pointer_pos() {
             if resp.dragged_by(egui::PointerButton::Primary) || resp.clicked() {
-                let f = xf(pos.x).round().clamp(start as f32, end as f32);
+                let dragging_key =
+                    self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some();
+                let grab = if dragging_key { self.key_grab } else { 0.0 };
+                let f = (xf(pos.x) + grab).round().clamp(start as f32, end as f32);
                 let fi = f as i32;
                 let on_mark = if resp.clicked() { near_mark(pos) } else { None };
+                let on_key = if resp.clicked() && on_mark.is_none() { near_any_key(pos) } else { None };
                 if let Some(d) = self.tl_mark_drag {
                     match d {
                         markers::MarkDrag::In => {
@@ -5685,10 +5726,19 @@ impl StudioApp {
                 }) {
                     self.playing = false;
                     self.set_frame(mf as f32);
+                } else if let Some(k) = on_key {
+                    // clic sur une clé : la tête s'y place exactement, la clé s'allume
+                    self.playing = false;
+                    self.set_frame(k as f32);
                 } else if let Some((orig, last)) = self.key_drag {
                     if fi != last {
                         self.move_selection_keys(last, fi);
                         self.key_drag = Some((orig, fi));
+                        self.set_frame(f);
+                    }
+                } else if let Some((orig, last)) = self.cam_drag {
+                    if fi != last && self.scene.camera.move_key(last, fi) {
+                        self.cam_drag = Some((orig, fi));
                         self.set_frame(f);
                     }
                 } else if let Some((orig, last)) = self.sun_drag {
@@ -5712,6 +5762,7 @@ impl StudioApp {
                 self.tidy_markers();
             }
             self.key_drag = None;
+            self.cam_drag = None;
             self.sun_drag = None;
             self.amb_drag = None;
             self.editing = false;
@@ -5719,12 +5770,14 @@ impl StudioApp {
         let mut on_key = false;
         if resp.secondary_clicked() {
             if let Some(pos) = resp.interact_pointer_pos() {
-                on_key = near_sun_key(pos).is_some() || near_amb_key(pos).is_some() || near_key(pos).is_some();
+                on_key = near_any_key(pos).is_some();
                 self.tl_menu_marker = match near_mark(pos) {
                     Some(markers::MarkDrag::Marker(i)) => Some(i),
                     _ => None,
                 };
-                if let Some(k) = near_sun_key(pos) {
+                if let Some(k) = near_cam_key(pos) {
+                    self.delete_cam_key(k);
+                } else if let Some(k) = near_sun_key(pos) {
                     self.delete_sun_key(k);
                 } else if let Some(k) = near_amb_key(pos) {
                     self.delete_amb_key(k);
@@ -5919,10 +5972,29 @@ impl StudioApp {
         }
     }
 
+    /// Plage jouée : entre l'entrée et la sortie si elles sont posées (sauf pendant
+    /// l'enregistrement de la caméra), sinon de Début à Fin. Une tête déjà au-delà de la
+    /// sortie va jusqu'à Fin, puis revient à l'entrée.
+    fn play_range(&self) -> (i32, i32) {
+        let full = (self.start, self.end);
+        let Some((a, b)) = self.export.marks.filter(|_| self.cam_rec.is_none()) else {
+            return full;
+        };
+        let (a, b) = (a.clamp(self.start, self.end), b.clamp(self.start, self.end));
+        if b <= a {
+            full
+        } else if self.frame <= b as f32 {
+            (a, b)
+        } else {
+            (a, self.end)
+        }
+    }
+
     fn toggle_play(&mut self) {
         self.playing = !self.playing;
-        if self.playing && self.cur_frame() >= self.end {
-            self.frame = self.start as f32;
+        let (lo, hi) = self.play_range();
+        if self.playing && self.cur_frame() >= hi {
+            self.frame = lo as f32;
         }
         if !self.playing {
             self.set_frame(self.frame.round());
@@ -6435,12 +6507,13 @@ impl eframe::App for StudioApp {
         let dt = (now - self.last_tick).as_secs_f32().min(0.25);
         self.last_tick = now;
         if self.playing {
+            let (lo, hi) = self.play_range();
             let mut f = self.frame + dt * self.fps;
-            if f > self.end as f32 {
+            if f > hi as f32 {
                 if self.looping && self.cam_rec.is_none() {
-                    f = self.start as f32 + (f - self.end as f32) % ((self.end - self.start).max(1) as f32);
+                    f = lo as f32 + (f - hi as f32) % ((hi - lo).max(1) as f32);
                 } else {
-                    f = self.end as f32;
+                    f = hi as f32;
                     self.playing = false;
                 }
             }

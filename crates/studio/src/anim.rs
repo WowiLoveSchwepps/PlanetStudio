@@ -217,6 +217,20 @@ impl CamTrack {
             false
         }
     }
+    /// Déplace une clé, sans écraser une clé existante.
+    pub fn move_key(&mut self, from: i32, to: i32) -> bool {
+        if from == to || self.keys.binary_search_by_key(&to, |k| k.frame).is_ok() {
+            return false;
+        }
+        match self.keys.binary_search_by_key(&from, |k| k.frame) {
+            Ok(i) => {
+                let k = self.keys.remove(i);
+                self.set_key(CamKey { frame: to, ..k });
+                true
+            }
+            Err(_) => false,
+        }
+    }
     /// Position, cible et champ de la caméra de prise à une image (clés, sinon pose fixe).
     pub fn pose(&self, frame: f32) -> (Vec3, Vec3, f32) {
         self.sample(frame)

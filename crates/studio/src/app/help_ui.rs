@@ -231,7 +231,7 @@ fn start_tab(ui: &mut egui::Ui, km: &Keymap) {
         ]);
         step(ui, km, 4, "Animate", "Move to another frame in the timeline, then pose again: playback interpolates between keys.", &[
             "Previous frame {prev_frame}, next {next_frame}, play {play_pause}.",
-            "Drag a diamond to move a key, [Right click] it to delete it.",
+            "Click a diamond to go to its key, drag it to move the key, [Right click] it to delete it.",
         ]);
         step(ui, km, 5, "Film", "The **shot camera** 🎥 films, the **work camera** 🛠 is for posing. {toggle_camera} switches between them.", &[
             "In Shot view, flying (right click + {fly_forward} {fly_left} {fly_back} {fly_right}), the wheel, orbiting and framing {frame_selection} drive the shot camera. If it has keys, every move sets one.",
@@ -257,7 +257,7 @@ fn start_tab(ui: &mut egui::Ui, km: &Keymap) {
     ]);
     step(ui, km, 4, "Animer", "Changez d'image dans la timeline, puis reposez : la lecture interpole entre les clés.", &[
         "Image précédente {prev_frame}, suivante {next_frame}, lecture {play_pause}.",
-        "Glissez un losange pour déplacer une clé, [Clic droit] dessus pour la supprimer.",
+        "Cliquez sur un losange pour aller à sa clé, glissez-le pour la déplacer, [Clic droit] dessus pour la supprimer.",
     ]);
     step(ui, km, 5, "Filmer", "La **caméra de prise** 🎥 filme, la **caméra de travail** 🛠 sert à poser. {toggle_camera} passe de l'une à l'autre.", &[
         "En vue Prise, le vol (clic droit + {fly_forward} {fly_left} {fly_back} {fly_right}), la molette, l'orbite et le cadrage {frame_selection} pilotent la caméra de prise. Si elle a des clés, chaque mouvement en pose une.",
