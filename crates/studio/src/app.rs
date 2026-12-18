@@ -2718,13 +2718,11 @@ impl StudioApp {
         Quat::from_rotation_y(self.grid_yaw.to_radians())
     }
 
+    /// Supprime l'acteur sélectionné avec ses pièces (tête, casque…) : `Scene::remove` seul
+    /// les détacherait et les laisserait orphelines dans la liste.
     fn delete_selected_actor(&mut self) {
-        if let Some(id) = self.sel_actor.take() {
-            self.history.push(self.scene.snapshot());
-            self.scene.remove(id);
-            self.renderer.forget_actor(id);
-            self.sel_bone = None;
-            self.scene.evaluate(self.frame);
+        if let Some(id) = self.sel_actor {
+            self.delete_actor_tree(id);
         }
     }
 
