@@ -439,9 +439,13 @@ son empreinte.
     La teinte que le jeu pose sur le détail (une couleur par sommet, absente des chunks) est
     retrouvée à partir de la couleur cuite du terrain : de près comme de loin, le sol garde la
     même couleur moyenne.
-  - L'eau des décors (ruisseaux du Biolab, marais d'Hossin…) est rendue comme une surface sombre
-    qui reflète le ciel de la carte, avec une houle animée (qualité « Eau » haute), ou l'ambiance
-    avec des rides fixes (qualité basse).
+  - L'eau des décors (ruisseaux du Biolab, bassins d'Amerish, marais d'Hossin, mer d'Indar…) est
+    rendue comme une surface sombre qui reflète le ciel de la carte, avec une houle animée
+    (qualité « Eau » haute), ou l'ambiance avec des rides fixes (qualité basse). Elle est
+    **transparente** comme dans le jeu (shader `Water2013`, lu dans ses shaders DX11) : le fond,
+    les galets et les herbes immergées se devinent à travers, l'eau s'assombrit avec la profondeur
+    (opaque à 25 m de fond) et s'efface sur les derniers centimètres au bord. Les algues des
+    marais restent opaques.
   - Les **marais d'Hossin et d'Amerish** (matériau `SwampWater`) prennent les textures du jeu :
     la nappe d'algues jaune-vert marbrée (`Hossin_Props_Water_Algae_OC.dds`) avec son grain de
     bulles (`water_foam_algae_C.dds`), l'eau sombre et trouble entre les algues, les rides et
@@ -1097,9 +1101,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   quelques pixels au sol (sinon, moiré au loin). Le reflet vient du dôme du ciel de la carte
   (le panorama d'ambiance, 256×128, est trop flou), avec la part de Fresnel de l'ambiance ; un
   rayon renvoyé vers le bas par une vague est ramené juste au-dessus de l'horizon.
-- **Eau des marais (`SwampWater`, effet `Water2013.efb`, technique `Swamp`)** : le shader du
-  jeu n'est pas dans les archives. Les noms des paramètres du matériau ont été retrouvés par
-  leur hash Jenkins (constantes `forgelight::slot::WATER_*`) : `BumpMap1` (rides),
+- **Eau des marais (`SwampWater`, effet `Water2013.efb`, technique `Swamp`)** : les noms des
+  paramètres du matériau ont été retrouvés par leur hash Jenkins (constantes `forgelight::slot::WATER_*`) : `BumpMap1` (rides),
   `BumpMap2` (tourbillons), `Foam` et `FoamNormal` (bulles), `Overlay` (algues), `Tint`
   (0,18 / 0,18 / 0 : olive sans bleu), `WaterTiling` (0,8), `FoamDepthBias` (0,14). D'autres
   (90, 14,185, 0,008…) restent anonymes. Le maillage `Hossin_Props_Water_LOD0.dme` est un plan
@@ -1113,8 +1116,19 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   rides, les tourbillons et 60 % du reflet (eau trouble). Les ronds sont procéduraux : une case
   de 4 m sur deux fait naître un rond toutes les 3,5 à 8,5 s en un point tiré au hasard ; il
   s'élargit à 0,7 m/s (crêtes de 0,2 m) et s'éteint en 3 s. Les effets placés par le jeu
-  (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`, `_Fishswarm`, 15 en tout) ne sont pas lus. La
-  transparence (fond vaseux visible) n'est pas reproduite.
+  (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`, `_Fishswarm`, 15 en tout) ne sont pas lus.
+- **Transparence de l'eau** (`water.wgsl`) : les trois matériaux d'eau des cartes (`Water`,
+  technique `Ocean` ; `StreamWater`, `Stream` ; `SwampWater`, `Swamp`) sont des techniques de
+  l'effet `Water2013.efb`, dont les shaders DX11 sont dans les archives (sans nom, voir
+  `flcli magic`). Le jeu dessine l'eau en différé, en plusieurs passes : `WaterDepth` (hauteur
+  d'eau d au-dessus du fond vu à travers : écart des deux points projeté sur la verticale),
+  `Subsurface` (couleur sous l'eau : `Tint`, caustiques, éclairage du fond), `Normal` (la surface,
+  écrite dans le G-buffer avec un alpha) et `Distortion` (réfraction). L'alpha de la surface vaut
+  sat(8 d) · min(0,75 + 0,01 d + couverture, 1) : la même formule pour les trois, la couverture
+  étant les algues (marais) ou l'écume du bord (océan). Le studio dessine l'eau après l'opaque,
+  sans écrire la profondeur, et la mélange au décor avec cet alpha, d tiré de la profondeur de
+  l'image (comme les champs de force). Non repris : l'écume du bord, les caustiques, la couleur
+  `Subsurface` du jeu (l'eau garde sa couleur sombre) et la réfraction.
 - **Sillage dans l'eau** (`wake.rs`) : pour chaque personnage (acteur racine qui a des os
   `L_ANKLE` et `R_ANKLE`, 6 au plus), la position des chevilles est relue dans ses pistes aux
   instants passés, sans toucher à la pose courante (seules les chaînes d'os jusqu'aux
@@ -1229,9 +1243,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   joué.
 - Boucliers : la distorsion du décor vu à travers n'est pas reprise.
 - Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
-  `particles.rs`, d'après eux. L'eau est simplifiée : opaque, sans
-  transparence (seuls les marais ont les textures du jeu), et elle ne reflète que le ciel, pas les objets ni le terrain (pas de réflexions
-  en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
+  `particles.rs`, d'après eux. L'eau est simplifiée : transparente mais sans réfraction ni
+  caustiques (seuls les marais ont les textures du jeu), et elle ne reflète que le ciel, pas les
+  objets ni le terrain (pas de réflexions en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
 - Certains véhicules sont composés de plusieurs `.adr` (châssis, tourelle…) qu'il faut ajouter et
   attacher séparément.
 

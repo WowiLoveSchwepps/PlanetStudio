@@ -427,9 +427,12 @@ publishes the archive and its checksum.
     with each ecosystem's own contrast: the boundary is cut out, not faded. The tint the game
     puts on the detail (a color per vertex, missing from the chunks) is recovered from the
     terrain's baked color: near or far, the ground keeps the same average color.
-  - Scenery water (Biolab streams, Hossin swamps…) is rendered as a dark surface reflecting the
-    map's sky, with an animated swell ("Water" quality high), or the ambiance with still ripples
-    (low quality).
+  - Scenery water (Biolab streams, Amerish pools, Hossin swamps, Indar's sea…) is rendered as a
+    dark surface reflecting the map's sky, with an animated swell ("Water" quality high), or the
+    ambiance with still ripples (low quality). It is **transparent** as in the game
+    (`Water2013` shader, read from its DX11 shaders): the bottom, pebbles and submerged grass show
+    through, the water darkens with depth (opaque at 25 m deep) and fades out over the last
+    centimeters at the shore. The swamps' algae stay opaque.
   - **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: the marbled
     yellow-green algae mat (`Hossin_Props_Water_Algae_OC.dds`) with its bubble grain
     (`water_foam_algae_C.dds`), the dark, murky water between the algae, the game's ripples and
@@ -1075,9 +1078,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   (otherwise, moiré in the distance). The reflection comes from the map's sky dome (the 256×128
   ambiance panorama is too blurry), with the ambiance's Fresnel share; a ray sent downward by a wave
   is brought back just above the horizon.
-- **Swamp water (`SwampWater`, `Water2013.efb` effect, `Swamp` technique)**: the game's shader is
-  not in the archives. The names of the material's parameters were recovered from their Jenkins
-  hash (`forgelight::slot::WATER_*` constants): `BumpMap1` (ripples), `BumpMap2` (swirls), `Foam`
+- **Swamp water (`SwampWater`, `Water2013.efb` effect, `Swamp` technique)**: the names of
+  the material's parameters were recovered from their Jenkins hash (`forgelight::slot::WATER_*` constants): `BumpMap1` (ripples), `BumpMap2` (swirls), `Foam`
   and `FoamNormal` (bubbles), `Overlay` (algae), `Tint` (0.18 / 0.18 / 0: olive with no blue),
   `WaterTiling` (0.8), `FoamDepthBias` (0.14). Others (90, 14.185, 0.008…) remain anonymous. The
   `Hossin_Props_Water_LOD0.dme` mesh is a 1,024 m plane placed 122 times on the map, at different
@@ -1090,7 +1092,19 @@ crates/studio       the editor (eframe/egui + wgpu)
   swirls and 60% of the reflection (murky water). Rings are procedural: one 4 m cell out of two
   spawns a ring every 3.5 to 8.5 s at a random point; it spreads at 0.7 m/s (0.2 m crests) and dies
   out in 3 s. The effects placed by the game (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`,
-  `_Fishswarm`, 15 in all) are not read. Transparency (a visible muddy bottom) is not reproduced.
+  `_Fishswarm`, 15 in all) are not read.
+- **Water transparency** (`water.wgsl`): the maps' three water materials (`Water`, `Ocean`
+  technique; `StreamWater`, `Stream`; `SwampWater`, `Swamp`) are techniques of the
+  `Water2013.efb` effect, whose DX11 shaders are in the archives (unnamed, see `flcli magic`). The
+  game draws water deferred, in several passes: `WaterDepth` (water height d above the bottom seen
+  through: the gap between both points projected on the vertical), `Subsurface` (color under the
+  water: `Tint`, caustics, bottom lighting), `Normal` (the surface, written to the G-buffer with an
+  alpha) and `Distortion` (refraction). The surface's alpha is
+  sat(8 d) · min(0.75 + 0.01 d + coverage, 1): the same formula for all three, the coverage being
+  the algae (swamp) or the shore foam (ocean). The studio draws water after the opaque pass,
+  without writing depth, and blends it over the scenery with this alpha, d taken from the image's
+  depth (like force fields). Not reproduced: the shore foam, the caustics, the game's
+  `Subsurface` color (the water keeps its dark color) and refraction.
 - **Wake in water** (`wake.rs`): for each character (a root actor with `L_ANKLE` and `R_ANKLE`
   bones, 6 at most), the ankle positions are replayed from its tracks at past instants, without
   touching the current pose (only the bone chains down to the ankles are evaluated). The water
@@ -1197,9 +1211,9 @@ crates/studio       the editor (eframe/egui + wgpu)
   spotlights have no shadows. The Auraxmas effect is not played.
 - Shields: the distortion of the scenery seen through them is not reproduced.
 - Ambient particles do not read the effect `.xml` files: their layers are described in
-  `particles.rs`, based on them. Water is simplified: opaque, with no transparency (only swamps
-  have the game's textures), and it only reflects the sky, not objects or terrain (no screen-space
-  or planar reflections). The objects' own reflections only come from the ambiance.
+  `particles.rs`, based on them. Water is simplified: transparent but without refraction or
+  caustics (only swamps have the game's textures), and it only reflects the sky, not objects or
+  terrain (no screen-space or planar reflections). The objects' own reflections only come from the ambiance.
 - Some vehicles are made of several `.adr` (chassis, turret…) that must be added and attached
   separately.
 

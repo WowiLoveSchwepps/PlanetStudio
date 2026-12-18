@@ -423,6 +423,12 @@ fn main() -> Result<()> {
                     i.rotation,
                     i.scale
                 );
+                // peu d'acteurs retenus : leurs instances (positions du jeu), 40 au plus
+                if objs.len() <= 3 {
+                    for i in o.instances.iter().take(40) {
+                        println!("         pos {:.1} éch {:.2}", i.position, i.scale);
+                    }
+                }
             }
         }
         "flore" => {
