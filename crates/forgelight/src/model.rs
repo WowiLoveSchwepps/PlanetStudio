@@ -66,6 +66,11 @@ pub mod slot {
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
     /// `Tint` (RGBA) : couleur de l'eau (olive sombre sur les marais)
     pub const WATER_TINT: u32 = -1_721_105_697i32 as u32;
+    /// `Caustics` : caustiques sur le fond (`Caustics.dds` en mer, `water_caustic.dds` dans les
+    /// rivières). Les réglages numériques de l'eau sont lus par leur nom (`Mesh::param`) :
+    /// `WaterTiling`, `TexScrollU1`, `TexScrollV1`, `FoamDepthBias`, `FoamFallOff`,
+    /// `FoamUVScale`, `Ambience`, `LightScattering`.
+    pub const WATER_CAUSTICS: u32 = 392_516_915;
 }
 
 /// Paramètre de couleur (RGBA) des matériaux de champ de force : la couleur de faction d'un
@@ -136,7 +141,7 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
-    /// champs de force et bandes `Glow` : paramètres numériques du matériau, palette de l'acteur comprise
+    /// champs de force, bandes `Glow` et eau : paramètres numériques du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
 }
@@ -158,7 +163,7 @@ impl Mesh {
     /// remplissages (`grey.dds`, couleurs unies).
     pub fn water_textures(&self) -> impl Iterator<Item = &String> {
         let water = self.material_definition.to_ascii_lowercase().contains("water");
-        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY]
+        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS]
             .into_iter()
             .filter(move |_| water)
             .filter_map(|s| self.water_slot(s))
@@ -526,6 +531,7 @@ impl Model {
             let in_slot = |s: u32| texture_slots.iter().find(|(k, _)| *k == s).map(|(_, t)| t.clone());
             let forcefield = is_forcefield_material(&def_name);
             let def_glow = def_name.eq_ignore_ascii_case("Glow");
+            let def_water = def_name.to_ascii_lowercase().contains("water");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -554,7 +560,7 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
-                params: mat.filter(|_| forcefield || def_glow).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_glow || def_water).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))

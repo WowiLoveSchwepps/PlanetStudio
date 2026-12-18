@@ -130,6 +130,9 @@ fn main() -> Result<()> {
                 for (slot, t) in &mesh.texture_slots {
                     println!("    emplacement {:>11} : {t}", *slot as i32);
                 }
+                for (h, v) in &mesh.params {
+                    println!("    paramètre {:>11} : {v:?}", *h as i32);
+                }
                 // étendue de chaque jeu d'UV
                 for (k, get) in [|v: &forgelight::Vertex| v.uv, |v: &forgelight::Vertex| v.uv1, |v: &forgelight::Vertex| v.uv2]
                     .iter()
