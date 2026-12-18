@@ -145,6 +145,18 @@ fn projects_dir() -> PathBuf {
     home.map(|h| h.join("Documents").join("PlanetStudio")).unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Bibliothèque des animations FBX importées (relue au démarrage).
+fn animations_dir() -> PathBuf {
+    projects_dir().join("animations")
+}
+
+/// Lit une animation FBX (squelette Mixamo).
+fn load_fbx_clip(path: PathBuf) -> anyhow::Result<FbxClip> {
+    let anim = Arc::new(forgelight::fbx::FbxAnimation::parse(&std::fs::read(&path)?)?);
+    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "FBX".into());
+    Ok(FbxClip { name, path, anim })
+}
+
 /// Premier « sans_titre_N.psproj » libre : fichier d'un projet jamais enregistré.
 fn untitled_path() -> PathBuf {
     let dir = projects_dir();
@@ -941,7 +953,8 @@ impl StudioApp {
             dance_loops: 1,
             clip_preview: true,
             preview: None,
-            fbx_clips: Vec::new(),
+            // bibliothèque Documents/PlanetStudio/animations (un fichier illisible est ignoré)
+            fbx_clips: crate::fbx_library::list(&animations_dir()).into_iter().filter_map(|p| load_fbx_clip(p).ok()).collect(),
             fbx_last_dir: None,
             decor: Default::default(),
             particles: Default::default(),
@@ -4321,19 +4334,22 @@ impl StudioApp {
     }
 
     /// Importe une animation FBX (squelette Mixamo) et la sélectionne.
+    /// Le fichier est d'abord lu là où il est (un FBX illisible ne bouge pas), puis déplacé
+    /// dans Documents/PlanetStudio/animations.
     fn import_fbx(&mut self, path: PathBuf) {
-        let parsed = std::fs::read(&path)
-            .map_err(anyhow::Error::from)
-            .and_then(|d| forgelight::fbx::FbxAnimation::parse(&d));
-        let anim = match parsed {
-            Ok(a) => Arc::new(a),
+        let mut clip = match load_fbx_clip(path.clone()) {
+            Ok(c) => c,
             Err(e) => {
                 self.status = trf!("Import de {} impossible : {e:#}", "Could not import {}: {e:#}", path.display());
                 return;
             }
         };
-        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "FBX".into());
-        let clip = FbxClip { name: name.clone(), path: path.clone(), anim };
+        let moved = crate::fbx_library::store(&path, &animations_dir());
+        if let Ok(dest) = &moved {
+            clip.name = dest.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(clip.name);
+            clip.path = dest.clone();
+        }
+        let (name, path) = (clip.name.clone(), clip.path.clone());
         let i = match self.fbx_clips.iter().position(|c| c.path == path) {
             Some(i) => {
                 self.fbx_clips[i] = clip;
@@ -4345,7 +4361,20 @@ impl StudioApp {
             }
         };
         let a = &self.fbx_clips[i].anim;
-        self.status = trf!("{name} importé : {:.2} s, {} os", "{name} imported: {:.2} s, {} bones", a.duration(), a.names.len());
+        self.status = match moved {
+            Ok(_) => trf!(
+                "{name} importé et rangé dans Documents/PlanetStudio/animations : {:.2} s, {} os",
+                "{name} imported and moved to Documents/PlanetStudio/animations: {:.2} s, {} bones",
+                a.duration(),
+                a.names.len()
+            ),
+            Err(e) => trf!(
+                "{name} importé ({:.2} s, {} os), mais pas déplacé dans Documents/PlanetStudio/animations : {e:#}",
+                "{name} imported ({:.2} s, {} bones), but not moved to Documents/PlanetStudio/animations: {e:#}",
+                a.duration(),
+                a.names.len()
+            ),
+        };
         self.left_tab = LeftTab::Anims;
         self.clip_part = BodyPart::All;
         self.select_clip(ClipRef::Fbx(i));
@@ -4377,30 +4406,49 @@ impl StudioApp {
             ui.label(
                 egui::RichText::new(
                     tr!("Export Mixamo : format FBX Binary, « Without Skin ». Glissez le fichier sur la fenêtre, \
-                     ou choisissez-le avec le bouton ci-dessous. Le mouvement est transféré sur le squelette du personnage.", "Mixamo export: FBX Binary format, “Without Skin”. Drop the file on the window, or pick it below. The motion is transferred onto the character's skeleton."),
+                     ou choisissez-le avec le bouton ci-dessous. Le mouvement est transféré sur le squelette du personnage. \
+                     Le fichier est déplacé dans Documents/PlanetStudio/animations, relu à chaque démarrage.", "Mixamo export: FBX Binary format, “Without Skin”. Drop the file on the window, or pick it below. The motion is transferred onto the character's skeleton. The file is moved to Documents/PlanetStudio/animations, which is read at every start."),
                 )
                 .small()
                 .weak(),
             );
             let mut import: Vec<PathBuf> = Vec::new();
-            if ui.button(tr!("📁 Importer des FBX…", "📁 Import FBX files…")).clicked() {
-                let mut dlg = rfd::FileDialog::new()
-                    .set_title(tr!("Animations FBX à importer", "FBX animations to import"))
-                    .add_filter("FBX", &["fbx", "FBX"]);
-                if let Some(dir) = self.fbx_last_dir.as_ref().filter(|d| d.is_dir()) {
-                    dlg = dlg.set_directory(dir);
+            ui.horizontal(|ui| {
+                if ui.button(tr!("📁 Importer des FBX…", "📁 Import FBX files…")).clicked() {
+                    let mut dlg = rfd::FileDialog::new()
+                        .set_title(tr!("Animations FBX à importer", "FBX animations to import"))
+                        .add_filter("FBX", &["fbx", "FBX"]);
+                    if let Some(dir) = self.fbx_last_dir.as_ref().filter(|d| d.is_dir()) {
+                        dlg = dlg.set_directory(dir);
+                    }
+                    if let Some(files) = dlg.pick_files() {
+                        self.fbx_last_dir = files.first().and_then(|p| p.parent()).map(PathBuf::from);
+                        import = files;
+                    }
                 }
-                if let Some(files) = dlg.pick_files() {
-                    self.fbx_last_dir = files.first().and_then(|p| p.parent()).map(PathBuf::from);
-                    import = files;
+                if ui
+                    .button(tr!("📂 Dossier des animations", "📂 Animations folder"))
+                    .on_hover_text(tr!("Ouvre Documents/PlanetStudio/animations dans l'Explorateur", "Opens Documents/PlanetStudio/animations in Explorer"))
+                    .clicked()
+                {
+                    let dir = animations_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    let _ = std::process::Command::new("explorer").arg(&dir).spawn();
                 }
-            }
+            });
             let mut clicked = None;
             let mut double = None;
             let mut remove = None;
             for (i, c) in self.fbx_clips.iter().enumerate() {
                 ui.horizontal(|ui| {
-                    if ui.small_button("✖").on_hover_text(tr!("Retirer de la liste", "Remove from the list")).clicked() {
+                    if ui
+                        .small_button("✖")
+                        .on_hover_text(tr!(
+                            "Retirer de la liste (le fichier reste dans Documents/PlanetStudio/animations : supprimez-le là pour qu'il ne revienne pas au prochain démarrage)",
+                            "Remove from the list (the file stays in Documents/PlanetStudio/animations: delete it there so it does not come back at the next start)"
+                        ))
+                        .clicked()
+                    {
                         remove = Some(i);
                     }
                     let r = ui

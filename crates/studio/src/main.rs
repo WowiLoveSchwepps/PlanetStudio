@@ -18,6 +18,7 @@ mod decal;
 mod decor;
 mod environment;
 mod export;
+mod fbx_library;
 mod ffmpeg;
 mod foot_ik;
 mod fx;
