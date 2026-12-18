@@ -28,6 +28,7 @@ Commandes :
   normales <jeu> <Nom> <a> <b>      compare les normales d'un .cnk1 à celles de ses textures
   melange <jeu> <Nom> <a> <b>       cartes de mélange des écosystèmes d'un .cnk0 (PNG), vérifiées par la flore
   eco <jeu> <Nom> <numéro>          tuiles où un écosystème domine (position x, z du jeu)
+  teinte <jeu> <Nom> <a> <b> [niv.] normales des sommets d'un chunk, couleur moyenne de ses quarts
   blocs <jeu> <fichier.cnkN>        décompresse un chunk dans <fichier.cnkN>.bin (dossier courant)
   magic <jeu>                       signatures des assets dont le nom est inconnu
   shaders <jeu> <dossier> [filtre]  extrait les shaders DX11 du jeu (.dxbc), désassemblés par fxc (.asm)
@@ -371,7 +372,10 @@ fn main() -> Result<()> {
             println!("{file} : {:?}", z.header);
             println!("{} acteurs, {} instances, côté {} m", z.objects.len(), z.instance_count(), z.extent());
             for e in &z.ecos {
-                println!("  éco {:>2} {:<24} {} / {} ×{} ({})", e.index, e.name, e.color_nx, e.spec_blend_ny, e.detail_repeat, e.physics);
+                println!(
+                    "  éco {:>2} {:<24} {} / {} ×{} ({}) mélange {} spéc {:?}",
+                    e.index, e.name, e.color_nx, e.spec_blend_ny, e.detail_repeat, e.physics, e.blend_strength, e.spec_min_max
+                );
             }
             for f in &z.floras {
                 let ok = match gd.load_model(&f.model) {
@@ -663,6 +667,24 @@ fn main() -> Result<()> {
                     if conv & 4 != 0 { "-" } else { "+" },
                     if conv & 1 == 0 { "NY" } else { "NX" },
                 );
+            }
+        }
+        "teinte" => {
+            // teinte <jeu> <Nom> <a> <b> [niveau] : octets « couleur » des sommets d'un chunk (en fait leur
+            // normale, 0,5 + n / 2), et moyenne de la texture de couleur de chaque quart (sRGB, 0 à 1)
+            let (Some(name), Some(a), Some(b)) = (args.get(2), args.get(3), args.get(4)) else { bail!("{USAGE}") };
+            let lod: u32 = args.get(5).map_or(Ok(1), |l| l.parse())?;
+            let c = forgelight::terrain::Chunk::parse(&gd.read(&forgelight::terrain::chunk_name(name, a.parse()?, b.parse()?, lod))?)?;
+            for (q, quad) in c.quads.iter().enumerate() {
+                let n = quad.vertices.len().max(1) as f32;
+                let vm: [f32; 4] = std::array::from_fn(|k| quad.vertices.iter().map(|v| v.color[k] as f32 / 255.0).sum::<f32>() / n);
+                let tex = forgelight::dds::decode(&quad.color_dds).and_then(|i| i.to_rgba()).ok();
+                let tm: Option<[f32; 3]> = tex.map(|i| {
+                    let m = &i.mips[0];
+                    let p = (m.len() / 4).max(1) as f32;
+                    std::array::from_fn(|k| m.chunks_exact(4).map(|px| px[k] as f32 / 255.0).sum::<f32>() / p)
+                });
+                println!("quart {q} : {} sommets, couleur des sommets {:.3?}, texture {:.3?}", quad.vertices.len(), vm, tm);
             }
         }
         "melange" => {

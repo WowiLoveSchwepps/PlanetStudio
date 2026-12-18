@@ -428,11 +428,17 @@ son empreinte.
   - Le sol prend le relief fin rangé dans les textures du terrain (une normale tous les 25 cm, plus
     précise que le maillage) et, de près (jusqu'à 110 m environ, réglable avec la qualité du
     terrain), la texture de détail de ses écosystèmes, mélangés au mètre près comme dans le jeu :
-    herbe sèche ou verte, terre tassée, piste, cailloux, roche… Chaque détail garde sa couleur
-    propre (brins d'herbe, graviers), rapportée à la couleur du terrain, et son relief. Il est
-    projeté sur les trois axes dans les pentes. Entre deux écosystèmes, la hauteur de mélange du
-    jeu fait percer les cailloux et les touffes avant les creux : la limite est découpée, pas
-    fondue.
+    herbe sèche ou verte, terre tassée, piste, cailloux, roche… Le mélange reprend le shader du
+    jeu (`Terrain5LayerLod`, lu dans ses shaders DX11) : chaque détail garde sa couleur (brins
+    d'herbe, graviers), son relief et son spéculaire (glace et boue brillantes, terre mate),
+    bornés par les réglages de l'écosystème dans le `.zone`. Il est projeté sur le plan que la
+    pente regarde le plus (dessus ou côté), avec un fondu vers un second plan près des arêtes
+    seulement : les falaises de glace d'Esamir gardent leurs aiguilles, sans traînées. Entre
+    deux écosystèmes, la hauteur de mélange fait percer les cailloux et les touffes avant les
+    creux, avec le contraste propre à chaque écosystème : la limite est découpée, pas fondue.
+    La teinte que le jeu pose sur le détail (une couleur par sommet, absente des chunks) est
+    retrouvée à partir de la couleur cuite du terrain : de près comme de loin, le sol garde la
+    même couleur moyenne.
   - L'eau des décors (ruisseaux du Biolab, marais d'Hossin…) est rendue comme une surface sombre
     qui reflète le ciel de la carte, avec une houle animée (qualité « Eau » haute), ou l'ambiance
     avec des rides fixes (qualité basse).
@@ -697,6 +703,7 @@ flcli terrain <dossier_jeu> Indar 0 0         # chunks .cnk1 autour de (0, 0), c
 flcli normales <dossier_jeu> Amerish 0 0      # convention des normales rangées dans les textures
 flcli melange <dossier_jeu> Indar 0 0         # cartes de mélange des écosystèmes (PNG), vérifiées par la flore
 flcli eco <dossier_jeu> Indar 15              # où pousse l’herbe verte (écosystème 15)
+flcli teinte <dossier_jeu> Amerish -16 12     # normales des sommets d'un chunk, couleur moyenne de ses quarts
 flcli zone <dossier_jeu> Indar @2342,-2079,8  # acteurs ayant une instance à moins de 8 m du point
 flcli png <dossier_jeu> snow_strip.dds neige.png  # décode une texture en PNG
 flcli versions <dossier_jeu> sky_amerish.xml copies   # chaque copie d'un asset dans les archives
@@ -1207,10 +1214,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   camouflage et une carte de relief ; les véhicules ne sont pas couverts. Un changement de
   camouflage ou de décalcomanie ne passe pas par Annuler / rétablir. La décalcomanie ne se
   déplace pas (pas de réglage de position, d'échelle ou de rotation).
-- Terrain : le mélange des écosystèmes suit la carte du jeu (1 m par pixel), mais le shader du jeu
-  n'est pas lu : la façon de mêler les couches (l'une sur l'autre, hauteur de mélange) et la force
-  du détail sont estimées. Sans `.cnk0`, le studio revient à un détail de sol et un de roche par
-  quart de 128 m, estompé sur 16 m au bord des quarts voisins qui en ont un autre.
+- Terrain : la teinte du jeu sur le détail (couleur par sommet, que les chunks ne contiennent pas)
+  est déduite de la couleur cuite du terrain, à 2 m près ; au-delà de la distance du détail, le
+  spéculaire est une moyenne des écosystèmes. Sans `.cnk0`, le studio revient à un détail de sol
+  et un de roche par quart de 128 m, estompé sur 16 m au bord des quarts voisins qui en ont un
+  autre.
 - Pas encore lus : les niveaux de détail des objets (toujours le modèle de base). `flcli audit`
   liste, carte par carte, les effets et les matériaux du décor, et ce qui ne peut pas s'afficher.
 - Effets du décor : ils ne jouent que sur les objets de la carte, pas sur les acteurs ajoutés à la
