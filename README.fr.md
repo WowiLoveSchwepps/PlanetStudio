@@ -332,7 +332,9 @@ son empreinte.
   - **Armures Auraxium** (`Look001Upgrade02_Auraxium`) : métal liquide comme dans le jeu, chrome
     noir face à la caméra, flammes aux couleurs de la faction sur les bords (rouge TR, bleu et or
     NC, violet et turquoise VS), marbrées et en relief, qui ondulent avec la timeline (version
-    haute qualité du shader du jeu).
+    haute qualité du shader du jeu). Les armes Auraxium (`Weapon_*_Auraxium`), avec leurs propres
+    réglages, et les garnitures Auraxium des véhicules (`*_Attachment_LitTrim*_Auraxium` : Prowler,
+    Sunderer, Galaxy, quad…) ont le même métal. Les nervures du dôme des Biolabs sont en or.
 
   Le relief et les lumières se coupent dans la fenêtre Qualité graphique (et en capture avec
   `--no-relief` et `--no-emissive` ; `--emissive 1.5` règle leur intensité).
@@ -861,7 +863,17 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     (`auEmissiveScale`, `auEmissiveSlope`). Cet émissif garde la couleur de la table, presque noire
     là où il s'allume : le rehaussement de teinte des LED du studio n'y est pas appliqué (il virait
     au rouge, bleu ou violet vif, avec les blocs de compression de la table en marches). La
-    décalcomanie reste par-dessus. Aucune armure ne change les valeurs par défaut de l'effet.
+    décalcomanie reste par-dessus. Aucune armure ne change les valeurs par défaut de l'effet ; les
+    armes Auraxium (même matériau `AuraxiumCharacter`) en donnent à chacune (`auEmissiveScale`,
+    `auEmissiveSlope`, `auBumpClean`…), lues par leur nom.
+  - **Garnitures Auraxium des véhicules** : deux autres effets du jeu font le même calcul, avec
+    les mêmes réglages et les mêmes défauts ; seule change la part de la surface couverte.
+    `Auraxium.efb` (matériaux `AuraxiumRigid` et `AuraxiumSkinned` : Prowler, Sunderer, Liberator,
+    Magrider…) couvre toute la pièce, sans couleur de base. La technique `AuraxiumOpaque` de
+    `Vehicle.efb` (`AuraxiumVehicle` et `AuraxiumVehicleRigid` : Galaxy, Lightning, quad…) prend le
+    canal B du relief ramené de 0,5..1 à 0..1, sans ses 10 % les plus bas. Le dôme des Biolabs
+    (`FacilityBioLab_Shield2_LOD0.dme`, matériau 0, `AuraxiumRigid`) a pour table `gold.dds`, une
+    seule couleur or d'alpha 1 : ses nervures sont en métal doré, brillant, sans émissif.
 
 - **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
   `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
@@ -928,14 +940,6 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   des textures de détail (`Shared_MetalSurface_*_C.dds`) ; la couleur, le relief et la brillance
   sont donc pris dans leur emplacement (mêmes hash que les personnages) avant de deviner par le
   nom. Les textures du décor sont limitées à 1 024 px (mips supérieurs ignorés).
-- **Palettes imposées** (`PALETTE_OVERRIDES` dans `forgelight/src/lib.rs`) : PlanetStudio lit les
-  matériaux intégrés au `.dme` et ignore le `paletteName` des `.adr`. Une table remplace les
-  textures de certains matériaux par celles d'un `.dma`, en gardant leur définition (donc la
-  disposition des sommets). Seul cas : les nervures du dôme du Biolab
-  (`FacilityBioLab_Shield2_LOD0.dme`, matériau 0). Le jeu les habille d'Auraxium (`gold.dds`,
-  shader `Auraxium.efb`), ce qui donne des bandes jaunes mates faute de ce shader. On reprend
-  l'ancienne palette `Shield2_LOD0.dma`, en métal gris des bâtiments (`FacilityBuildings_C/N/S`).
-  Sa coque n'est pas reprise : la texture intérieure y fait des taches turquoise.
 - **Décors du Biolab** (`forgelight/src/lib.rs`, `load_dme`) : plusieurs modèles ont gardé des
   textures enneigées d'Esamir (variante d'alias « Default1 », sans doute un reste d'Auraxmas :
   il existe un `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Hors d'Esamir, une couleur `Esamir_*` dont
@@ -1279,8 +1283,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
 ## Limites actuelles et pistes
 
 - Skins : `Helmet_NC_Male_All_Look013` figure dans la liste mais son maillage
-  (`_LOD0.dme`) n'existe pas dans les archives ; le choisir affiche une erreur. Les armes et
-  objets Auraxium (`Model_Rigid_Auraxium_*`, effet `Model.efb`) restent sans leur shader. Dans
+  (`_LOD0.dme`) n'existe pas dans les archives ; le choisir affiche une erreur. Le
+  lance-roquettes Auraxium (`Weapon_Common_RocketLauncher001_Auraxium`, matériau
+  `Model_RigidSkinned_2Overlay` avec une table `Auraxium_4.dds`) garde le rendu d'un modèle
+  ordinaire. Dans
   l'inspecteur, seule la première pièce d'armure et le premier casque fusionnés sur le
   corps sont remplacés (un soldat monté à la main avec deux armures garde la seconde).
 - Le rendu reste simplifié : un seul soleil (pas de lampes ponctuelles), plus l'ambiance. Le fond

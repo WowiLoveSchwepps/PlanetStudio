@@ -64,9 +64,9 @@ pub mod slot {
     /// `Overlay` : nappe d'algues des marais (`Hossin_Props_Water_Algae_OC.dds`) ; RGB couleur des
     /// algues, A eau libre (blanc) ou couverte (gris)
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
-    /// `AurLookup` : table de couleur des armures Auraxium (`AuraxiumCharacter`, technique
-    /// `AuraxiumOpaque` de `Character.efb` : `Auraxium_3.dds` TR, `Auraxium_2.dds` NC,
-    /// `Auraxium_VS.dds`), lue selon le reflet de la vue. Ses réglages sont lus par leur nom
+    /// `AurLookup` : table de couleur des matériaux Auraxium (armures et armes
+    /// `AuraxiumCharacter`, garnitures de véhicules `AuraxiumRigid`, `AuraxiumVehicle`… :
+    /// `Auraxium_3.dds` TR, `Auraxium_2.dds` NC, `Auraxium_VS.dds`), lue selon le reflet de la vue. Ses réglages sont lus par leur nom
     /// (`Mesh::param`) : `Forward`, `auNoiseDriftSpeed`, `auMetallicMin`…
     pub const AUR_LOOKUP: u32 = -1_473_401_938i32 as u32;
     /// `Tint` (RGBA) : couleur de l'eau (olive sombre sur les marais)
@@ -178,9 +178,11 @@ impl Mesh {
         self.is_auraxium().then(|| self.slot_texture(slot::AUR_LOOKUP)).flatten()
     }
 
-    /// Matériau des armures Auraxium (`AuraxiumCharacter`, `AuraxiumCharacterRigid`).
+    /// Matériau Auraxium : armures et armes (`AuraxiumCharacter`, `AuraxiumCharacterRigid`, effet
+    /// `Character.efb`), garnitures de véhicules (`AuraxiumRigid`, `AuraxiumSkinned` : effet
+    /// `Auraxium.efb` ; `AuraxiumVehicle`, `AuraxiumVehicleRigid` : `Vehicle.efb`).
     pub fn is_auraxium(&self) -> bool {
-        self.material_definition.to_ascii_lowercase().starts_with("auraxiumcharacter")
+        self.material_definition.to_ascii_lowercase().starts_with("auraxium")
     }
 
     /// Eau : textures de ses emplacements (rides, tourbillons, mousse, algues), sans les
@@ -556,7 +558,7 @@ impl Model {
             let forcefield = is_forcefield_material(&def_name);
             let def_glow = def_name.eq_ignore_ascii_case("Glow");
             let def_water = def_name.to_ascii_lowercase().contains("water");
-            let def_aur = def_name.to_ascii_lowercase().starts_with("auraxiumcharacter");
+            let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
