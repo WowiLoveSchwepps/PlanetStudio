@@ -103,7 +103,9 @@ son empreinte.
     `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
   - La **palette** `.dma` de l'acteur est appliquée : elle donne les variantes de faction d'un
     même modèle (écran rouge `TREquipmentTerminal.dds` d'un terminal `_TR`, couleur d'un
-    bouclier).
+    bouclier). Son matériau aussi, quand il garde la même disposition des sommets : le maillage
+    de la Lourde VS femme est partagé, `Character` dans le `.dme`, et c'est la palette
+    `…_Auraxium_Lod0.dma` qui en fait une armure Auraxium (`AuraxiumCharacter`).
   - Les **champs de force** (matériaux `ForceField*` : boucliers, portes IFF, dôme de la
     warpgate) sont translucides et lumineux, à la couleur de faction de leur palette (TR rouge,
     NC bleu, VS violet), avec un réseau d'hexagones qui s'efface de loin. Ils ne projettent pas
@@ -327,6 +329,10 @@ son empreinte.
     sombre et saturée (turquoise VS, rouge TR, jaune NC) est ramenée vers sa pleine intensité, puis
     portée au-delà du seuil du bloom (×4) : elle brille en néon, auréolée. L'occlusion ambiante
     n'assombrit pas ces lumières.
+  - **Armures Auraxium** (`Look001Upgrade02_Auraxium`) : métal liquide comme dans le jeu, chrome
+    noir face à la caméra, flammes aux couleurs de la faction sur les bords (rouge TR, bleu et or
+    NC, violet et turquoise VS), marbrées et en relief, qui ondulent avec la timeline (version
+    haute qualité du shader du jeu).
 
   Le relief et les lumières se coupent dans la fenêtre Qualité graphique (et en capture avec
   `--no-relief` et `--no-emissive` ; `--emissive 1.5` règle leur intensité).
@@ -835,6 +841,25 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     paramètre flottant `-560293637` du matériau (`forgelight::slot::DETAIL_REPEAT`) : 40 sur les
     tenues et les véhicules, 6 sur un petit objet de décor. Sans lui, un seul motif couvre tout
     le corps et dessine de grandes taches.
+  - **Armures Auraxium** (matériaux `AuraxiumCharacter` et `AuraxiumCharacterRigid`, technique
+    `AuraxiumOpaque` de `Character.efb`, d'après son désassemblage, dans sa version haute qualité :
+    celle des personnages avec relief de détail, n° 8 et 11 de l'effet ; la version basse, n° 7 et
+    10, lit le bruit une seule fois pour tout le modèle et n'a pas de relief) : là où le canal B du
+    relief le dit (le masque du camouflage ; ces armures ont `medium_slate_blue.dds` pour relief,
+    donc partout), la couleur vient de la table `AurLookup` (`Auraxium_3.dds` TR, `Auraxium_2.dds`
+    NC, `Auraxium_VS.dds`), lue selon le reflet de la vue sur la normale géométrique : en U son
+    accord avec la direction avant du modèle (`Forward`), en V avec la direction de la caméra. Face
+    à la caméra, c'est le haut de la table, noir ; vers les bords, ses flammes. Un bruit 3D
+    (`perlinNoise3D_Equalized`), lu à la position du point dans le modèle au repos (/
+    `auNoiseScale`) et qui dérive le long de la direction avant, décale la table point par point en
+    ondulant avec le temps (`auNoiseDriftSpeed`, `auNoiseBoilSpeed`, `auColorShiftStrength`,
+    `auBlackShiftStrength`) : le marbré. La table relue 1/64 de bruit plus loin le long de la
+    tangente et de la binormale (vues de la caméra) donne le relief en vagues (`auBumpStrength`),
+    qui remplace celui de l'armure. L'alpha de la table règle le métal (`auMetallicMin`/`Max`), la
+    brillance (`auSmoothnessMin`/`Max`), les reflets des parties non métalliques
+    (`auDielectricMin`/`Max`, rendus ici par l'occlusion des reflets) et l'émissif
+    (`auEmissiveScale`, `auEmissiveSlope`). La décalcomanie reste par-dessus. Aucune armure ne
+    change les valeurs par défaut de l'effet.
 
 - **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
   `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
@@ -1252,9 +1277,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
 ## Limites actuelles et pistes
 
 - Skins : `Helmet_NC_Male_All_Look013` figure dans la liste mais son maillage
-  (`_LOD0.dme`) n'existe pas dans les archives ; le choisir affiche une erreur. Les matériaux
-  Auraxium (`AuraxiumCharacter`) sont rendus comme une armure ordinaire, sans reflet doré.
-  Dans l'inspecteur, seule la première pièce d'armure et le premier casque fusionnés sur le
+  (`_LOD0.dme`) n'existe pas dans les archives ; le choisir affiche une erreur. Les armes et
+  objets Auraxium (`Model_Rigid_Auraxium_*`, effet `Model.efb`) restent sans leur shader. Dans
+  l'inspecteur, seule la première pièce d'armure et le premier casque fusionnés sur le
   corps sont remplacés (un soldat monté à la main avec deux armures garde la seconde).
 - Le rendu reste simplifié : un seul soleil (pas de lampes ponctuelles), plus l'ambiance. Le fond
   est une couleur unie (pas de ciel en dégradé) et la grille garde sa couleur la nuit. L'ombre au sol suppose un sol plat à y = 0 ; l'ambiance n'est pas occultée (pas d'occlusion

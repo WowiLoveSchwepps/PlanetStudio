@@ -426,6 +426,8 @@ struct ActorU {
     camo: vec4<f32>,
     // décalcomanie : x opacité (0 = aucune)
     decal: vec4<f32>,
+    // place de l'acteur dans le monde (racine)
+    root: mat4x4<f32>,
 };
 @group(1) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 @group(1) @binding(1) var<uniform> actor: ActorU;
@@ -494,6 +496,8 @@ struct VOut {
     @location(5) uv2: vec2<f32>,
     // teinte de l'instance (flore du sol), 0 = aucune
     @location(6) tint: vec3<f32>,
+    // position du sommet dans le modèle, au repos (bruit de l'Auraxium)
+    @location(7) opos: vec3<f32>,
 };
 
 // terrain sans détail (au loin, quarts sans carte de mélange) : spéculaire et brillance moyens
@@ -607,6 +611,7 @@ fn vs_main(v: VIn) -> VOut {
     o.uv1 = v.uv1;
     o.uv2 = v.uv2;
     o.tint = vec3<f32>(0.0);
+    o.opos = v.pos;
     return o;
 }
 
@@ -629,6 +634,7 @@ fn vs_static(v: VIn, @builtin(instance_index) inst: u32) -> VOut {
     o.uv1 = v.uv1;
     o.uv2 = v.uv2;
     o.tint = vec3<f32>(raw[0].w, raw[1].w, raw[2].w);
+    o.opos = v.pos;
     return o;
 }
 
@@ -954,6 +960,16 @@ fn glow_bands(i: VOut, bias: f32) -> vec4<f32> {
 // eau des marais : part couverte par les algues (opaque), laissée par `shade` pour `fs_water`
 var<private> water_cover: f32;
 
+// Auraxium : point de la table `AurLookup` lu pour le point `p` du bruit 3D (voir `shade`) :
+// cos(bruit · π + `auNoiseBoilSpeed` · t) décale U de `auColorShiftStrength` et V de
+// −`auBlackShiftStrength` (table bornée à ses bords)
+fn aur_uv(p: vec3<f32>, base_uv: vec2<f32>, lsz: vec2<f32>, t: f32) -> vec2<f32> {
+    let ak1 = mat.eco_layer[1];
+    let nz = textureSample(t_noise3, s_noise3, p).r + textureSample(t_noise3, s_noise3, p * 3.0).r * ak1.w;
+    let sh = cos((nz * (2.0 - ak1.w) - 1.0) * 3.14159265 + ak1.x * t);
+    return clamp(base_uv + vec2<f32>(sh * ak1.y, -sh * ak1.z), 0.5 / lsz, 1.0 - 0.5 / lsz);
+}
+
 // éclairage d'une surface : opaque (`fs_main`), ou eau avant son mélange au décor (`fs_water`)
 fn shade(i: VOut) -> vec4<f32> {
     let v = normalize(g.cam_pos.xyz - i.wpos);
@@ -1008,7 +1024,7 @@ fn shade(i: VOut) -> vec4<f32> {
     var base = dif.rgb * actor.tint.rgb;
     // couleur des lumières : celle de _C seule, avant camouflage, décalcomanie, détail répété et
     // couleur superposée (sinon la LED prend le grain du motif et s'assombrit avec lui)
-    let emis_base = base;
+    var emis_base = base;
     // flore du sol : couleur × teinte de la plante, là où le masque `_TM` est blanc (lu hors de
     // toute condition : la teinte varie d'une instance à l'autre)
     let tint_k = textureSampleBias(t_overlay, s_tex, i.uv, bias).r;
@@ -1024,6 +1040,53 @@ fn shade(i: VOut) -> vec4<f32> {
     let camo_w = mat.flags.x * actor.camo.x * smoothstep(0.35, 0.65, tn.b);
     let shade = clamp(luma(base) / CAMO_REF, 0.0, 2.0);
     base = mix(base, camo_rgb * shade, camo_w);
+
+    // armure Auraxium (technique `AuraxiumOpaque` de `Character.efb` du jeu, désassemblée, dans
+    // sa version haute qualité, celle des personnages avec relief de détail) : là où le canal B
+    // du relief le dit (le même masque que le camouflage), la couleur vient de la table
+    // `AurLookup` (dans `t_overlay`), lue selon le reflet de la vue sur la normale géométrique :
+    // en U son accord avec la direction avant du modèle, en V avec la direction de la caméra. Face
+    // à la caméra, le haut de la table : noir ; sur les bords, les flammes aux couleurs de la
+    // faction. Un bruit 3D lu à la position du point dans le modèle au repos (/ `auNoiseScale`),
+    // qui dérive le long de la direction avant, décale la table point par point, en ondulant
+    // avec le temps ; ses écarts d'un point à son voisin (1/64 de bruit le long de la tangente et
+    // de la binormale, vues de la caméra) font le relief en vagues (`auBumpStrength`). L'alpha de
+    // la table règle le métal, la brillance, les reflets et l'émissif (plus bas). La décalcomanie
+    // reste par-dessus.
+    // (`eco_layer` sert aussi au terrain, à l'eau et aux bandes `Glow`)
+    let aur = mat.flags.w < 0.5 && mat.extra2.w < 0.5 && mat.eco_layer[4].x > 0.5;
+    var aur_k = 0.0;
+    var aur_l = vec4<f32>(0.0);
+    var aur_n = vec3<f32>(0.0);
+    if (aur) {
+        let ak0 = mat.eco_layer[0];
+        let ak1 = mat.eco_layer[1];
+        let ak4 = mat.eco_layer[4];
+        let at = g.quality2.w;
+        // axes de la vue (repère de la caméra du jeu : x à droite, y en haut, z devant)
+        let vx = normalize(vec3<f32>(g.view_proj[0].x, g.view_proj[1].x, g.view_proj[2].x));
+        let vy = normalize(vec3<f32>(g.view_proj[0].y, g.view_proj[1].y, g.view_proj[2].y));
+        let vz = normalize(vec3<f32>(g.view_proj[0].w, g.view_proj[1].w, g.view_proj[2].w));
+        let n0w = normalize(i.normal);
+        let r = reflect(-v, n0w);
+        let fwd = normalize((actor.root * vec4<f32>(ak0.xyz, 0.0)).xyz);
+        let base_uv = vec2<f32>(dot(r, fwd) * 0.5 + 0.5, dot(r, vz) * 0.5 + 0.5);
+        let p = i.opos / max(ak4.y, 1e-3) + ak0.xyz * (at * ak0.w);
+        let lsz = vec2<f32>(textureDimensions(t_overlay));
+        aur_l = textureSampleBias(t_overlay, s_tex, aur_uv(p, base_uv, lsz, at), bias);
+        // relief : la table relue en deux points voisins
+        let tw = i.tangent.xyz - n0w * dot(n0w, i.tangent.xyz);
+        let bw = cross(n0w, tw) * select(-1.0, 1.0, i.tangent.w >= 0.0);
+        let tv = vec3<f32>(dot(tw, vx), dot(tw, vy), dot(tw, vz));
+        let bv = vec3<f32>(dot(bw, vx), dot(bw, vy), dot(bw, vz));
+        let at_t = textureSampleBias(t_overlay, s_tex, aur_uv(p + tv / 64.0, base_uv, lsz, at), bias).a;
+        let at_b = textureSampleBias(t_overlay, s_tex, aur_uv(p + bv / 64.0, base_uv, lsz, at), bias).a;
+        let gb = (tv * (at_t - aur_l.a) + bv * (at_b - aur_l.a)) * ak4.z * 32.0 * g.flags.x + vec3<f32>(0.0, 0.0, 1.0);
+        aur_n = normalize(gb.x * tw + gb.y * bw + gb.z * n0w);
+        aur_k = tn.b;
+        base = mix(base, aur_l.rgb, aur_k);
+        emis_base = mix(emis_base, aur_l.rgb, aur_k);
+    }
 
     // décalcomanie : carré 0..1 du 3e jeu d'UV, posée par son alpha, par-dessus le camouflage
     let dec = textureSampleBias(t_decal, s_tex, i.uv2, bias);
@@ -1049,7 +1112,8 @@ fn shade(i: VOut) -> vec4<f32> {
             layer = select(3, 2, d.y > 0.0);
         }
         let dt = textureSampleBias(t_dcube, s_tex, i.uv1 * mat.extra2.x, layer, bias);
-        let k = sel.a;
+        // (pas sur l'Auraxium)
+        let k = sel.a * (1.0 - aur_k);
         detail_xy = vec2<f32>(dt.a * 2.0 - 1.0, dt.g * 2.0 - 1.0) * k;
         base = base * (1.0 - dt.r * DETAIL_SEAMS * k);
     }
@@ -1078,6 +1142,11 @@ fn shade(i: VOut) -> vec4<f32> {
     // bandes `Glow` : le jeu les éclaire comme si elles faisaient face à la caméra
     if (glowing) {
         n = -normalize(vec3<f32>(g.view_proj[0].w, g.view_proj[1].w, g.view_proj[2].w));
+    }
+    // Auraxium : ses vagues remplacent le relief (retournées comme la normale sur une face vue
+    // de dos)
+    if (aur) {
+        n = normalize(mix(n, select(aur_n, -aur_n, dot(n0, v) < 0.0), aur_k));
     }
     // terrain : la carte donne directement la normale du monde (X dans A, Z dans G), plus fine
     // que le maillage
@@ -1304,15 +1373,31 @@ fn shade(i: VOut) -> vec4<f32> {
     // cela, le feuillage scintille)
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
-    let metal = select(ts.r, 0.0, leaf);
+    var metal = select(ts.r, 0.0, leaf);
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
     let rough0 = select(clamp(1.0 - ts.g, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
     // tissu ou armure mouillés : film d'eau brillant
-    let rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
-    let emis = select(ts.b, 0.0, leaf);
+    var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
+    var emis = select(ts.b, 0.0, leaf);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
-    let occ = select(select(ts.a, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
+    var occ = select(select(ts.a, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
+    // Auraxium : l'alpha de la table mêle `auMetallicMin` et `Max` (métal), `auSmoothnessMin` et
+    // `Max` (brillance), `auDielectricMin` et `Max` (reflet des parties non métalliques, que le jeu
+    // écrit avec le métal : ici l'occlusion des reflets) ; émissif `auEmissiveScale` × (1 ± alpha ×
+    // |`auEmissiveSlope`|), soit, par défaut, seulement le haut noir de la table
+    if (aur) {
+        let la = aur_l.a;
+        let ak2 = mat.eco_layer[2];
+        let ak3 = mat.eco_layer[3];
+        let m = mix(ak2.x, ak2.y, la);
+        metal = mix(metal, m, aur_k);
+        rough = mix(rough, max(1.0 - mix(ak2.z, ak2.w, la), 0.08), aur_k);
+        occ = mix(occ, max(m, mix(ak3.x, ak3.y, la)), aur_k);
+        let up = ak3.w > 0.0;
+        let e = clamp(select(ak3.z, ak3.z * 0.1, up) * (1.0 + select(-la, la, up) * abs(ak3.w)), 0.0, 1.0);
+        emis = mix(emis, e, aur_k);
+    }
 
     // anticrénelage des reflets : là où la normale varie vite d'un pixel à l'autre (relief fin,
     // courbures, vagues au loin), la surface est traitée comme plus rugueuse. Sans cela, les
@@ -2491,6 +2576,7 @@ struct ActorUniform {
     flags: [f32; 4],
     camo: [f32; 4],
     decal: [f32; 4],
+    root: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -2588,6 +2674,9 @@ struct GpuMesh {
     water_caustics: Option<String>,
     water_caustics_nm: Option<String>,
     water_k: [f32; 12],
+    /// armure Auraxium : table de couleur (minuscules) et réglages (voir `aur_params`)
+    aur_lookup: Option<String>,
+    aur_k: Option<[f32; 20]>,
 }
 
 /// Décor d'une carte : toutes les matrices d'instance dans un seul tampon, dessinées par lots
@@ -2644,6 +2733,7 @@ impl GpuMesh {
             &self.water_overlay,
             &self.water_caustics,
             &self.water_caustics_nm,
+            &self.aur_lookup,
         ]
         .into_iter()
         .flatten()
@@ -2812,6 +2902,45 @@ fn water_slot(m: &forgelight::Mesh, slot: u32) -> Option<String> {
     m.water_slot(slot).map(|t| t.to_ascii_lowercase())
 }
 
+/// Réglages des armures Auraxium (technique `AuraxiumOpaque` de `Character.efb`), aux défauts de
+/// l'effet quand le matériau ne les donne pas (aucune armure du jeu n'en donne) : direction avant
+/// du modèle (`Forward`, codée en couleur : (0,5 ; 0,5 ; 1) = +Z), `auNoiseDriftSpeed` ;
+/// `auNoiseBoilSpeed`, `auColorShiftStrength`, `auBlackShiftStrength`, `auBumpClean` ;
+/// `auMetallicMin`, `auMetallicMax`, `auSmoothnessMin`, `auSmoothnessMax` ; `auDielectricMin`,
+/// `auDielectricMax`, `auEmissiveScale`, `auEmissiveSlope` ; 1, `auNoiseScale`,
+/// `auBumpStrength`, 0.
+fn aur_params(m: &forgelight::Mesh) -> Option<[f32; 20]> {
+    if !m.is_auraxium() {
+        return None;
+    }
+    let p = |name: &str, def: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(def);
+    let f = m.param("Forward").filter(|v| v.len() >= 3).map_or(glam::Vec3::new(0.5, 0.5, 1.0), |v| glam::Vec3::new(v[0], v[1], v[2]));
+    let f = (f * 2.0 - 1.0).try_normalize().unwrap_or(glam::Vec3::Z);
+    Some([
+        f.x,
+        f.y,
+        f.z,
+        p("auNoiseDriftSpeed", 0.1),
+        p("auNoiseBoilSpeed", 0.25),
+        p("auColorShiftStrength", 0.1),
+        p("auBlackShiftStrength", 0.25),
+        p("auBumpClean", 0.1),
+        p("auMetallicMin", 0.0),
+        p("auMetallicMax", 1.0),
+        p("auSmoothnessMin", 1.0),
+        p("auSmoothnessMax", 0.6),
+        p("auDielectricMin", 1.0),
+        p("auDielectricMax", 0.0),
+        p("auEmissiveScale", 1.0),
+        p("auEmissiveSlope", -7.0),
+        // (présence)
+        1.0,
+        p("auNoiseScale", 2.0),
+        p("auBumpStrength", 1.0),
+        0.0,
+    ])
+}
+
 /// Réglages de l'eau du jeu (`Water2013`), aux défauts de l'effet quand le matériau ne les donne
 /// pas : `WaterTiling`, `TexScrollU1`, `TexScrollV1`, (caustiques présentes), `FoamDepthBias`,
 /// `FoamFallOff`, `FoamUVScale`, (écume présente), `Ambience`, `LightScattering`, technique
@@ -2915,6 +3044,8 @@ pub struct DrawItem {
     pub id: u64,
     pub asset: String,
     pub skin: Vec<Mat4>,
+    /// place de l'acteur dans le monde (sa racine), pour les shaders qui suivent son orientation
+    pub root: Mat4,
     pub highlight: bool,
     pub camo: Camo,
     pub decal: Decal,
@@ -4988,6 +5119,14 @@ impl Renderer {
                 }
             }
         }
+        // armure Auraxium : sa table de couleur à la place de la couleur superposée, ses réglages
+        // dans `eco_layer` (le décor seul s'en sert)
+        if let (Some(k), Some(v)) = (&mesh.aur_k, mesh.aur_lookup.as_deref().and_then(flat)) {
+            ov = v;
+            params[9] = 0.0;
+            params[11] = 0.0;
+            params[16..36].copy_from_slice(k);
+        }
         if let Some(k) = &mesh.glow_bands {
             params[15] = 2.0;
             params[16..36].copy_from_slice(k.as_flattened());
@@ -5185,6 +5324,8 @@ impl Renderer {
                     water_caustics: water_slot(m, slot::WATER_CAUSTICS),
                     water_caustics_nm: water_slot(m, slot::WATER_CAUSTICS_NM),
                     water_k: water_params(m),
+                    aur_lookup: m.aur_lookup().map(|t| t.to_ascii_lowercase()),
+                    aur_k: aur_params(m),
                 }
             })
             .collect();
@@ -5481,7 +5622,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         // flags.y : le décor reçoit l'ombre des personnages à l'opacité « Ombre au sol »
-        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], decal: [0.0; 4] };
+        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], decal: [0.0; 4], root: Mat4::IDENTITY.to_cols_array_2d() };
         let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("decor"),
             contents: bytemuck::bytes_of(&u),
@@ -5624,6 +5765,7 @@ impl Renderer {
             flags: [if item.highlight { 1.0 } else { 0.0 }, 0.0, if self.decor_shades_actors { 0.0 } else { 1.0 }, 0.0],
             camo,
             decal,
+            root: item.root.to_cols_array_2d(),
         };
         self.queue.write_buffer(&ga.uniform, 0, bytemuck::bytes_of(&u));
     }

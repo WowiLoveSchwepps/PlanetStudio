@@ -135,13 +135,18 @@ impl GameData {
         let mut palette_warning = None;
         if let Some(pal) = palette.filter(|p| !p.is_empty()) {
             let all: Vec<usize> = (0..dme.materials.len()).collect();
-            if let Err(e) = self.read(pal).and_then(|d| dme.apply_palette(&d, &all)) {
+            let same_layout = |a: u32, b: u32| match (self.materials.layout_for(a), self.materials.layout_for(b)) {
+                (Some(x), Some(y)) => x.name == y.name,
+                _ => false,
+            };
+            if let Err(e) = self.read(pal).and_then(|d| dme.apply_palette(&d, &all, same_layout)) {
                 palette_warning = Some(format!("palette {pal} ignorée : {e:#}"));
             }
         }
         if let Some((_, dma, only)) = PALETTE_OVERRIDES.iter().find(|(m, _, _)| m.eq_ignore_ascii_case(name)) {
             let pal = self.read(dma)?;
-            dme.apply_palette(&pal, only).with_context(|| format!("palette {dma}"))?;
+            // (le matériau du modèle reste : l'ancienne palette n'en donne que les textures)
+            dme.apply_palette(&pal, only, |_, _| false).with_context(|| format!("palette {dma}"))?;
         }
         let mut model = Model::from_dme(name, &dme, &self.materials)?;
         model.warnings.extend(palette_warning);

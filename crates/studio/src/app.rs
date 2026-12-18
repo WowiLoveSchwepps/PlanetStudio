@@ -3058,6 +3058,7 @@ impl StudioApp {
                 id: a.id,
                 asset: a.asset.clone(),
                 skin: a.skin_matrices(),
+                root: a.root_world,
                 highlight: highlight && self.sel_actor == Some(a.id) && self.sel_bone.is_none(),
                 camo: a.camo.clone(),
                 decal: a.decal.clone(),

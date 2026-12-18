@@ -232,6 +232,7 @@ impl StudioApp {
             id: PREVIEW_ID,
             asset: asset.to_string(),
             skin: vec![place; bones],
+            root: place,
             highlight: false,
             camo: Default::default(),
             decal: Default::default(),
