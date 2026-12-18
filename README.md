@@ -849,7 +849,10 @@ crates/studio       the editor (eframe/egui + wgpu)
     replaces the armor's own. The table's alpha sets the metal (`auMetallicMin`/`Max`), the gloss
     (`auSmoothnessMin`/`Max`), the reflections of non-metallic parts (`auDielectricMin`/`Max`,
     rendered here through the reflection occlusion) and the emissive (`auEmissiveScale`,
-    `auEmissiveSlope`). The decal stays on top. No armor changes the effect's default values.
+    `auEmissiveSlope`). That emissive keeps the table's color, nearly black where it lights up: the
+    studio's hue boost for LEDs is not applied there (it turned the armor bright red, blue or
+    purple, with the table's compression blocks showing as stair steps). The decal stays on top. No
+    armor changes the effect's default values.
 
 - **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
   `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss

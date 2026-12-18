@@ -1465,10 +1465,12 @@ fn shade(i: VOut) -> vec4<f32> {
     // multipliée telle quelle, elle restait sous le seuil du bloom et paraissait mate. Sa teinte
     // est donc ramenée vers la pleine intensité, d'autant plus qu'elle est saturée ; une lumière
     // grise ou blanche garde la luminosité peinte (son dégradé fait le bord du trait). Le
-    // plancher garde éteinte une zone presque noire.
+    // plancher garde éteinte une zone presque noire. Pas sur l'Auraxium : le jeu y garde la
+    // couleur de la table (presque noire là où elle s'allume) ; rehaussée, elle virait au rouge,
+    // bleu ou violet vif, et ses blocs de compression DXT5 en marches d'escalier.
     let e_max = max(emis_base.r, max(emis_base.g, emis_base.b));
     let e_min = min(emis_base.r, min(emis_base.g, emis_base.b));
-    let e_sat = 1.0 - e_min / max(e_max, 1e-4);
+    let e_sat = (1.0 - e_min / max(e_max, 1e-4)) * (1.0 - aur_k);
     let e_col = emis_base * mix(1.0, 1.0 / max(e_max, 0.15), e_sat);
     c = c + e_col * emis * EMISSIVE_GAIN * g.flags.y + glow_light * g.flags.y;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);

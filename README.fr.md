@@ -858,8 +858,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     qui remplace celui de l'armure. L'alpha de la table règle le métal (`auMetallicMin`/`Max`), la
     brillance (`auSmoothnessMin`/`Max`), les reflets des parties non métalliques
     (`auDielectricMin`/`Max`, rendus ici par l'occlusion des reflets) et l'émissif
-    (`auEmissiveScale`, `auEmissiveSlope`). La décalcomanie reste par-dessus. Aucune armure ne
-    change les valeurs par défaut de l'effet.
+    (`auEmissiveScale`, `auEmissiveSlope`). Cet émissif garde la couleur de la table, presque noire
+    là où il s'allume : le rehaussement de teinte des LED du studio n'y est pas appliqué (il virait
+    au rouge, bleu ou violet vif, avec les blocs de compression de la table en marches). La
+    décalcomanie reste par-dessus. Aucune armure ne change les valeurs par défaut de l'effet.
 
 - **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
   `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
