@@ -862,17 +862,12 @@ fn quad_blend(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) 
 }
 
 /// Textures de détail des écosystèmes, en deux tableaux à couches de même taille (une couche
-/// par texture) :
-/// - couleur : RGB = couleur du détail rapportée à sa moyenne (×0,5, en linéaire : 0,5 = la
-///   couleur du terrain inchangée), A = hauteur de mélange (canal B de `_sbny`) ;
-/// - relief : rangé comme un `_N` (normale X dans A, Y dans G).
+/// par texture), lus comme le shader `Terrain5LayerLod` du jeu lit `_cnx` et `_sbny` :
+/// - couleur : RGB = couleur du `_cnx` telle quelle (valeurs sRGB ; 0,5 laisse la couleur du
+///   terrain inchangée), A = hauteur de mélange (canal B de `_sbny`) ;
+/// - relief : R = spéculaire, B = brillance (R et G de `_sbny`), normale X dans A, Y dans G
+///   (comme un `_N`).
 fn eco_layers(game: &GameData, ecos: &[&forgelight::zone::Eco]) -> Result<[dds::Image; 2]> {
-    let lin: Vec<f32> = (0..256)
-        .map(|v| {
-            let c = v as f32 / 255.0;
-            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-        })
-        .collect();
     let loaded: Vec<Option<(dds::Image, dds::Image)>> = ecos
         .par_iter()
         .map(|e| {
@@ -898,26 +893,14 @@ fn eco_layers(game: &GameData, ecos: &[&forgelight::zone::Eco]) -> Result<[dds::
         if let Some((mut c, mut s)) = l {
             limit_mips(&mut c, size);
             limit_mips(&mut s, size);
-            // moyenne linéaire de chaque canal
-            let m0 = &c.mips[0];
-            let n = (m0.len() / 4).max(1) as f32;
-            let mean: [f32; 3] =
-                std::array::from_fn(|k| (m0.chunks_exact(4).map(|p| lin[p[k] as usize]).sum::<f32>() / n).max(1e-4));
             for (cl, sl) in c.mips.iter().zip(&s.mips).take_while(|(a, b)| a.len() == b.len()) {
-                cm.push(
-                    cl.chunks_exact(4)
-                        .zip(sl.chunks_exact(4))
-                        .flat_map(|(cp, sp)| {
-                            let r = |k: usize| ((lin[cp[k] as usize] / mean[k]) * 0.5 * 255.0).clamp(0.0, 255.0) as u8;
-                            [r(0), r(1), r(2), sp[2]]
-                        })
-                        .collect(),
-                );
-                nm.push(cl.chunks_exact(4).zip(sl.chunks_exact(4)).flat_map(|(cp, sp)| [128, sp[3], 128, cp[3]]).collect());
+                cm.push(cl.chunks_exact(4).zip(sl.chunks_exact(4)).flat_map(|(cp, sp)| [cp[0], cp[1], cp[2], sp[2]]).collect());
+                nm.push(cl.chunks_exact(4).zip(sl.chunks_exact(4)).flat_map(|(cp, sp)| [sp[0], sp[3], sp[1], cp[3]]).collect());
             }
         }
         if cm.is_empty() {
-            // texture illisible : couche neutre (couleur du terrain, sol plat)
+            // texture illisible : couche neutre (couleur du terrain, sol plat, spéculaire à
+            // mi-chemin de ses bornes)
             let mut w = size as usize;
             loop {
                 cm.push([128u8, 128, 128, 128].repeat(w * w));
@@ -1093,8 +1076,8 @@ fn blend_layers(game: &GameData, zone: &Zone, zone_name: &str, out: &mut Terrain
     let tex = |e: &forgelight::zone::Eco| e.color_nx.to_ascii_lowercase();
     let mut names: std::collections::BTreeMap<String, &forgelight::zone::Eco> = Default::default();
     for q in &out.quads {
-        for &(e, _) in &q.model.meshes[0].terrain_ecos {
-            if let Some(eco) = zone.ecos.iter().find(|z| z.index as i32 == e) {
+        for e in &q.model.meshes[0].terrain_ecos {
+            if let Some(eco) = zone.ecos.iter().find(|z| z.index as i32 == e.layer) {
                 names.entry(tex(eco)).or_insert(eco);
             }
         }
@@ -1112,8 +1095,8 @@ fn blend_layers(game: &GameData, zone: &Zone, zone_name: &str, out: &mut Terrain
     };
     let layer: std::collections::HashMap<&String, i32> = names.keys().enumerate().map(|(i, n)| (n, i as i32)).collect();
     for q in &mut out.quads {
-        for (e, _) in &mut q.model.meshes[0].terrain_ecos {
-            *e = zone.ecos.iter().find(|z| z.index as i32 == *e).and_then(|z| layer.get(&tex(z)).copied()).unwrap_or(-1);
+        for e in &mut q.model.meshes[0].terrain_ecos {
+            e.layer = zone.ecos.iter().find(|z| z.index as i32 == e.layer).and_then(|z| layer.get(&tex(z)).copied()).unwrap_or(-1);
         }
     }
     // nom propre à cette liste de couches (les matériaux s'y réfèrent par numéro)
@@ -1242,8 +1225,13 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
                         mesh.terrain_ecos = ecos
                             .iter()
                             .map(|&e| {
-                                let rep = zone.ecos.iter().find(|z| z.index as i32 == e).map_or(1, |z| z.detail_repeat.max(1));
-                                (e, 64.0 / rep as f32)
+                                let z = zone.ecos.iter().find(|z| z.index as i32 == e);
+                                forgelight::TerrainEco {
+                                    layer: e,
+                                    size: 64.0 / z.map_or(1, |z| z.detail_repeat.max(1)) as f32,
+                                    blend_strength: z.map_or(1.0, |z| z.blend_strength),
+                                    spec: z.map_or([0.0, 1.0, 0.0, 1.0], |z| z.spec_min_max),
+                                }
                             })
                             .collect();
                         blend = Some((name, img));

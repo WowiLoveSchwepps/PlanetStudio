@@ -12,7 +12,7 @@
 //!   point : i16 hauteur, 2 × u8) ;
 //! - indices (u32 + u16 chacun), relatifs au premier sommet du lot ;
 //! - sommets (u32 + 12 octets chacun) : x, y (i16, 0 à 64 dans le quart), hauteur proche,
-//!   hauteur lointaine (i16, en 1/32 m) et une couleur (4 × u8). Le shader `TerrainLodTile` du
+//!   hauteur lointaine (i16, en 1/32 m) et la normale du sommet (3 × u8, 0,5 + n / 2, puis 0). Le shader `TerrainLodTile` du
 //!   jeu prend la première de près et glisse vers la seconde (relief lissé, raccord avec le
 //!   niveau suivant) avec la distance ; la première suit le maillage fin du `.cnk0` à 1-2 cm près,
 //!   la seconde s'en écarte de 0,2-0,3 m en moyenne et de plusieurs mètres par endroits ;
@@ -34,6 +34,8 @@ pub struct TerrainVertex {
     pub height_near: i16,
     /// octets 6-7 : hauteur de loin (relief lissé vers lequel le jeu fond le sommet au loin)
     pub height_far: i16,
+    /// octets 8-11 : normale du sommet (x, y, z en 0,5 + n / 2, puis 0 ; `flcli teinte`). La
+    /// couleur par sommet du shader du jeu vient d'ailleurs.
     pub color: [u8; 4],
 }
 

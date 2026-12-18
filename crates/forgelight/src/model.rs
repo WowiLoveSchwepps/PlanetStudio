@@ -77,6 +77,21 @@ fn is_forcefield_material(definition: &str) -> bool {
     m.starts_with("forcefield") || m == "additiveglow"
 }
 
+/// Écosystème d'une tuile de terrain, pour le mélange au pixel près (réglages du `.zone`, lus par
+/// le shader `Terrain5LayerLod` du jeu).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TerrainEco {
+    /// couche de la texture de détail (−1 : aucun ; numéro d'écosystème du `.zone` tant que les
+    /// couches ne sont pas rangées)
+    pub layer: i32,
+    /// côté d'une répétition (m)
+    pub size: f32,
+    /// contraste du mélange avec les couches du dessous (`blendStrength`)
+    pub blend_strength: f32,
+    /// spéculaire min, max, brillance min, max (`specMinMax`)
+    pub spec: [f32; 4],
+}
+
 #[derive(Clone, Debug)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
@@ -111,9 +126,8 @@ pub struct Mesh {
     /// l'écosystème 0)
     pub terrain_blend: Option<String>,
     /// terrain : écosystèmes de chaque tuile du quart (4 tuiles × 5 : la tuile (ligne x, colonne
-    /// z) en `(ligne * 2 + colonne) * 5`), chacun : couche de la texture de détail (−1 : aucun)
-    /// et côté d'une répétition (m)
-    pub terrain_ecos: Vec<(i32, f32)>,
+    /// z) en `(ligne * 2 + colonne) * 5`)
+    pub terrain_ecos: Vec<TerrainEco>,
     /// terrain : tableaux des textures de détail des écosystèmes (couleur, relief)
     pub terrain_layers: Option<[String; 2]>,
     /// couleur du matériau (paramètre [`FORCEFIELD_COLOR`]), pour les champs de force

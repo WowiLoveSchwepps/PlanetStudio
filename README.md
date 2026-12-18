@@ -418,10 +418,15 @@ publishes the archive and its checksum.
   - The ground gets the fine relief stored in the terrain textures (one normal every 25 cm, more
     precise than the mesh) and, up close (up to about 110 m, adjustable with the terrain quality),
     the detail texture of its ecosystems, blended to the meter as in the game: dry or green grass,
-    packed dirt, track, pebbles, rock… Each detail keeps its own color (grass blades, gravel),
-    relative to the terrain's color, and its relief. It is projected along the three axes on
-    slopes. Between two ecosystems, the game's blend height makes pebbles and tufts break through
-    before the hollows: the boundary is cut out, not faded.
+    packed dirt, track, pebbles, rock… The blend follows the game's shader (`Terrain5LayerLod`,
+    read from its DX11 shaders): each detail keeps its color (grass blades, gravel), its relief
+    and its specular (shiny ice and mud, matte dirt), bounded by the ecosystem's settings in the
+    `.zone`. It is projected onto the plane the slope faces most (top or side), fading to a
+    second plane only near edges: Esamir's ice cliffs keep their spikes, without streaks. Between
+    two ecosystems, the blend height makes pebbles and tufts break through before the hollows,
+    with each ecosystem's own contrast: the boundary is cut out, not faded. The tint the game
+    puts on the detail (a color per vertex, missing from the chunks) is recovered from the
+    terrain's baked color: near or far, the ground keeps the same average color.
   - Scenery water (Biolab streams, Hossin swamps…) is rendered as a dark surface reflecting the
     map's sky, with an animated swell ("Water" quality high), or the ambiance with still ripples
     (low quality).
@@ -693,6 +698,7 @@ flcli terrain <game_folder> Indar 0 0         # .cnk1 chunks around (0, 0), coor
 flcli normales <game_folder> Amerish 0 0      # convention of the normals stored in the textures
 flcli melange <game_folder> Indar 0 0         # ecosystem blend maps (PNG), checked against the flora
 flcli eco <game_folder> Indar 15              # where green grass grows (ecosystem 15)
+flcli teinte <game_folder> Amerish -16 12     # a chunk's vertex normals, average color of its quarters
 flcli zone <game_folder> Indar @2342,-2079,8  # actors with an instance less than 8 m from the point
 flcli png <game_folder> snow_strip.dds snow.png   # decodes a texture to PNG
 flcli versions <game_folder> sky_amerish.xml copies   # every copy of an asset in the archives
@@ -1177,10 +1183,11 @@ crates/studio       the editor (eframe/egui + wgpu)
 - Camos only apply to character materials that have a camo slot and a relief map; vehicles are not
   covered. A camo or decal change does not go through Undo / redo. The decal cannot be moved (no
   position, scale or rotation setting).
-- Terrain: the ecosystem blend follows the game's map (1 m per pixel), but the game's shader is not
-  read: the way the layers are mixed (one over the other, blend height) and the detail strength are
-  estimated. Without `.cnk0`, the studio falls back to one ground detail and one rock detail per
-  128 m quarter, faded over 16 m at the edge of neighboring quarters that have a different one.
+- Terrain: the game's tint on the detail (a color per vertex, which the chunks do not contain) is
+  deduced from the terrain's baked color, to within 2 m; beyond the detail distance, the specular
+  is an average of the ecosystems. Without `.cnk0`, the studio falls back to one ground detail and
+  one rock detail per 128 m quarter, faded over 16 m at the edge of neighboring quarters that have
+  a different one.
 - Not read yet: the objects' levels of detail (always the base model). `flcli audit` lists, map by
   map, the scenery's effects and materials, and what cannot be displayed.
 - Scenery effects: they only play on the map's objects, not on actors added to the scene. At most

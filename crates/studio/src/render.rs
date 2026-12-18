@@ -455,6 +455,10 @@ struct MaterialU {
     // colonne z) en (ligne * 2 + colonne) * 5) : couche (−1 : aucune) et côté d'une répétition (m)
     eco_layer: array<vec4<f32>, 5>,
     eco_size: array<vec4<f32>, 5>,
+    // contraste du mélange de chaque écosystème (`blendStrength`)
+    eco_blend: array<vec4<f32>, 5>,
+    // spéculaire min, max, brillance min, max de chaque écosystème (`specMinMax`)
+    eco_spec: array<vec4<f32>, 20>,
 };
 @group(2) @binding(5) var<uniform> mat: MaterialU;
 @group(2) @binding(6) var t_decal: texture_2d<f32>;
@@ -492,6 +496,9 @@ struct VOut {
     @location(6) tint: vec3<f32>,
 };
 
+// terrain sans détail (au loin, quarts sans carte de mélange) : spéculaire et brillance moyens
+// des écosystèmes du jeu (milieu de leurs bornes `specMinMax`)
+const TERRAIN_FAR_SPEC: vec2<f32> = vec2<f32>(0.3, 0.25);
 // luminosité (linéaire) de _C pour laquelle le motif garde ses couleurs telles quelles
 const CAMO_REF: f32 = 0.2;
 // assombrissement des joints du détail répété (canal R de ses motifs)
@@ -507,49 +514,81 @@ fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
-// terrain mélangé : détail d'un écosystème (emplacement `k` du matériau), projeté sur les trois
-// plans selon `w` (poids des plans yz, xz, xy). Gradients donnés : l'appel est conditionnel.
-// `c` : couleur relative au terrain (RGB, 0,5 = inchangée) et hauteur de mélange (A) ; `n` :
-// perturbation de la normale du monde.
+// terrain mélangé (shader `Terrain5LayerLod` du jeu, désassemblé) : le détail est projeté sur un
+// seul plan du monde, celui que la normale regarde le plus ; près des arêtes seulement, un second
+// plan s'y fond. Plans : dessus (z, x), côtés x (z, −y) et z (x, −y). `ax`, `ay` : directions où
+// penchent les composantes X et Y de la normale du détail (signées selon la face), à tourner
+// autour de la normale (voir le dessin du terrain).
+struct EcoPlane {
+    uv: vec2<f32>,
+    dx: vec2<f32>,
+    dy: vec2<f32>,
+    ax: vec3<f32>,
+    ay: vec3<f32>,
+};
+fn eco_plane(axis: u32, sgn: f32, p: vec3<f32>, gx: vec3<f32>, gy: vec3<f32>) -> EcoPlane {
+    var o: EcoPlane;
+    if (axis == 1u) {
+        o = EcoPlane(p.zx, gx.zx, gy.zx, vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0));
+    } else if (axis == 0u) {
+        o = EcoPlane(vec2<f32>(p.z, -p.y), vec2<f32>(gx.z, -gx.y), vec2<f32>(gy.z, -gy.y), vec3<f32>(0.0, -1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0));
+    } else {
+        o = EcoPlane(vec2<f32>(p.x, -p.y), vec2<f32>(gx.x, -gx.y), vec2<f32>(gy.x, -gy.y), vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, -1.0));
+    }
+    o.ax *= sgn;
+    o.ay *= sgn;
+    return o;
+}
+
+// détail d'un écosystème : `c` couleur du `_cnx` (RGB, sRGB, 0,5 = neutre) et hauteur de mélange
+// (A) ; `s` spéculaire et brillance ramenés aux bornes de l'écosystème ; `d` penchée de la normale
 struct EcoSample {
     c: vec4<f32>,
-    n: vec3<f32>,
+    s: vec2<f32>,
+    d: vec3<f32>,
 };
-fn eco_sample(k: u32, p: vec3<f32>, w: vec3<f32>, dx: vec3<f32>, dy: vec3<f32>) -> EcoSample {
-    var o = EcoSample(vec4<f32>(0.5), vec3<f32>(0.0));
+fn eco_tap(li: i32, sc: f32, pl: EcoPlane) -> EcoSample {
+    let a = textureSampleGrad(t_dcube, s_tex, pl.uv * sc, li, pl.dx * sc, pl.dy * sc);
+    let r = textureSampleGrad(t_econ, s_tex, pl.uv * sc, li, pl.dx * sc, pl.dy * sc);
+    return EcoSample(a, r.rb, (r.a * 2.0 - 1.0) * pl.ax + (r.g * 2.0 - 1.0) * pl.ay);
+}
+// emplacement `k` du matériau, sur le plan principal et, avec le poids `w2`, le second
+fn eco_sample(k: u32, p1: EcoPlane, p2: EcoPlane, w2: f32) -> EcoSample {
+    var o = EcoSample(vec4<f32>(0.5), vec2<f32>(0.5), vec3<f32>(0.0));
     let layer = mat.eco_layer[k / 4u][k % 4u];
-    if (layer < -0.5) { return o; }
-    let li = i32(layer + 0.5);
-    let s = 1.0 / max(mat.eco_size[k / 4u][k % 4u], 0.1);
-    var c = vec4<f32>(0.0);
-    var n = vec3<f32>(0.0);
-    var tot = 0.0;
-    if (w.y > 0.02) {
-        let a = textureSampleGrad(t_dcube, s_tex, p.xz * s, li, dx.xz * s, dy.xz * s);
-        let r = textureSampleGrad(t_econ, s_tex, p.xz * s, li, dx.xz * s, dy.xz * s);
-        c += a * w.y;
-        n += vec3<f32>(r.a * 2.0 - 1.0, 0.0, r.g * 2.0 - 1.0) * w.y;
-        tot += w.y;
+    if (layer > -0.5) {
+        let li = i32(layer + 0.5);
+        let sc = 1.0 / max(mat.eco_size[k / 4u][k % 4u], 0.1);
+        o = eco_tap(li, sc, p1);
+        if (w2 > 0.0) {
+            let o2 = eco_tap(li, sc, p2);
+            o = EcoSample(mix(o.c, o2.c, w2), mix(o.s, o2.s, w2), mix(o.d, o2.d, w2));
+        }
     }
-    if (w.x > 0.02) {
-        let a = textureSampleGrad(t_dcube, s_tex, p.zy * s, li, dx.zy * s, dy.zy * s);
-        let r = textureSampleGrad(t_econ, s_tex, p.zy * s, li, dx.zy * s, dy.zy * s);
-        c += a * w.x;
-        n += vec3<f32>(0.0, r.g * 2.0 - 1.0, r.a * 2.0 - 1.0) * w.x;
-        tot += w.x;
-    }
-    if (w.z > 0.02) {
-        let a = textureSampleGrad(t_dcube, s_tex, p.xy * s, li, dx.xy * s, dy.xy * s);
-        let r = textureSampleGrad(t_econ, s_tex, p.xy * s, li, dx.xy * s, dy.xy * s);
-        c += a * w.z;
-        n += vec3<f32>(r.a * 2.0 - 1.0, r.g * 2.0 - 1.0, 0.0) * w.z;
-        tot += w.z;
-    }
-    if (tot > 0.0) {
-        o.c = c / tot;
-        o.n = n / tot;
-    }
+    let m = mat.eco_spec[k];
+    o.s = vec2<f32>(mix(m.x, m.y, o.s.x), mix(m.z, m.w, o.s.y));
     return o;
+}
+
+// couleur et hauteur moyennes du détail de l'emplacement `k` (dernier niveau de sa texture)
+fn eco_mean(k: u32) -> vec4<f32> {
+    let layer = mat.eco_layer[k / 4u][k % 4u];
+    if (layer < -0.5) { return vec4<f32>(0.5); }
+    let top = f32(textureNumLevels(t_dcube) - 1u);
+    return textureSampleLevel(t_dcube, s_tex, vec2<f32>(0.5), i32(layer + 0.5), top);
+}
+
+// teinte `t` telle que overlay(t, m) = b (voir `overlay`), par canal
+fn overlay_inverse(b: vec3<f32>, m: vec3<f32>) -> vec3<f32> {
+    let lo = b / max(2.0 * m, vec3<f32>(1e-3));
+    let hi = (b - (2.0 * m - 1.0)) / max(2.0 - 2.0 * m, vec3<f32>(1e-3));
+    return clamp(select(hi, lo, m < vec3<f32>(0.5)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// mélange « overlay » du jeu (terrain) : `m` = 0 donne 0, 0,5 donne `b`, 1 donne 1
+fn overlay(b: vec4<f32>, m: vec4<f32>) -> vec4<f32> {
+    let lo = clamp(m * 2.0, vec4<f32>(0.0), vec4<f32>(1.0));
+    return clamp(m * 2.0 - 1.0, vec4<f32>(0.0), vec4<f32>(1.0)) * (1.0 - b * lo) + b * lo;
 }
 
 @vertex
@@ -1047,6 +1086,8 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     // terrain : détail des écosystèmes de près (texture du sol vue de dessus, roche projetée
     // sur les trois axes dans les pentes). Seule la luminosité du détail module la couleur.
+    // `terrain_spec` : spéculaire et brillance (voir `TERRAIN_FAR_SPEC`)
+    var terrain_spec = TERRAIN_FAR_SPEC;
     if (terrain) {
         // distance du détail réglée par la qualité du terrain (110 m : réglage d'origine)
         var fade = 1.0 - smoothstep(g.quality2.y * 0.18, g.quality2.y, length(g.cam_pos.xyz - i.wpos));
@@ -1059,44 +1100,97 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
         if ((edges & 4u) != 0u) { fade *= smoothstep(0.0, e, i.uv.x); }
         if ((edges & 8u) != 0u) { fade *= smoothstep(0.0, e, 1.0 - i.uv.x); }
         if (mat.extra2.y > 0.5) {
-        // mélange au pixel près (carte de 1 m par pixel du jeu) : l'écosystème de fond de la
-        // tuile, puis ceux de R, V, B, A peints l'un sur l'autre. La hauteur de mélange de chaque
-        // détail (cailloux, touffes) le fait percer avant les creux du précédent : transitions
-        // découpées comme dans le jeu, pas un fondu.
+        // mélange au pixel près, comme le shader `Terrain5LayerLod` du jeu (carte de 1 m par
+        // pixel) : l'écosystème de fond de la tuile, puis ceux de R, V, B, A peints l'un sur
+        // l'autre. Chaque canal est combiné en « overlay » avec la hauteur de son détail
+        // (cailloux, touffes : ils percent avant les creux du dessous), puis contrasté autour de
+        // 0,5 par le `blendStrength` de l'écosystème : transitions découpées, pas un fondu.
         let cell = clamp(floor(i.uv * 2.0), vec2<f32>(0.0), vec2<f32>(1.0));
         let slot = (u32(cell.y) * 2u + u32(cell.x)) * 5u;
         // (lu dans sa tuile seulement : les canaux d'une tuile à l'autre ne désignent pas les
         // mêmes écosystèmes)
         let tp = clamp(i.uv * 128.0, cell * 64.0 + 0.5, cell * 64.0 + 63.5) / 128.0;
         let bw = textureSampleLevel(t_dsel, s_main, tp, 0.0);
-        var w = pow(abs(n), vec3<f32>(4.0));
-        w = w / max(w.x + w.y + w.z, 1e-4);
+        // plans de projection, choisis par la normale du relief de la carte (plus fine que le
+        // maillage, comme le maillage `.cnk0` que le jeu dessine de près) : la composante la plus
+        // faible est écartée, les deux autres perdent 0,9375 fois la plus forte. Le plan qui
+        // garde au moins la moitié du poids est le principal (x avant y avant z, comme le jeu).
+        let an = abs(n);
+        let mn = min(an.x, min(an.y, an.z));
+        var pw = select(vec3<f32>(0.0), an, an != vec3<f32>(mn));
+        let mx = max(pw.x, max(pw.y, pw.z));
+        pw = clamp(pw - mx * 0.9375, vec3<f32>(0.0), vec3<f32>(1.0));
+        pw = pw / max(pw.x + pw.y + pw.z, 1e-6);
+        var a1 = 2u;
+        if (pw.y >= 0.5) { a1 = 1u; }
+        if (pw.x >= 0.5) { a1 = 0u; }
+        var rest = pw;
+        rest[a1] = 0.0;
+        var a2 = 2u;
+        if (rest.y > 0.0) { a2 = 1u; }
+        if (rest.x > 0.0) { a2 = 0u; }
+        let w2 = rest.x + rest.y + rest.z;
         let gs = exp2(bias);
         let gx = dpdx(i.wpos) * gs;
         let gy = dpdy(i.wpos) * gs;
-        let cv = vec4<f32>(1.0) - bw;
-        let cover = cv.x * cv.y * cv.z * cv.w;
-        var col = vec4<f32>(0.5);
+        let p1 = eco_plane(a1, select(-1.0, 1.0, n[a1] > 0.0), i.wpos, gx, gy);
+        let p2 = eco_plane(a2, select(-1.0, 1.0, n[a2] > 0.0), i.wpos, gx, gy);
+        var col = vec3<f32>(0.5);
+        var spc = TERRAIN_FAR_SPEC;
         var dn = vec3<f32>(0.0);
+        // couleur de près (sRGB)
+        let far = to_srgb(base);
+        var near = far;
         if (fade > 0.001) {
-            if (cover > 0.003) {
-                let s0 = eco_sample(slot, i.wpos, w, gx, gy);
-                col = s0.c;
-                dn = s0.n;
-            }
+            // les écosystèmes peints d'abord (leur hauteur décide de leur part), le fond ensuite,
+            // seulement s'il en reste quelque chose : c = fond · reste + peints
+            var acc_c = vec3<f32>(0.0);
+            var acc_s = vec2<f32>(0.0);
+            var acc_d = vec3<f32>(0.0);
+            var cover = 1.0;
+            // même mélange avec les détails moyens (hauteur moyenne) : la couleur moyenne `mc`
+            var acc_m = vec3<f32>(0.0);
+            var cover_m = 1.0;
             for (var k = 0u; k < 4u; k++) {
-                let a = bw[k];
-                if (a > 0.003) {
-                    let sk = eco_sample(slot + k + 1u, i.wpos, w, gx, gy);
-                    let ah = clamp(a + (sk.c.a - 0.5) * 3.0 * min(a, 1.0 - a), 0.0, 1.0);
-                    col = mix(col, sk.c, ah);
-                    dn = mix(dn, sk.n, ah);
+                if (bw[k] > 0.003) {
+                    let e = slot + k + 1u;
+                    let bs = mat.eco_blend[e / 4u][e % 4u];
+                    let sk = eco_sample(e, p1, p2, w2);
+                    let f = overlay(vec4<f32>(sk.c.a), vec4<f32>(bw[k])).x;
+                    let a = clamp(bs * (f - 0.5) + 0.5, 0.0, 1.0);
+                    acc_c = mix(acc_c, sk.c.rgb, a);
+                    acc_s = mix(acc_s, sk.s, a);
+                    acc_d = mix(acc_d, sk.d, a);
+                    cover *= 1.0 - a;
+                    let mk = eco_mean(e);
+                    let am = clamp(bs * (overlay(vec4<f32>(mk.a), vec4<f32>(bw[k])).x - 0.5) + 0.5, 0.0, 1.0);
+                    acc_m = mix(acc_m, mk.rgb, am);
+                    cover_m *= 1.0 - am;
                 }
             }
+            var s0 = EcoSample(vec4<f32>(0.5), TERRAIN_FAR_SPEC, vec3<f32>(0.0));
+            if (cover > 0.003) { s0 = eco_sample(slot, p1, p2, w2); }
+            col = s0.c.rgb * cover + acc_c;
+            spc = s0.s * cover + acc_s;
+            dn = s0.d * cover + acc_d;
+            let mc = eco_mean(slot).rgb * cover_m + acc_m;
+            // teinte du jeu (couleur de ses sommets, 0,5 = neutre ; elle n'est pas dans les
+            // chunks) : retrouvée de la texture de couleur du quart, que le jeu cuit à partir des
+            // mêmes détails (couleur cuite = overlay(teinte, détail moyen)). Lue à 2 m, comme les
+            // sommets du jeu, pour ne pas reprendre le détail cuit dans la texture.
+            let lv = max(log2(f32(textureDimensions(t_diffuse).x) / 64.0), 0.0);
+            let tint = overlay_inverse(to_srgb(textureSampleLevel(t_diffuse, s_main, i.uv, lv).rgb), mc);
+            near = overlay(vec4<f32>(tint, 0.0), vec4<f32>(col, 0.0)).rgb;
         }
-        base = base * mix(vec3<f32>(1.0), col.rgb * 2.0, fade * 0.9);
+        // au loin (réglage de qualité) et au bord des quarts, le détail s'efface : couleur cuite
+        // du quart, sol plat, spéculaire moyen
+        dn = dn * fade;
+        terrain_spec = mix(TERRAIN_FAR_SPEC, spc, fade);
+        base = to_linear(mix(far, near, fade));
         if (g.flags.x > 0.5) {
-            n = normalize(n + dn * fade * 0.8);
+            // normale du jeu : la normale tournée de la penchée du détail (axes échangés)
+            let w = sqrt(max(1.0 - dot(dn, dn), 0.0));
+            n = normalize(n * w + cross(dn.zyx, n));
         }
         } else {
         let ds = max(mat.detail.xy, vec2<f32>(0.1));
@@ -1133,13 +1227,14 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
     let metal = select(ts.r, 0.0, leaf);
-    let rough0 = select(clamp(1.0 - ts.g, 0.08, 1.0), select(select(0.85, 0.9, terrain), water_rough, water), leaf);
+    // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
+    let rough0 = select(clamp(1.0 - ts.g, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
     // tissu ou armure mouillés : film d'eau brillant
     let rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
     let emis = select(ts.b, 0.0, leaf);
-    // (le `_S` du terrain contient son détail, pas une occlusion)
+    // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
-    let occ = select(select(ts.a, 1.0, terrain), water_refl, water);
+    let occ = select(select(ts.a, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
 
     // anticrénelage des reflets : là où la normale varie vite d'un pixel à l'autre (relief fin,
     // courbures, vagues au loin), la surface est traitée comme plus rugueuse. Sans cela, les
@@ -2386,7 +2481,7 @@ struct GpuMesh {
     /// et écosystèmes des tuiles (couche, côté d'une répétition), voir `forgelight::Mesh`
     blend: Option<String>,
     blend_layers: Option<[String; 2]>,
-    blend_ecos: Vec<(i32, f32)>,
+    blend_ecos: Vec<forgelight::TerrainEco>,
     /// détail répété des matériaux du jeu (minuscules) : choix `_DS`, cubemap de relief, couleur
     /// superposée (voir `forgelight::slot`)
     detail_select: Option<String>,
@@ -4687,9 +4782,12 @@ impl Renderer {
             0.0,
         ];
         let mut params: Vec<f32> = params.to_vec();
-        // écosystèmes des tuiles : couches, puis côtés d'une répétition
-        params.extend((0..20).map(|k| mesh.blend_ecos.get(k).map_or(-1.0, |e| e.0 as f32)));
-        params.extend((0..20).map(|k| mesh.blend_ecos.get(k).map_or(1.0, |e| e.1)));
+        // écosystèmes des tuiles : couches, côtés d'une répétition, contrastes du mélange, puis
+        // bornes du spéculaire
+        params.extend((0..20).map(|k| mesh.blend_ecos.get(k).map_or(-1.0, |e| e.layer as f32)));
+        params.extend((0..20).map(|k| mesh.blend_ecos.get(k).map_or(1.0, |e| e.size)));
+        params.extend((0..20).map(|k| mesh.blend_ecos.get(k).map_or(1.0, |e| e.blend_strength)));
+        params.extend((0..20).flat_map(|k| mesh.blend_ecos.get(k).map_or([0.0, 1.0, 0.0, 1.0], |e| e.spec)));
         // eau des marais : rides (à la place du relief), tourbillons (du `_S`), relief des bulles
         // (du camouflage) et nappe d'algues (de la couleur superposée) ; `detail` : couleur de
         // l'eau, `extra` : textures présentes. La couleur reste la mousse des algues.
