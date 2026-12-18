@@ -12,6 +12,7 @@ mod camo;
 mod camera;
 mod camrec;
 mod capture;
+mod clip_tree;
 mod clips;
 mod dance;
 mod decal;

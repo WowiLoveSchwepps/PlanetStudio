@@ -610,6 +610,8 @@ pub struct StudioApp {
     mrn_names: Vec<String>,
     clips: Vec<forgelight::morpheme::ClipInfo>,
     clip_filtered: Vec<usize>,
+    /// les clips filtrés rangés en dossiers (affichés quand la recherche est vide)
+    clip_tree: crate::clip_tree::Tree,
     clip_search: String,
     clip_category: String,
     clip_additive: bool,
@@ -933,6 +935,7 @@ impl StudioApp {
             mrn_names: Vec::new(),
             clips: Vec::new(),
             clip_filtered: Vec::new(),
+            clip_tree: Default::default(),
             clip_search: String::new(),
             clip_category: String::new(),
             clip_additive: false,
@@ -4273,6 +4276,8 @@ impl StudioApp {
             })
             .map(|(i, _)| i)
             .collect();
+        let named: Vec<(usize, &str)> = self.clip_filtered.iter().map(|&i| (i, self.clips[i].name.as_str())).collect();
+        self.clip_tree = crate::clip_tree::build(&named);
         self.clip_dirty = false;
     }
 
@@ -4746,19 +4751,30 @@ impl StudioApp {
         let row_h = ui.text_style_height(&egui::TextStyle::Body) + 4.0;
         let mut clicked = None;
         let mut double = None;
-        egui::ScrollArea::vertical().id_salt("clips").auto_shrink(false).show_rows(ui, row_h, self.clip_filtered.len(), |ui, range| {
-            for i in range {
-                let idx = self.clip_filtered[i];
-                let c = &self.clips[idx];
-                let r = ui.selectable_label(self.clip_selected == Some(ClipRef::Game(idx)), format!("{}  ({:.1}s)", c.name, c.duration));
-                if r.clicked() {
-                    clicked = Some(idx);
+        let selected = match self.clip_selected {
+            Some(ClipRef::Game(i)) => Some(i),
+            _ => None,
+        };
+        if self.clip_search.trim().is_empty() {
+            // rangés en dossiers ; une recherche affiche la liste à plat
+            egui::ScrollArea::vertical().id_salt("clip_tree").auto_shrink(false).show(ui, |ui| {
+                clip_tree_ui(ui, &self.clip_tree, &self.clips, selected, &mut clicked, &mut double);
+            });
+        } else {
+            egui::ScrollArea::vertical().id_salt("clips").auto_shrink(false).show_rows(ui, row_h, self.clip_filtered.len(), |ui, range| {
+                for i in range {
+                    let idx = self.clip_filtered[i];
+                    let c = &self.clips[idx];
+                    let r = ui.selectable_label(selected == Some(idx), format!("{}  ({:.1}s)", c.name, c.duration));
+                    if r.clicked() {
+                        clicked = Some(idx);
+                    }
+                    if r.double_clicked() {
+                        double = Some(idx);
+                    }
                 }
-                if r.double_clicked() {
-                    double = Some(idx);
-                }
-            }
-        });
+            });
+        }
         if let Some(idx) = clicked {
             self.select_clip(ClipRef::Game(idx));
         }
@@ -7049,4 +7065,41 @@ impl eframe::App for StudioApp {
 /// arrondirait la valeur elle-même à chaque image, et poserait une clé fantôme).
 fn two_decimals(v: f64, _: std::ops::RangeInclusive<usize>) -> String {
     format!("{v:.2}")
+}
+
+/// Dossiers et clips de l'onglet Animations. Les dossiers qui contiennent le clip choisi
+/// s'ouvrent à l'affichage, pour qu'il reste visible après une recherche.
+fn clip_tree_ui(
+    ui: &mut egui::Ui,
+    tree: &crate::clip_tree::Tree,
+    clips: &[forgelight::morpheme::ClipInfo],
+    selected: Option<usize>,
+    clicked: &mut Option<usize>,
+    double: &mut Option<usize>,
+) {
+    for node in &tree.nodes {
+        let id = ui.make_persistent_id(("clip_dir", &node.key));
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, false);
+        let holds = selected.is_some_and(|i| node.tree.contains(i));
+        if holds && ui.memory(|m| m.data.get_temp::<usize>(id) != selected) {
+            state.set_open(true);
+            ui.memory_mut(|m| m.data.insert_temp(id, selected.unwrap_or_default()));
+        }
+        state
+            .show_header(ui, |ui| {
+                let text = egui::RichText::new(format!("{}  ({})", node.label(), node.count));
+                ui.label(if holds { text.strong() } else { text });
+            })
+            .body(|ui| clip_tree_ui(ui, &node.tree, clips, selected, clicked, double));
+    }
+    for leaf in &tree.leaves {
+        let c = &clips[leaf.idx];
+        let r = ui.selectable_label(selected == Some(leaf.idx), format!("{}  ({:.1}s)", leaf.label, c.duration)).on_hover_text(&c.name);
+        if r.clicked() {
+            *clicked = Some(leaf.idx);
+        }
+        if r.double_clicked() {
+            *double = Some(leaf.idx);
+        }
+    }
 }
