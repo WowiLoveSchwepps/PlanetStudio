@@ -2650,6 +2650,7 @@ impl GpuMesh {
         .map(String::as_str)
         .chain(self.detail.iter().map(|d| d.0.as_str()))
         .chain(self.blend_layers.iter().flatten().map(String::as_str))
+        .chain(self.ff.as_ref().filter(|f| !f.additive_glow).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
     }
 
     /// Texture de camouflage pour un acteur (minuscules), si ce maillage en reçoit une.
@@ -2711,7 +2712,9 @@ struct ForceField {
     color: [f32; 4],
     /// `NoiseSpeed`, `NoiseThickness`, `NoiseTiling`, `NoiseAlpha` ; `Hottness`, `BackFaceFadeDis`,
     /// `ForceFieldOpacity`, `ReduceBloom` ; `FadeModelMaterial`, `ColorMapTiling`, `AutoTileFreq`,
-    /// libre ; `ColorMapScrollX`, `ColorMapScrollY`, variante `_planar` (portes), libre.
+    /// libre ; `ColorMapScrollX`, `ColorMapScrollY`, variante `_planar` (portes), texture de
+    /// distorsion présente (remplie à la liaison) ; `DistortionSpeedU`, `DistortionSpeedV`,
+    /// `DistortionScaleU`, `DistortionScaleV`.
     /// `AdditiveGlow` : `Tint`n et `Boost`n des trois textures, leurs défilements `Scroll`n, ceux de
     /// leur alpha `AScroll`n, `Background` et `BackgroundBoost`, `BackgroundAlpha`
     k: [[f32; 4]; 10],
@@ -2751,6 +2754,7 @@ impl ForceField {
             [one("FadeModelMaterial", 1.0), one("ColorMapTiling", 1.0), one("AutoTileFreq", 1.0), 0.0],
             [one("ColorMapScrollX", 0.0), one("ColorMapScrollY", 0.0), def.ends_with("_planar") as u8 as f32, 0.0],
         ]);
+        k[4] = [one("DistortionSpeedU", -0.075), one("DistortionSpeedV", 0.3), one("DistortionScaleU", 0.04), one("DistortionScaleV", 0.04)];
         Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, additive_glow: false })
     }
 }
@@ -2885,6 +2889,8 @@ fn is_linear_texture(name: &str) -> bool {
         || n.starts_with("water_ripple")
         // (caustiques de l'eau : le jeu s'en sert comme de nombres)
         || n.contains("caustic")
+        // (bruit de la distorsion des champs de force)
+        || n == forgelight::FORCEFIELD_DISTORTION_TEXTURE
         || n.starts_with("water_twirl")
 }
 
@@ -4975,6 +4981,11 @@ impl Renderer {
             params[16..56].copy_from_slice(ff.k.as_flattened());
             if !ff.additive_glow {
                 params[16 + 11] = on(mesh.diffuse.as_deref().and_then(flat));
+                // bruit de la distorsion à la place du choix `_DS`
+                if let Some(v) = flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE) {
+                    sel = v;
+                    params[16 + 15] = 1.0;
+                }
             }
         }
         if let Some(k) = &mesh.glow_bands {
@@ -6218,6 +6229,8 @@ impl Renderer {
                     }
                 }
                 if let Some(depth) = depth.as_ref().filter(|_| fields) {
+                    // (ce que les champs de force déforment, eau comprise)
+                    target.copy_scene(&mut enc, target.scene_copy(&self.device));
                     let mut p = read_depth(&mut enc, "champs de force");
                     p.set_pipeline(&self.field_mesh_pipeline);
                     p.set_bind_group(3, depth, &[]);

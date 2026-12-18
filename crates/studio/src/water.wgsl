@@ -8,9 +8,6 @@
 // s'efface sur les 12 derniers centimètres. La couverture : les algues des marais, l'écume du
 // bord de la mer (opaques). Le fond et d servent aussi aux caustiques (`water_subsurface`).
 
-// copie de la scène dessinée avant l'eau (sans anticrénelage), relue décalée
-@group(3) @binding(1) var t_fscene: texture_2d<f32>;
-
 // Réfraction (passe `Distortion` de `Water2013`, désassemblée, et passe `distortion` qui l'applique) :
 // le jeu note dans un tampon un décalage de l'image, tiré de deux lectures du relief `CausticsNM`
 // (G et A, répétées × 5 et × 40 sur `WaterTiling`² × 0,0035 × les UV, ou la position au marais, qui
@@ -55,11 +52,6 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     let a = clamp(8.0 * d, 0.0, 1.0) * min(0.75 + 0.01 * d + water_cover, 1.0);
     // réfraction : le décor vu à travers est relu décalé (sur la copie de la scène) ; le mélange
     // ajoute l'écart à ce qui est déjà dessiné, et ne change rien sans décalage
-    let res = vec2<f32>(textureDimensions(t_fscene));
-    let here = clamp(i.clip.xy, vec2<f32>(0.5), res - 0.5);
-    var q = clamp(here + water_refraction(i, z, d), vec2<f32>(0.5), res - 0.5);
-    // (le point décalé doit être derrière la surface, pas un objet devant l'eau)
-    if (textureLoad(t_fdepth, vec2<i32>(q), 0) >= i.clip.z) { q = here; }
-    let shift = textureSampleLevel(t_fscene, s_noise3, q / res, 0.0).rgb - textureSampleLevel(t_fscene, s_noise3, here / res, 0.0).rgb;
+    let shift = screen_shift(i.clip, water_refraction(i, z, d));
     return vec4<f32>(c.rgb * a + shift * (1.0 - a), a);
 }

@@ -532,7 +532,8 @@ publishes the archive and its checksum.
   - **Shields**: the domes of warpgates and bases (`ForceField`) have their animated lightning and
     their glow where they touch the scenery, and IFF doors their glass tinted in the faction's
     color (`ForceField_planar`), as in the game's shaders. So do the VR shooting range's shield and
-    the beam of Esamir's antennas (`AdditiveGlow`). They move with the timeline, and actors added
+    the beam of Esamir's antennas (`AdditiveGlow`). The scenery seen through shields ripples
+    (**distortion**), mostly on their grazing edges. They move with the timeline, and actors added
     to the scene get the same rendering.
   - The scenery can be hidden or removed from the menu, and it is saved in the project.
   - **Ambient particles** (Scenery menu > Particles): green leaves falling and twirling on Hossin,
@@ -1186,6 +1187,16 @@ crates/studio       the editor (eframe/egui + wgpu)
   actor's palette (`Mesh::params`). The lightning's light is a radiance, divided by the white point,
   while `ForceFieldOpacity` × `ShieldColor` is in image units. PlanetSideLocal does not do this
   division: its lightning is about ten times brighter. Shields read the depth, in a separate pass.
+- **Shield distortion** (`ff_distortion`, the game's `ForceFieldDistortion` and `_planar` shaders):
+  the `DistortionTexture` is not in the materials; the effect's header gives its default value,
+  `noise` (`noise.dds`, a 64×64 noise). It is read twice on the UVs, scrolling by `NoiseSpeed` ×
+  `DistortionSpeedV` and × `DistortionSpeedU` per second: (a − 0.5) · `DistortionScaleV` +
+  (b − 0.5) · `DistortionScaleU`, faded out towards 100 m, × `FadeModelMaterial` × the grazing
+  term (zero facing the camera, strong on the edges and the back face of domes). The offset goes
+  through the same buffer as the water's refraction, and the studio handles it the same way: a
+  copy of the scene (water included) before shields, read back shifted where the shifted point is
+  behind the shield. Up to about fifteen pixels with the default settings (IFF doors); some
+  shields have 0 (umbrella shield).
 - **`Glow` panels** (`glow_bands` in `render.rs`): the game's `EmissiveWith3Textures` technique.
   Three textures (`Color1` to `Color3`), each on its own UV set, are weighted by their alpha, which
   scrolls separately (`AScroll`n): these are the pulses. The sum is done in sRGB values, then the
@@ -1234,7 +1245,6 @@ crates/studio       the editor (eframe/egui + wgpu)
   around the player (sand, snow, leaves) are drawn differently: their density is the same, but
   their positions only depend on time and the camera, so that two exports are identical. Their
   spotlights have no shadows. The Auraxmas effect is not played.
-- Shields: the distortion of the scenery seen through them is not reproduced.
 - Ambient particles do not read the effect `.xml` files: their layers are described in
   `particles.rs`, based on them. Water only reflects the sky, not objects or terrain (no
   screen-space or planar reflections). The objects' own reflections only come from the ambiance.
