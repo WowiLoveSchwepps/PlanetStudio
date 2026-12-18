@@ -885,8 +885,11 @@ fn glow_bands(i: VOut, bias: f32) -> vec4<f32> {
     return vec4<f32>(to_linear(c1 * a1 + c2 * a2 + c3 * a3), clamp(a1 + a2 + a3, 0.0, 1.0));
 }
 
-@fragment
-fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+// eau des marais : part couverte par les algues (opaque), laissée par `shade` pour `fs_water`
+var<private> water_cover: f32;
+
+// éclairage d'une surface : opaque (`fs_main`), ou eau avant son mélange au décor (`fs_water`)
+fn shade(i: VOut) -> vec4<f32> {
     let v = normalize(g.cam_pos.xyz - i.wpos);
     // biais de mip (négatif : textures plus nettes, pour les images suréchantillonnées)
     let bias = g.quality.z;
@@ -1038,6 +1041,7 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
                 let oc = textureSampleBias(t_overlay, s_tex, p / ALGAE_TILE + tw * 0.01 + vec2<f32>(0.0011, 0.0006) * t, bias);
                 // (le passage d'un personnage écarte les algues, qui s'amassent sur ses bords)
                 let open = max(smoothstep(0.45, 0.85, oc.a) * (1.0 - wk.edge * 0.8), wk.clear);
+                water_cover = 1.0 - open;
                 // grain de bulles des algues (`water_foam_algae_C` : luminosité autour de 0,07,
                 // bulles claires dans l'alpha)
                 let foam = textureSampleBias(t_diffuse, s_main, p / FOAM_TILE, bias);
@@ -1328,6 +1332,11 @@ fn fs_main(i: VOut) -> @location(0) vec4<f32> {
     }
     c = sun_shafts(c, i.wpos, i.clip.xy);
     return vec4<f32>(apply_fog_shadowed(c, i.wpos), out_a);
+}
+
+@fragment
+fn fs_main(i: VOut) -> @location(0) vec4<f32> {
+    return shade(i);
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -2305,6 +2314,9 @@ struct ScenePipelines {
     field_mesh: wgpu::RenderPipeline,
     field_decor: wgpu::RenderPipeline,
     field_layout: wgpu::BindGroupLayout,
+    /// eau du décor, mélangée au décor qu'elle recouvre (lit la profondeur) : acteurs et décor
+    water_mesh: wgpu::RenderPipeline,
+    water_decor: wgpu::RenderPipeline,
     line_depth: wgpu::RenderPipeline,
     line_overlay: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -2969,8 +2981,10 @@ pub struct Renderer {
     ff_decor_pipeline: wgpu::RenderPipeline,
     field_mesh_pipeline: wgpu::RenderPipeline,
     field_decor_pipeline: wgpu::RenderPipeline,
-    /// groupe 3 des champs de force : profondeur de l'image
+    /// groupe 3 des champs de force et de l'eau : profondeur de l'image
     field_layout: wgpu::BindGroupLayout,
+    water_mesh_pipeline: wgpu::RenderPipeline,
+    water_decor_pipeline: wgpu::RenderPipeline,
     /// décor chargé d'une carte (instances regroupées par modèle)
     decor: Option<GpuDecor>,
     /// flore du sol autour de la caméra (même repère que `decor`, remplacée quand la caméra se
@@ -3376,6 +3390,8 @@ impl Renderer {
             field_mesh: field_mesh_pipeline,
             field_decor: field_decor_pipeline,
             field_layout,
+            water_mesh: water_mesh_pipeline,
+            water_decor: water_decor_pipeline,
             line_depth: line_depth_pipeline,
             line_overlay: line_overlay_pipeline,
             ground: ground_pipeline,
@@ -3767,6 +3783,8 @@ impl Renderer {
             field_mesh_pipeline,
             field_decor_pipeline,
             field_layout,
+            water_mesh_pipeline,
+            water_decor_pipeline,
             decor: None,
             flora: None,
             decor_visible: true,
@@ -3909,7 +3927,8 @@ impl Renderer {
         let field_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("champs de force"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{SHADER}\n{SWAY_SHADER}\n{}", include_str!("forcefield.wgsl").replace("__DEPTH_TYPE__", depth_type)).into(),
+                format!("{SHADER}\n{SWAY_SHADER}\n{}\n{}", include_str!("forcefield.wgsl").replace("__DEPTH_TYPE__", depth_type), include_str!("water.wgsl"))
+                    .into(),
             ),
         });
         // `translucent` : champs de force, mélangés (couleur prémultipliée) sans écrire la profondeur
@@ -3961,6 +3980,8 @@ impl Renderer {
         let mk_mesh = |entry: &str, fs: &str, translucent: bool| mk_mesh_with(shader, &mesh_layout, entry, fs, translucent);
         let field_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_field", true);
         let field_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_field", true);
+        let water_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_water", true);
+        let water_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_water", true);
         let mesh_pipeline = mk_mesh("vs_main", "fs_main", false);
         let decor_pipeline = mk_mesh("vs_static", "fs_main", false);
         let ff_mesh = mk_mesh("vs_main", "fs_self_lit", true);
@@ -4040,7 +4061,7 @@ impl Renderer {
             cache: None,
         });
 
-        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
+        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, water_mesh, water_decor, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
     }
 
     /// Fond de ciel : sans test ni écriture de profondeur, dessiné avant la scène.
@@ -4564,6 +4585,8 @@ impl Renderer {
         self.field_mesh_pipeline = p.field_mesh;
         self.field_decor_pipeline = p.field_decor;
         self.field_layout = p.field_layout;
+        self.water_mesh_pipeline = p.water_mesh;
+        self.water_decor_pipeline = p.water_decor;
         self.line_depth_pipeline = p.line_depth;
         self.line_overlay_pipeline = p.line_overlay;
         self.ground_pipeline = p.ground;
@@ -5898,7 +5921,7 @@ impl Renderer {
             for it in items {
                 let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
                 pass.set_bind_group(1, &ga.bind, &[]);
-                for m in model.meshes.iter().filter(|m| !m.translucent()) {
+                for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
                     let (key, _, _) = m.resolve(it);
                     let Some(mat) = self.materials.get(&key) else { continue };
                     pass.set_bind_group(2, mat, &[]);
@@ -5914,7 +5937,7 @@ impl Renderer {
                 pass.set_bind_group(1, &d.bind, &[]);
                 for b in &d.batches {
                     let Some(model) = self.models.get(&b.asset) else { continue };
-                    for m in model.meshes.iter().filter(|m| !m.translucent()) {
+                    for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
                         let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
                         pass.set_bind_group(2, mat, &[]);
                         pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -5970,7 +5993,18 @@ impl Renderer {
                 .filter(|(_, b)| has_field(&b.asset))
                 .collect();
             let fields = !field_items.is_empty() || !field_batches.is_empty();
-            if fx_draw || fields {
+            // eau : après l'opaque, mélangée au décor qu'elle recouvre
+            let has_water = |asset: &str| self.models.get(asset).is_some_and(|m| m.meshes.iter().any(|m| m.water));
+            let water_items: Vec<&DrawItem> = items.iter().filter(|it| has_water(&it.asset)).collect();
+            let water_batches: Vec<(&GpuDecor, &DecorBatch)> = [self.decor.as_ref(), self.flora.as_ref(), fx_decor]
+                .into_iter()
+                .flatten()
+                .filter(|_| self.decor_visible)
+                .flat_map(|d| d.batches.iter().map(move |b| (d, b)))
+                .filter(|(_, b)| has_water(&b.asset))
+                .collect();
+            let waters = !water_items.is_empty() || !water_batches.is_empty();
+            if fx_draw || fields || waters {
                 drop(pass);
                 let attach = |store| {
                     Some(wgpu::RenderPassColorAttachment {
@@ -5997,15 +6031,45 @@ impl Renderer {
                     p.set_bind_group(0, &self.globals_bind, &[]);
                     p
                 };
-                if fields {
-                    let depth = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("champs de force : profondeur"),
+                let depth = (fields || waters).then(|| {
+                    self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("champs de force et eau : profondeur"),
                         layout: &self.field_layout,
                         entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.depth) }],
-                    });
+                    })
+                });
+                if let Some(depth) = depth.as_ref().filter(|_| waters) {
+                    let mut p = read_depth(&mut enc, "eau");
+                    p.set_pipeline(&self.water_mesh_pipeline);
+                    p.set_bind_group(3, depth, &[]);
+                    for it in water_items {
+                        let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
+                        p.set_bind_group(1, &ga.bind, &[]);
+                        for m in model.meshes.iter().filter(|m| m.water) {
+                            let Some(mat) = self.materials.get(&m.resolve(it).0) else { continue };
+                            p.set_bind_group(2, mat, &[]);
+                            p.set_vertex_buffer(0, m.vbuf.slice(..));
+                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..m.index_count, 0, 0..1);
+                        }
+                    }
+                    p.set_pipeline(&self.water_decor_pipeline);
+                    for (d, b) in water_batches {
+                        let Some(model) = self.models.get(&b.asset) else { continue };
+                        p.set_bind_group(1, &d.bind, &[]);
+                        for m in model.meshes.iter().filter(|m| m.water) {
+                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
+                            p.set_bind_group(2, mat, &[]);
+                            p.set_vertex_buffer(0, m.vbuf.slice(..));
+                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            p.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+                        }
+                    }
+                }
+                if let Some(depth) = depth.as_ref().filter(|_| fields) {
                     let mut p = read_depth(&mut enc, "champs de force");
                     p.set_pipeline(&self.field_mesh_pipeline);
-                    p.set_bind_group(3, &depth, &[]);
+                    p.set_bind_group(3, depth, &[]);
                     for it in field_items {
                         let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
                         p.set_bind_group(1, &ga.bind, &[]);
