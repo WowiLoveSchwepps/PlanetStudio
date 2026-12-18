@@ -168,9 +168,11 @@ fn mat4x3(m: &[f32; 12]) -> Mat4 {
 
 impl Dme {
     /// Remplace les textures des matériaux `only` par celles d'une palette `.dma` (bloc DMAT
-    /// seul). La définition de chaque matériau est gardée : elle fixe la disposition des
-    /// sommets, qui doit rester celle du `.dme`.
-    pub fn apply_palette(&mut self, dma: &[u8], only: &[usize]) -> Result<()> {
+    /// seul). La définition de la palette n'est reprise que si `same_layout(modèle, palette)` :
+    /// la disposition des sommets doit rester celle du `.dme`. C'est elle qui fait d'un maillage
+    /// partagé une armure Auraxium (`Armor_VS_Female_HeavyAssault_Look001Upgrade02_NoBelt` :
+    /// `Character` dans le `.dme`, `AuraxiumCharacter` dans la palette `…_Auraxium_Lod0.dma`).
+    pub fn apply_palette(&mut self, dma: &[u8], only: &[usize], same_layout: impl Fn(u32, u32) -> bool) -> Result<()> {
         let (names, mats) = read_dmat(&mut Reader::new(dma))?;
         if mats.len() != self.materials.len() {
             bail!("palette de {} matériaux pour {} dans le modèle", mats.len(), self.materials.len());
@@ -178,6 +180,9 @@ impl Dme {
         for (i, (m, p)) in self.materials.iter_mut().zip(mats).enumerate() {
             if only.contains(&i) {
                 m.params = p.params;
+                if p.definition_hash != m.definition_hash && same_layout(m.definition_hash, p.definition_hash) {
+                    m.definition_hash = p.definition_hash;
+                }
             }
         }
         for n in names {

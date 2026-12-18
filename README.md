@@ -107,7 +107,10 @@ publishes the archive and its checksum.
     It is guessed from the files they reference (model, palette, textures), then checked against
     the index hash. The names found are kept in `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
   - The actor's `.dma` **palette** is applied: it gives the faction variants of a single model
-    (red `TREquipmentTerminal.dds` screen on a `_TR` terminal, color of a shield).
+    (red `TREquipmentTerminal.dds` screen on a `_TR` terminal, color of a shield). Its material
+    too, when it keeps the same vertex layout: the VS female Heavy's mesh is shared, `Character` in
+    the `.dme`, and the `…_Auraxium_Lod0.dma` palette is what makes it an Auraxium armor
+    (`AuraxiumCharacter`).
   - **Force fields** (`ForceField*` materials: shields, IFF doors, warpgate dome) are translucent
     and glowing, in the faction color of their palette (TR red, NC blue, VS purple), with a
     hexagon grid that fades with distance. They cast no shadow.
@@ -321,6 +324,10 @@ publishes the archive and its checksum.
     saturated (VS turquoise, TR red, NC yellow) is brought back toward full intensity, then pushed
     beyond the bloom threshold (×4): it glows like a neon, with a halo. Ambient occlusion does not
     darken these lights.
+  - **Auraxium armors** (`Look001Upgrade02_Auraxium`): liquid metal as in the game, black chrome
+    facing the camera, flames in the faction's colors on the edges (TR red, NC blue and gold, VS
+    purple and turquoise), marbled and embossed, rippling with the timeline (the game shader's
+    high-quality version).
 
   Relief and lights can be turned off in the Graphics quality window (and in capture mode with
   `--no-relief` and `--no-emissive`; `--emissive 1.5` sets their intensity).
@@ -825,6 +832,27 @@ crates/studio       the editor (eframe/egui + wgpu)
     float parameter `-560293637` says (`forgelight::slot::DETAIL_REPEAT`): 40 on outfits and
     vehicles, 6 on a small scenery object. Without it, a single pattern covers the whole body and
     draws large patches.
+  - **Auraxium armors** (`AuraxiumCharacter` and `AuraxiumCharacterRigid` materials, the
+    `AuraxiumOpaque` technique of `Character.efb`, from its disassembly, in its high-quality
+    version: the one for characters with detail relief, numbers 8 and 11 of the effect; the low
+    version, numbers 7 and 10, reads the noise once for the whole model and has no relief): where
+    the relief's B channel says so (the camo mask; these armors have `medium_slate_blue.dds` as
+    relief, so everywhere), the color comes from the `AurLookup` table (`Auraxium_3.dds` TR,
+    `Auraxium_2.dds` NC, `Auraxium_VS.dds`), read from the view's reflection on the geometric
+    normal: in U its agreement with the model's forward direction (`Forward`), in V with the
+    camera's direction. Facing the camera, it is the top of the table, black; towards the edges, its
+    flames. A 3D noise (`perlinNoise3D_Equalized`), read at the point's position in the model at
+    rest (/ `auNoiseScale`) and drifting along the forward direction, shifts the table point by
+    point, rippling over time (`auNoiseDriftSpeed`, `auNoiseBoilSpeed`, `auColorShiftStrength`,
+    `auBlackShiftStrength`): the marbling. The table read again 1/64 of noise further along the
+    tangent and the binormal (seen from the camera) gives the wavy relief (`auBumpStrength`), which
+    replaces the armor's own. The table's alpha sets the metal (`auMetallicMin`/`Max`), the gloss
+    (`auSmoothnessMin`/`Max`), the reflections of non-metallic parts (`auDielectricMin`/`Max`,
+    rendered here through the reflection occlusion) and the emissive (`auEmissiveScale`,
+    `auEmissiveSlope`). That emissive keeps the table's color, nearly black where it lights up: the
+    studio's hue boost for LEDs is not applied there (it turned the armor bright red, blue or
+    purple, with the table's compression blocks showing as stair steps). The decal stays on top. No
+    armor changes the effect's default values.
 
 - **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
   `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss
@@ -1221,8 +1249,8 @@ crates/studio       the editor (eframe/egui + wgpu)
 ## Current limitations and next steps
 
 - Skins: `Helmet_NC_Male_All_Look013` is in the list but its mesh (`_LOD0.dme`) does not exist in
-  the archives; choosing it shows an error. Auraxium materials (`AuraxiumCharacter`) are rendered
-  like ordinary armor, without a golden sheen. In the inspector, only the first armor piece and
+  the archives; choosing it shows an error. Auraxium weapons and objects (`Model_Rigid_Auraxium_*`,
+  `Model.efb` effect) still lack their shader. In the inspector, only the first armor piece and
   the first helmet merged onto the body are replaced (a soldier assembled by hand with two armors
   keeps the second one).
 - Rendering stays simplified: a single sun (no point lights), plus the ambiance. The background is

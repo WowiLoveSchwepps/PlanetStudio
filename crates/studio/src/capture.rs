@@ -604,7 +604,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let view = ViewParams { eye, target: center, fov_deg: 40.0 };
             let items: Vec<DrawItem> = scene
                 .drawn_actors()
-                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
+                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
                 .collect();
             let mut lines = Lines::default();
             for i in -40..=40 {
@@ -633,7 +633,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (w, h) = size_arg.unwrap_or((900, 1000));
     let items: Vec<DrawItem> = scene
         .drawn_actors()
-        .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
+        .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
         .collect();
     let mut lines = Lines::default();
     for i in -6..=6 {

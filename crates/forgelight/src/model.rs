@@ -64,6 +64,11 @@ pub mod slot {
     /// `Overlay` : nappe d'algues des marais (`Hossin_Props_Water_Algae_OC.dds`) ; RGB couleur des
     /// algues, A eau libre (blanc) ou couverte (gris)
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
+    /// `AurLookup` : table de couleur des armures Auraxium (`AuraxiumCharacter`, technique
+    /// `AuraxiumOpaque` de `Character.efb` : `Auraxium_3.dds` TR, `Auraxium_2.dds` NC,
+    /// `Auraxium_VS.dds`), lue selon le reflet de la vue. Ses réglages sont lus par leur nom
+    /// (`Mesh::param`) : `Forward`, `auNoiseDriftSpeed`, `auMetallicMin`…
+    pub const AUR_LOOKUP: u32 = -1_473_401_938i32 as u32;
     /// `Tint` (RGBA) : couleur de l'eau (olive sombre sur les marais)
     pub const WATER_TINT: u32 = -1_721_105_697i32 as u32;
     /// `Caustics` : caustiques sur le fond (`Caustics.dds` en mer, `water_caustic.dds` dans les
@@ -163,8 +168,19 @@ impl Mesh {
             .chain(self.terrain_detail.iter().map(|d| &d.0))
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
             .chain(self.water_textures())
+            .chain(self.aur_lookup())
             .chain(self.glow_textures().into_iter().flatten())
             .chain((self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
+    }
+
+    /// Armure Auraxium : sa table de couleur (`AurLookup`), sur les matériaux `Auraxium*`.
+    pub fn aur_lookup(&self) -> Option<&String> {
+        self.is_auraxium().then(|| self.slot_texture(slot::AUR_LOOKUP)).flatten()
+    }
+
+    /// Matériau des armures Auraxium (`AuraxiumCharacter`, `AuraxiumCharacterRigid`).
+    pub fn is_auraxium(&self) -> bool {
+        self.material_definition.to_ascii_lowercase().starts_with("auraxiumcharacter")
     }
 
     /// Eau : textures de ses emplacements (rides, tourbillons, mousse, algues), sans les
@@ -540,6 +556,7 @@ impl Model {
             let forcefield = is_forcefield_material(&def_name);
             let def_glow = def_name.eq_ignore_ascii_case("Glow");
             let def_water = def_name.to_ascii_lowercase().contains("water");
+            let def_aur = def_name.to_ascii_lowercase().starts_with("auraxiumcharacter");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -568,7 +585,7 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
-                params: mat.filter(|_| forcefield || def_glow || def_water).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))
