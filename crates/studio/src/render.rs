@@ -732,6 +732,72 @@ fn vnoise(p: vec2<f32>) -> f32 {
     return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
 
+// Fond vu à travers l'eau (xyz) et hauteur d'eau au-dessus de lui (w, m), donnés par `fs_water`
+// avant `shade` ; w < 0 : inconnus (l'eau n'est plus dessinée que par `fs_water`).
+var<private> water_ground: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+
+// Couleur de l'eau vue du dessus, comme la calcule le jeu sous la surface (passes
+// `SubsurfaceOcean` et `SubsurfaceStream` de `Water2013`, désassemblées), en sRGB : 0,65 × `Tint`
+// (gris 0,15 pour les rivières), plus les caustiques du fond (`Caustics`, deux couches qui
+// défilent, plus grandes en eau profonde et modulées par un bruit lent), éclairées par le soleil
+// (fond supposé plat, plus `Ambience`) et éteintes au-delà de `LightScattering` m de fond. En mer
+// s'y ajoutent des éclats là où deux couches de `Caustics` (sur les UV) se renforcent, et l'écume
+// (`Foam`, sur les UV) couvre le bord, sur les premiers centimètres de fond, de moins en moins
+// au-delà de 15 m de la caméra. Les éclats des rivières, calculés de même sur `water_caustic`
+// (gris presque uni), ne se voient pas et sont laissés. Rend la couleur (linéaire) et la part
+// d'écume.
+fn water_subsurface(i: VOut, t: f32) -> vec4<f32> {
+    // WaterTiling, TexScrollU1, TexScrollV1, caustiques présentes
+    let k0 = mat.eco_layer[0];
+    // FoamDepthBias, FoamFallOff, FoamUVScale, écume présente
+    let k1 = mat.eco_layer[1];
+    // Ambience, LightScattering, technique (1 océan, 2 rivière)
+    let k2 = mat.eco_layer[2];
+    let d = water_ground.w;
+    let gp = water_ground.xz;
+    let river = k2.z > 1.5;
+    var s = select(mat.detail.rgb, vec3<f32>(0.15), river) * 0.65;
+    if (k0.w > 0.5) {
+        let dc = clamp(d, 1.0, 10.0);
+        var uv = gp * (0.05 / dc);
+        if (river) { uv *= 0.5; }
+        uv = (uv + k0.yz * t) * k0.x;
+        let a0 = textureSample(t_decal, s_tex, uv * 0.15);
+        let b = textureSample(t_decal, s_tex, uv * 0.14).rgb;
+        let a = a0.rgb * a0.b;
+        let m = dot(a, b) * 0.333;
+        var c = (a * b - m) * 0.25 + m;
+        c *= max(vnoise(gp * 0.15 + vec2<f32>(0.25 * t, 0.0)), 0.25);
+        c *= c;
+        if (river) { c *= c; }
+        s += 3.5 * c;
+    }
+    s *= clamp(-normalize(g.light_dir.xyz).y + k2.x, 0.0, 1.0);
+    s *= clamp(clamp((k2.y - d) / k2.y, 0.0, 1.0) + k2.x, 0.0, 1.0);
+    if (!river && k0.w > 0.5) {
+        let uv = (i.uv + k0.yz * (2.5 * t)) * k0.x;
+        let a0 = textureSample(t_decal, s_tex, uv * 0.15);
+        let b = textureSample(t_decal, s_tex, uv * 0.14).rgb;
+        let m = pow(dot(a0.rgb * a0.b, b) * 0.11655, 4.5) * 10000.0 * clamp(2.0 * d, 0.0, 1.0);
+        let c = textureSample(t_decal, s_tex, i.uv * (k0.x * 0.035) + k0.yz * (0.01 * t)).r;
+        s += pow(max(m, 1e-6), 3.0 * c) * c;
+    }
+    var foam = 0.0;
+    if (!river && k1.w > 0.5) {
+        let fuv = i.uv.yx * (k0.x * 0.01);
+        let sc = k0.yz * (k0.x * t);
+        let f1 = to_srgb(textureSample(t_diffuse, s_tex, (fuv + sc * 0.0075) * k1.z).rgb);
+        let f2 = to_srgb(textureSample(t_diffuse, s_tex, (fuv + sc * 0.015) * k1.z).rgb);
+        let b = k1.x;
+        let fc = mix(f2, f1, pow(clamp((2.5 * b - d) / (2.0 * b), 0.0, 1.0), 10.0));
+        foam = min(pow(1.0 - clamp(d - b, 0.0, 1.0), k1.y) * 1.5, 1.0);
+        let z = distance(g.cam_pos.xyz, i.wpos);
+        foam *= min(clamp((15.0 - z) / 15.0, 0.0, 1.0) + 0.25, 1.0);
+        s = mix(s, fc, foam);
+    }
+    return vec4<f32>(to_linear(s), foam);
+}
+
 // Sillage des personnages qui marchent dans l'eau (points calculés par `wake.rs` à partir de la
 // timeline) : `foam` eau brassée et blanchie (0 à 1), `clear` algues écartées (0 à 1), `slope`
 // pente des ronds et des remous.
@@ -1021,6 +1087,14 @@ fn shade(i: VOut) -> vec4<f32> {
     if (water) {
         // eau : sombre (couleur `Tint` du matériau), presque tout est reflet
         base = mat.detail.rgb * 0.1;
+        // mer et rivières : couleur sous l'eau du jeu, caustiques et écume du bord
+        var foam_part = 0.0;
+        if (water_ground.w >= 0.0 && mat.eco_layer[2].z > 0.5 && mat.eco_layer[2].z < 2.5) {
+            let sub = water_subsurface(i, select(0.0, g.quality2.w, g.quality2.z > 0.5));
+            base = sub.rgb;
+            foam_part = sub.a;
+            water_cover = foam_part;
+        }
         let p = i.wpos.xz;
         // sillage des personnages qui marchent dans l'eau
         var wk = Wake(0.0, 0.0, 0.0, 0.0, vec2<f32>(0.0));
@@ -1073,8 +1147,8 @@ fn shade(i: VOut) -> vec4<f32> {
         wslope += wk.slope;
         base = mix(base, WAKE_MILKY, wk.churn * 0.5);
         base = mix(base, WAKE_FOAM, wk.foam);
-        water_rough = mix(water_rough, 0.35, wk.foam);
-        water_refl = mix(water_refl, 0.35, wk.foam);
+        water_rough = mix(water_rough, 0.35, max(wk.foam, foam_part));
+        water_refl = mix(water_refl, 0.35, max(wk.foam, foam_part));
         n = normalize(ng + vec3<f32>(-wslope.x, 0.0, -wslope.y));
     }
     // personnage mouillé sous la ligne d'eau (le décor a `actor.flags.y` à 1)
@@ -2510,6 +2584,9 @@ struct GpuMesh {
     water_foam_n: Option<String>,
     water_overlay: Option<String>,
     water_tint: [f32; 3],
+    /// eau : caustiques (minuscules) et réglages du jeu (voir `water_params`)
+    water_caustics: Option<String>,
+    water_k: [f32; 12],
 }
 
 /// Décor d'une carte : toutes les matrices d'instance dans un seul tampon, dessinées par lots
@@ -2564,6 +2641,7 @@ impl GpuMesh {
             &self.water_bump2,
             &self.water_foam_n,
             &self.water_overlay,
+            &self.water_caustics,
         ]
         .into_iter()
         .flatten()
@@ -2728,6 +2806,36 @@ fn water_slot(m: &forgelight::Mesh, slot: u32) -> Option<String> {
     m.water_slot(slot).map(|t| t.to_ascii_lowercase())
 }
 
+/// Réglages de l'eau du jeu (`Water2013`), aux défauts de l'effet quand le matériau ne les donne
+/// pas : `WaterTiling`, `TexScrollU1`, `TexScrollV1`, (caustiques présentes), `FoamDepthBias`,
+/// `FoamFallOff`, `FoamUVScale`, (écume présente), `Ambience`, `LightScattering`, technique
+/// (1 océan, 2 ruisseau ou rivière, 3 marais), 0. Les présences sont remplies à la liaison.
+fn water_params(m: &forgelight::Mesh) -> [f32; 12] {
+    let p = |name: &str, def: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(def);
+    let def = m.material_definition.to_ascii_lowercase();
+    let kind = if def.contains("swamp") {
+        3.0
+    } else if def.contains("stream") || def.contains("river") {
+        2.0
+    } else {
+        1.0
+    };
+    [
+        p("WaterTiling", 1.0),
+        p("TexScrollU1", 0.0),
+        p("TexScrollV1", 0.0),
+        0.0,
+        p("FoamDepthBias", 0.05).max(1e-3),
+        p("FoamFallOff", 60.0),
+        p("FoamUVScale", 30.0),
+        0.0,
+        p("Ambience", 0.25),
+        p("LightScattering", 2.0).max(1e-3),
+        kind,
+        0.0,
+    ]
+}
+
 /// Couleur de l'eau (linéaire) d'après le paramètre `Tint` du matériau : olive sombre sur les
 /// marais d'Hossin et d'Amerish (0,18 / 0,18 / 0). Sans lui, le vert-bleu sombre d'origine.
 fn water_color(tint: Option<[f32; 4]>) -> [f32; 3] {
@@ -2773,6 +2881,8 @@ fn is_linear_texture(name: &str) -> bool {
         // (terrain : cartes de mélange et détails des écosystèmes, voir `decor::quad_blend`)
         || n.ends_with("_mel.dds")
         || n.starts_with("water_ripple")
+        // (caustiques de l'eau : le jeu s'en sert comme de nombres)
+        || n.contains("caustic")
         || n.starts_with("water_twirl")
 }
 
@@ -4778,7 +4888,7 @@ impl Renderer {
         let overlay = mesh.overlay.as_deref().and_then(flat);
         // la flore n'a pas de couleur superposée : son masque de teinte prend l'emplacement
         let tint_mask = mesh.tint_mask.as_deref().and_then(flat);
-        let dv = decal_view.unwrap_or(&self.default_decal);
+        let mut dv = decal_view.unwrap_or(&self.default_decal);
         let on = |v: Option<&wgpu::TextureView>| if v.is_some() { 1.0 } else { 0.0 };
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let surface = if mesh.water { 2.0 } else { flag(mesh.terrain) };
@@ -4828,6 +4938,15 @@ impl Renderer {
             ov = algae.unwrap_or(&self.default_camo);
             let [r, g, b] = mesh.water_tint;
             params[4..12].copy_from_slice(&[r, g, b, 0.0, on(bump1), on(bump2), on(foam_n), flag(algae.is_some() && foam)]);
+            // réglages du jeu (couleur sous l'eau, caustiques, écume) ; caustiques à la place de
+            // la décalcomanie
+            let caustics = mesh.water_caustics.as_deref().and_then(flat);
+            params[16..28].copy_from_slice(&mesh.water_k);
+            params[16 + 3] = on(caustics);
+            params[16 + 7] = flag(foam);
+            if let Some(c) = caustics {
+                dv = c;
+            }
         }
         // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
         if let Some(ff) = &mesh.ff {
@@ -5034,6 +5153,8 @@ impl Renderer {
                     water_foam_n: water_slot(m, slot::WATER_FOAM_NORMAL),
                     water_overlay: water_slot(m, slot::WATER_OVERLAY),
                     water_tint: water_color(m.water_tint),
+                    water_caustics: water_slot(m, slot::WATER_CAUSTICS),
+                    water_k: water_params(m),
                 }
             })
             .collect();

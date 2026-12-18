@@ -445,7 +445,9 @@ son empreinte.
     **transparente** comme dans le jeu (shader `Water2013`, lu dans ses shaders DX11) : le fond,
     les galets et les herbes immergées se devinent à travers, l'eau s'assombrit avec la profondeur
     (opaque à 25 m de fond) et s'efface sur les derniers centimètres au bord. Les algues des
-    marais restent opaques.
+    marais restent opaques. Sous la surface, la mer et les rivières prennent la couleur que leur
+    donne le jeu, avec les **caustiques** du fond (et leurs éclats en mer), et la mer a son
+    **écume** le long des berges.
   - Les **marais d'Hossin et d'Amerish** (matériau `SwampWater`) prennent les textures du jeu :
     la nappe d'algues jaune-vert marbrée (`Hossin_Props_Water_Algae_OC.dds`) avec son grain de
     bulles (`water_foam_algae_C.dds`), l'eau sombre et trouble entre les algues, les rides et
@@ -1127,8 +1129,20 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   sat(8 d) · min(0,75 + 0,01 d + couverture, 1) : la même formule pour les trois, la couverture
   étant les algues (marais) ou l'écume du bord (océan). Le studio dessine l'eau après l'opaque,
   sans écrire la profondeur, et la mélange au décor avec cet alpha, d tiré de la profondeur de
-  l'image (comme les champs de force). Non repris : l'écume du bord, les caustiques, la couleur
-  `Subsurface` du jeu (l'eau garde sa couleur sombre) et la réfraction.
+  l'image (comme les champs de force). La couleur de l'eau suit la passe `Subsurface` (mer et
+  rivières ; les marais gardent leur rendu) : en sRGB, 0,65 × `Tint` (gris 0,15 pour les
+  rivières) plus 3,5 × c² (c⁴ pour les rivières), c étant le produit de deux couches de
+  `Caustics` posées sur le fond (× 0,05 / profondeur × `WaterTiling`, qui défilent de
+  `TexScrollU1`/`V1`), éclairée par le soleil plus `Ambience` et éteinte au-delà de
+  `LightScattering` m de fond. En mer s'y ajoutent les éclats (deux couches de `Caustics` sur les
+  UV, puissance 4,5 × 10 000) et l'écume : `Foam` sur les UV (× `WaterTiling` × 0,01 ×
+  `FoamUVScale`), en part min(1,5 (1 − sat(d − `FoamDepthBias`))^`FoamFallOff`, 1), réduite au-delà
+  de 15 m de la caméra, et comptée dans l'alpha. Les noms de ces réglages du matériau ont été
+  retrouvés par leur hash Jenkins (`flcli info` les affiche). Différences : le fond est supposé
+  plat pour l'éclairage (le jeu lit sa normale), un bruit calculé remplace la texture de bruit
+  du moteur, les éclats et l'écume des rivières (sur `water_caustic`, gris presque uni, et une
+  écorce) ne sont pas repris, ni la réfraction. Avec les réglages des cartes, l'écume ne couvre
+  que les 8 premiers centimètres de fond : un liseré sur les berges raides.
 - **Sillage dans l'eau** (`wake.rs`) : pour chaque personnage (acteur racine qui a des os
   `L_ANKLE` et `R_ANKLE`, 6 au plus), la position des chevilles est relue dans ses pistes aux
   instants passés, sans toucher à la pose courante (seules les chaînes d'os jusqu'aux
@@ -1243,9 +1257,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   joué.
 - Boucliers : la distorsion du décor vu à travers n'est pas reprise.
 - Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
-  `particles.rs`, d'après eux. L'eau est simplifiée : transparente mais sans réfraction ni
-  caustiques (seuls les marais ont les textures du jeu), et elle ne reflète que le ciel, pas les
-  objets ni le terrain (pas de réflexions en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
+  `particles.rs`, d'après eux. L'eau est simplifiée : transparente mais sans réfraction, et
+  elle ne reflète que le ciel, pas les objets ni le terrain (pas de réflexions en espace écran
+  ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
 - Certains véhicules sont composés de plusieurs `.adr` (châssis, tourelle…) qu'il faut ajouter et
   attacher séparément.
 

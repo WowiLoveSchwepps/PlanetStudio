@@ -432,7 +432,9 @@ publishes the archive and its checksum.
     ambiance with still ripples (low quality). It is **transparent** as in the game
     (`Water2013` shader, read from its DX11 shaders): the bottom, pebbles and submerged grass show
     through, the water darkens with depth (opaque at 25 m deep) and fades out over the last
-    centimeters at the shore. The swamps' algae stay opaque.
+    centimeters at the shore. The swamps' algae stay opaque. Under the surface, the sea and the
+    rivers take the color the game gives them, with the bottom's **caustics** (and their glints
+    at sea), and the sea has its **foam** along the banks.
   - **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: the marbled
     yellow-green algae mat (`Hossin_Props_Water_Algae_OC.dds`) with its bubble grain
     (`water_foam_algae_C.dds`), the dark, murky water between the algae, the game's ripples and
@@ -1103,8 +1105,19 @@ crates/studio       the editor (eframe/egui + wgpu)
   sat(8 d) · min(0.75 + 0.01 d + coverage, 1): the same formula for all three, the coverage being
   the algae (swamp) or the shore foam (ocean). The studio draws water after the opaque pass,
   without writing depth, and blends it over the scenery with this alpha, d taken from the image's
-  depth (like force fields). Not reproduced: the shore foam, the caustics, the game's
-  `Subsurface` color (the water keeps its dark color) and refraction.
+  depth (like force fields). The water's color follows the `Subsurface` pass (sea and rivers;
+  swamps keep their rendering): in sRGB, 0.65 × `Tint` (grey 0.15 for rivers) plus 3.5 × c² (c⁴
+  for rivers), c being the product of two `Caustics` layers laid on the bottom (× 0.05 / depth ×
+  `WaterTiling`, scrolling by `TexScrollU1`/`V1`), lit by the sun plus `Ambience` and fading out
+  beyond `LightScattering` m of bottom. At sea come the glints (two `Caustics` layers on the UVs,
+  power 4.5 × 10,000) and the foam: `Foam` on the UVs (× `WaterTiling` × 0.01 × `FoamUVScale`),
+  in part min(1.5 (1 − sat(d − `FoamDepthBias`))^`FoamFallOff`, 1), reduced beyond 15 m from the
+  camera, and counted in the alpha. The names of these material settings were recovered from
+  their Jenkins hash (`flcli info` prints them). Differences: the bottom is assumed flat for
+  lighting (the game reads its normal), a computed noise replaces the engine's noise texture, the
+  rivers' glints and foam (on `water_caustic`, an almost flat grey, and a bark texture) are not
+  reproduced, nor is refraction. With the maps' settings, foam only covers the first 8
+  centimeters of bottom: a thin line on steep banks.
 - **Wake in water** (`wake.rs`): for each character (a root actor with `L_ANKLE` and `R_ANKLE`
   bones, 6 at most), the ankle positions are replayed from its tracks at past instants, without
   touching the current pose (only the bone chains down to the ankles are evaluated). The water
@@ -1211,9 +1224,9 @@ crates/studio       the editor (eframe/egui + wgpu)
   spotlights have no shadows. The Auraxmas effect is not played.
 - Shields: the distortion of the scenery seen through them is not reproduced.
 - Ambient particles do not read the effect `.xml` files: their layers are described in
-  `particles.rs`, based on them. Water is simplified: transparent but without refraction or
-  caustics (only swamps have the game's textures), and it only reflects the sky, not objects or
-  terrain (no screen-space or planar reflections). The objects' own reflections only come from the ambiance.
+  `particles.rs`, based on them. Water is simplified: transparent but without refraction, and it
+  only reflects the sky, not objects or terrain (no screen-space or planar reflections). The
+  objects' own reflections only come from the ambiance.
 - Some vehicles are made of several `.adr` (chassis, turret…) that must be added and attached
   separately.
 
