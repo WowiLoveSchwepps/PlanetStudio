@@ -434,7 +434,8 @@ publishes the archive and its checksum.
     through, the water darkens with depth (opaque at 25 m deep) and fades out over the last
     centimeters at the shore. The swamps' algae stay opaque. Under the surface, the sea and the
     rivers take the color the game gives them, with the bottom's **caustics** (and their glints
-    at sea), and the sea has its **foam** along the banks.
+    at sea), and the sea has its **foam** along the banks. The bottom seen through ripples
+    slightly (**refraction**), mostly near the camera.
   - **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: the marbled
     yellow-green algae mat (`Hossin_Props_Water_Algae_OC.dds`) with its bubble grain
     (`water_foam_algae_C.dds`), the dark, murky water between the algae, the game's ripples and
@@ -1116,8 +1117,19 @@ crates/studio       the editor (eframe/egui + wgpu)
   their Jenkins hash (`flcli info` prints them). Differences: the bottom is assumed flat for
   lighting (the game reads its normal), a computed noise replaces the engine's noise texture, the
   rivers' glints and foam (on `water_caustic`, an almost flat grey, and a bark texture) are not
-  reproduced, nor is refraction. With the maps' settings, foam only covers the first 8
-  centimeters of bottom: a thin line on steep banks.
+  reproduced. With the maps' settings, foam only covers the first 8 centimeters of bottom: a thin
+  line on steep banks.
+- **Water refraction** (`water_refraction`, `Water2013`'s `Distortion` passes and the `distortion`
+  pass that applies them): the game takes an image offset from two reads of the `CausticsNM`
+  relief (× 5 and × 40 over `WaterTiling`² × 0.0035 × the UVs, or the position in swamps,
+  scrolling by `TexScrollU1`/`V1` × 0.001 per second), mixed at 9.99, brought to
+  ((x · 2 − 1) · 3 − 0.5) · 0.0002, reduced under foam and algae, faded out beyond 30 m from the
+  camera and multiplied up to 10 within 5 m. It adds direction × sin(length · π / 2) to a buffer
+  cleared to 0.5, which the final pass reads back × 2 − 1, then reads the image shifted by that ×
+  diagonal / 16 pixels, where the shifted point is also water. The studio copies the scene before
+  drawing water, reads this copy at the shifted point if it lies behind the surface, and adds the
+  difference to the blend. A few pixels at most, near the camera: the effect mostly shows when
+  the water moves (timeline playing, "Water" quality high).
 - **Wake in water** (`wake.rs`): for each character (a root actor with `L_ANKLE` and `R_ANKLE`
   bones, 6 at most), the ankle positions are replayed from its tracks at past instants, without
   touching the current pose (only the bone chains down to the ankles are evaluated). The water
@@ -1224,9 +1236,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   spotlights have no shadows. The Auraxmas effect is not played.
 - Shields: the distortion of the scenery seen through them is not reproduced.
 - Ambient particles do not read the effect `.xml` files: their layers are described in
-  `particles.rs`, based on them. Water is simplified: transparent but without refraction, and it
-  only reflects the sky, not objects or terrain (no screen-space or planar reflections). The
-  objects' own reflections only come from the ambiance.
+  `particles.rs`, based on them. Water only reflects the sky, not objects or terrain (no
+  screen-space or planar reflections). The objects' own reflections only come from the ambiance.
 - Some vehicles are made of several `.adr` (chassis, turret…) that must be added and attached
   separately.
 
