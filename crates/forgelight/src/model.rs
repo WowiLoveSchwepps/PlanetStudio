@@ -71,6 +71,8 @@ pub mod slot {
     /// `WaterTiling`, `TexScrollU1`, `TexScrollV1`, `FoamDepthBias`, `FoamFallOff`,
     /// `FoamUVScale`, `Ambience`, `LightScattering`.
     pub const WATER_CAUSTICS: u32 = 392_516_915;
+    /// `CausticsNM` : relief des caustiques (`Caustics_N.dds`), qui donne la réfraction
+    pub const WATER_CAUSTICS_NM: u32 = 1_230_181_611;
 }
 
 /// Paramètre de couleur (RGBA) des matériaux de champ de force : la couleur de faction d'un
@@ -163,7 +165,7 @@ impl Mesh {
     /// remplissages (`grey.dds`, couleurs unies).
     pub fn water_textures(&self) -> impl Iterator<Item = &String> {
         let water = self.material_definition.to_ascii_lowercase().contains("water");
-        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS]
+        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
             .into_iter()
             .filter(move |_| water)
             .filter_map(|s| self.water_slot(s))

@@ -2584,8 +2584,9 @@ struct GpuMesh {
     water_foam_n: Option<String>,
     water_overlay: Option<String>,
     water_tint: [f32; 3],
-    /// eau : caustiques (minuscules) et réglages du jeu (voir `water_params`)
+    /// eau : caustiques et leur relief (minuscules), réglages du jeu (voir `water_params`)
     water_caustics: Option<String>,
+    water_caustics_nm: Option<String>,
     water_k: [f32; 12],
 }
 
@@ -2642,6 +2643,7 @@ impl GpuMesh {
             &self.water_foam_n,
             &self.water_overlay,
             &self.water_caustics,
+            &self.water_caustics_nm,
         ]
         .into_iter()
         .flatten()
@@ -4015,18 +4017,31 @@ impl Renderer {
         });
         // champs de force du jeu : même module, plus la profondeur de l'image (groupe 3)
         let ms = samples > 1;
+        // profondeur de l'image, et copie de la scène sous l'eau (réfraction)
         let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("champs de force : profondeur"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Depth,
-                    view_dimension: wgpu::TextureViewDimension::D2,
-                    multisampled: ms,
+            label: Some("champs de force et eau : profondeur, scène"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: ms,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+            ],
         });
         let field_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("champs de force"),
@@ -4926,6 +4941,7 @@ impl Renderer {
         // l'eau, `extra` : textures présentes. La couleur reste la mousse des algues.
         let (mut n, mut s, mut c) = (n, s, c);
         let mut ov = overlay.or(tint_mask).unwrap_or(&self.default_camo);
+        let mut sel = blend.map(|b| b.0).or(select).unwrap_or(&self.default_detail_select);
         if mesh.water {
             let bump1 = mesh.water_bump1.as_deref().and_then(flat);
             let bump2 = mesh.water_bump2.as_deref().and_then(flat);
@@ -4946,6 +4962,10 @@ impl Renderer {
             params[16 + 7] = flag(foam);
             if let Some(c) = caustics {
                 dv = c;
+            }
+            // relief des caustiques (réfraction) à la place du choix `_DS`
+            if let Some(c) = mesh.water_caustics_nm.as_deref().and_then(flat) {
+                sel = c;
             }
         }
         // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
@@ -4979,9 +4999,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(dv) },
                 wgpu::BindGroupEntry {
                     binding: 7,
-                    resource: wgpu::BindingResource::TextureView(
-                        blend.map(|b| b.0).or(select).unwrap_or(&self.default_detail_select),
-                    ),
+                    resource: wgpu::BindingResource::TextureView(sel),
                 },
                 wgpu::BindGroupEntry {
                     binding: 8,
@@ -5154,6 +5172,7 @@ impl Renderer {
                     water_overlay: water_slot(m, slot::WATER_OVERLAY),
                     water_tint: water_color(m.water_tint),
                     water_caustics: water_slot(m, slot::WATER_CAUSTICS),
+                    water_caustics_nm: water_slot(m, slot::WATER_CAUSTICS_NM),
                     water_k: water_params(m),
                 }
             })
@@ -6152,11 +6171,22 @@ impl Renderer {
                     p.set_bind_group(0, &self.globals_bind, &[]);
                     p
                 };
+                // (la scène telle que dessinée jusqu'ici : ce que l'eau réfracte)
+                if waters {
+                    let v = target.scene_copy(&self.device);
+                    target.copy_scene(&mut enc, v);
+                }
                 let depth = (fields || waters).then(|| {
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("champs de force et eau : profondeur"),
+                        label: Some("champs de force et eau : profondeur, scène"),
                         layout: &self.field_layout,
-                        entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.depth) }],
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&target.depth) },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(target.scene_copy(&self.device)),
+                            },
+                        ],
                     })
                 });
                 if let Some(depth) = depth.as_ref().filter(|_| waters) {

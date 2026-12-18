@@ -447,7 +447,8 @@ son empreinte.
     (opaque à 25 m de fond) et s'efface sur les derniers centimètres au bord. Les algues des
     marais restent opaques. Sous la surface, la mer et les rivières prennent la couleur que leur
     donne le jeu, avec les **caustiques** du fond (et leurs éclats en mer), et la mer a son
-    **écume** le long des berges.
+    **écume** le long des berges. Le fond vu à travers ondule légèrement (**réfraction**), surtout
+    près de la caméra.
   - Les **marais d'Hossin et d'Amerish** (matériau `SwampWater`) prennent les textures du jeu :
     la nappe d'algues jaune-vert marbrée (`Hossin_Props_Water_Algae_OC.dds`) avec son grain de
     bulles (`water_foam_algae_C.dds`), l'eau sombre et trouble entre les algues, les rides et
@@ -1141,8 +1142,19 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   retrouvés par leur hash Jenkins (`flcli info` les affiche). Différences : le fond est supposé
   plat pour l'éclairage (le jeu lit sa normale), un bruit calculé remplace la texture de bruit
   du moteur, les éclats et l'écume des rivières (sur `water_caustic`, gris presque uni, et une
-  écorce) ne sont pas repris, ni la réfraction. Avec les réglages des cartes, l'écume ne couvre
-  que les 8 premiers centimètres de fond : un liseré sur les berges raides.
+  écorce) ne sont pas repris. Avec les réglages des cartes, l'écume ne couvre que les
+  8 premiers centimètres de fond : un liseré sur les berges raides.
+- **Réfraction de l'eau** (`water_refraction`, passes `Distortion` de `Water2013` et `distortion`
+  qui l'applique) : le jeu tire un décalage de l'image de deux lectures du relief `CausticsNM`
+  (× 5 et × 40 sur `WaterTiling`² × 0,0035 × les UV, ou la position dans les marais, défilant de
+  `TexScrollU1`/`V1` × 0,001 par seconde), mélangées à 9,99, ramenées à
+  ((x · 2 − 1) · 3 − 0,5) · 0,0002, réduites sous l'écume et les algues, éteintes au-delà de 30 m
+  de la caméra et multipliées jusqu'à 10 sous 5 m. Il ajoute direction × sin(longueur · π / 2) à
+  un tampon vidé à 0,5, que la passe finale relit × 2 − 1, puis relit l'image décalée d'autant ×
+  diagonale / 16 pixels, là où le point décalé est lui aussi de l'eau. Le studio copie la scène
+  avant de dessiner l'eau, relit cette copie au point décalé s'il est derrière la surface, et
+  ajoute l'écart au mélange. Quelques pixels au plus, près de la caméra : l'effet se voit surtout
+  quand l'eau bouge (timeline en lecture, qualité « Eau » haute).
 - **Sillage dans l'eau** (`wake.rs`) : pour chaque personnage (acteur racine qui a des os
   `L_ANKLE` et `R_ANKLE`, 6 au plus), la position des chevilles est relue dans ses pistes aux
   instants passés, sans toucher à la pose courante (seules les chaînes d'os jusqu'aux
@@ -1257,9 +1269,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   joué.
 - Boucliers : la distorsion du décor vu à travers n'est pas reprise.
 - Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
-  `particles.rs`, d'après eux. L'eau est simplifiée : transparente mais sans réfraction, et
-  elle ne reflète que le ciel, pas les objets ni le terrain (pas de réflexions en espace écran
-  ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
+  `particles.rs`, d'après eux. L'eau ne reflète que le ciel, pas les objets ni le terrain (pas de
+  réflexions en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
 - Certains véhicules sont composés de plusieurs `.adr` (châssis, tourelle…) qu'il faut ajouter et
   attacher séparément.
 
