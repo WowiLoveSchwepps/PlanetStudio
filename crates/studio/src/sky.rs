@@ -77,9 +77,9 @@ const FALLBACK_ZONE: &str = "Indar";
 /// `TestCloudDensity`) ; l'étalonnage de nuit et la nébuleuse des canyons avaient déjà été
 /// retenus d'après des captures de nuit du jeu (ajoutés à l'ancien ciel jusqu'au 2026-12-05).
 const LIVE_SKIES: &[LiveSky] = &[
-    LiveSky { zone: "Indar", hash: 0x2dc4_7199_4736_3e85, offset: 0.0, night_dome: 1.0, night_horizon: 1.0, night_astres: 1.0 },
-    LiveSky { zone: "Amerish", hash: 0x3490_e7b6_cf24_9cf5, offset: 12.0, night_dome: 0.1, night_horizon: 0.5, night_astres: 0.4 },
-    LiveSky { zone: "Hossin", hash: 0x846a_5e58_9613_e65f, offset: 0.0, night_dome: 1.0, night_horizon: 1.0, night_astres: 1.0 },
+    LiveSky { zone: "Indar", hash: 0x2dc4_7199_4736_3e85, offset: 0.0, night_dome: 1.0, night_astres: 1.0 },
+    LiveSky { zone: "Amerish", hash: 0x3490_e7b6_cf24_9cf5, offset: 12.0, night_dome: 0.1, night_astres: 0.4 },
+    LiveSky { zone: "Hossin", hash: 0x846a_5e58_9613_e65f, offset: 0.0, night_dome: 1.0, night_astres: 1.0 },
 ];
 
 /// Brouillard des cartes dont le ciel n'en a pas (ou plus) : (carte, `Density` par m,
@@ -103,18 +103,13 @@ struct LiveSky {
     hash: u64,
     /// heures ajoutées à celle du studio pour lire le fichier
     offset: f32,
-    /// luminosité en pleine nuit (1 le jour) du dôme, de son horizon (brouillard, voile) et des
-    /// nuages, puis des astres (lune, étoiles, planètes). Calées sur des captures du jeu live,
-    /// lune haute : le haut du ciel n'y est que le noir relevé en sarcelle par
-    /// `amerish_colorkey_night` (le dôme n'y compte presque pas), les nuages restent discrets et
-    /// la lune claire. Écarts restants : ciel (3, 42, 76) contre (0, 35, 67), nuages
-    /// (4, 44, 81) contre (5, 46, 85), lune (55, 170, 206) contre (70, 161, 194).
+    /// luminosité en pleine nuit (1 le jour) des nuages et de l'air éclairé, puis des astres
+    /// (lune, étoiles, planètes). Calées sur des captures du jeu live, lune haute : le haut du
+    /// ciel n'y est que le noir relevé en sarcelle par `amerish_colorkey_night`, les nuages
+    /// restent discrets et la lune claire ; nuages (4, 44, 81) contre (5, 46, 85), lune
+    /// (55, 170, 206) contre (70, 161, 194). Le dôme lui-même n'en dépend plus : l'exposant de
+    /// son alpha l'assombrit la nuit (voir [`DOME_EV_REFERENCE`]).
     night_dome: f32,
-    /// comme `night_dome`, mais pour le bas du dôme (horizon), plus clair dans le jeu : lueur
-    /// sarcelle au-dessus des crêtes, que le brouillard lointain rejoint. Le dôme passe de l'un à
-    /// l'autre entre l'horizon et 37° de hauteur ; au-dessus des crêtes, (9, 54, 94) contre
-    /// (12, 57, 83) sur une capture du jeu
-    night_horizon: f32,
     night_astres: f32,
 }
 
@@ -311,16 +306,14 @@ pub struct Sky {
     pub textures: Vec<(String, dds::Image)>,
     /// exposition et étalonnage du jeu à cette heure
     pub grading: Option<Grading>,
-    /// luminosité du dôme à cette heure (`EvComp` du jeu, 1 = texture telle quelle)
+    /// luminosité du dôme à cette heure (`EvComp` du jeu), hors exposant HDR de l'alpha de
+    /// chaque texel, décodé à part avec [`dome_alpha_scale`] (voir [`DOME_EV_REFERENCE`])
     pub dome_exposure: f32,
     /// assombrissement de l'air la nuit (1 le jour, voir [`night_sky_scale`]) : il vaut aussi pour
     /// les rayons de la lune, qui faisaient sinon une plaque claire au bord de la carte d'ombre
     pub night_air: f32,
     /// part de nuit de l'heure d'après le soleil (voir [`lamp_night`])
     pub lamp_night: f32,
-    /// luminosité du bas du dôme relativement au zénith (1 le jour) : la nuit sur Amerish,
-    /// l'horizon est assombri moins que le zénith (voir `LiveSky::night_horizon`)
-    pub horizon_lift: f32,
     /// sonde d'ambiance du continent (`<Probe>`) : panoramas couleur et normales
     pub probe: Option<(String, Option<String>)>,
     /// maillages du ciel (aurore d'Esamir), textures dans `textures`
@@ -509,36 +502,38 @@ fn load_sky_meshes(game: &GameData, file: &str) -> Result<Vec<SkyMesh>> {
     Ok(out)
 }
 
-/// Correction d'exposition du dôme (`EvComp`, en IL) qui correspond à sa luminosité d'origine
-/// dans le studio. Le jeu éclaircit ou assombrit le dôme selon l'heure : −2 IL à 7 h (le dôme de
-/// midi en ciel du matin), +1,2 IL à 13 h, +2 IL à 21 h (le dôme rose du coucher, lumineux).
-/// À 0,9, le ciel de plein jour (×1,23) et celui du coucher (×2,1) se rapprochent des captures
-/// du jeu sans trop éclaircir le brouillard, qui prend la couleur de l'horizon du dôme.
+/// Luminosité du dôme dans le jeu (shader `SkyDome`) : couleur × 2^(16 a − 8 + `EvComp`), où
+/// `a` est l'alpha de la texture (exposant HDR, propre à chaque texel et à chaque dôme) et
+/// `EvComp` la correction de l'heure (`<Texture EvComp>`). L'exposant de l'alpha va de −5 IL
+/// (dômes de nuit d'Amerish, d'Esamir) à +4,2 IL (jour d'Amerish) : c'est lui qui assombrit la
+/// nuit et qui met à la même échelle les ciels d'Esamir et de Nexus, dont l'`EvComp` de midi
+/// (5,5 et 4,3 IL) compense un alpha bas.
+///
+/// Le studio décode l'alpha de chaque texel (`sky_color` dans `render.rs`, et
+/// `environment::from_sky`) ; ce facteur-ci porte le reste : 2^(`EvComp` − [`DOME_EV_REFERENCE`]
+/// − [`DOME_ALPHA_REFERENCE`]).
+///
+/// Correction d'exposition (en IL) qui accorde le dôme au studio, réglée avant que l'alpha soit lu
+/// et gardée telle quelle : à 0,9, le ciel de plein jour d'Indar (×1,23) se rapproche des
+/// captures du jeu sans trop éclaircir le brouillard, qui prend la couleur de l'horizon du dôme.
 const DOME_EV_REFERENCE: f32 = 0.9;
 
-/// Facteur de luminosité du dôme à une heure : `EvComp` interpolé entre les clés de `<Dome>`.
-///
-/// Les ciels d'Esamir et de Nexus (plus récents) ont une autre échelle : 5,5 et 4,3 IL à 13 h,
-/// contre 1,2 pour tous les autres, alors que leurs dômes ne sont pas plus sombres (horizon de
-/// midi d'Esamir : luminance 0,27, Indar 0,45). Pris tels quels, le ciel d'Esamir sortait ×24
-/// (Indar ×1,23) et le brouillard et le voile, qui prennent la couleur de son horizon, noyaient
-/// le décor dans le blanc. L'échelle de ces cartes est donc décalée pour que leur midi tombe sur
-/// celui d'Indar ; les écarts entre heures (aube, coucher, nuit) restent ceux du jeu.
-#[cfg(test)]
+/// Exposant de l'alpha du dôme de midi d'Indar (alpha 186 sur toute la texture) : ce dôme
+/// garde la luminosité qu'il avait dans le studio avant que l'alpha soit lu.
+const DOME_ALPHA_REFERENCE: f32 = 16.0 * 186.0 / 255.0 - 8.0;
+
+/// Facteur de luminosité du dôme à une heure, hors exposant de l'alpha (voir
+/// [`DOME_EV_REFERENCE`]) : `EvComp` interpolé entre les clés de `<Dome>`.
 fn dome_exposure_at(xml: &str, hour: f32) -> f32 {
-    dome_exposure_with_noon(xml, hour, DEFAULT_HOUR)
-}
-
-/// Comme [`dome_exposure_at`], avec le midi à une autre heure du fichier (ciel décalé).
-fn dome_exposure_with_noon(xml: &str, hour: f32, noon_hour: f32) -> f32 {
     let keys = keyed(section(xml, "Dome"), "Texture", &["EvComp"]);
-    let Some(ev) = interp(&keys, hour).map(|v| v[0]) else { return 1.0 };
-    let noon = interp(&keys, noon_hour).map_or(NOON_EV, |v| v[0]);
-    2f32.powf(ev - (noon - NOON_EV).max(0.0) - DOME_EV_REFERENCE)
+    let ev = interp(&keys, hour).map_or(0.0, |v| v[0]);
+    2f32.powf(ev - DOME_EV_REFERENCE - DOME_ALPHA_REFERENCE)
 }
 
-/// `EvComp` de midi des ciels d'Indar (et d'Amerish, Hossin, Oshur, VR, Koltyr).
-const NOON_EV: f32 = 1.2;
+/// Exposant HDR d'un alpha de dôme (0..1), comme le shader `SkyDome` : 2^(16 a − 8).
+pub fn dome_alpha_scale(a: f32) -> f32 {
+    2f32.powf(16.0 * a - 8.0)
+}
 
 /// Côté d'une table d'étalonnage du jeu (`colorkey`) : 16 tranches de 16 × 16.
 pub const LUT_SIZE: usize = 16;
@@ -902,7 +897,7 @@ fn blend_domes(a: &dds::Image, b: &dds::Image, t: f32) -> Result<dds::Image> {
 
 /// Lit le ciel d'une carte à une heure donnée (ciel d'Indar si la carte n'a pas le sien).
 pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
-    let (xml, offset, [night_dome, night_horizon, night_astres]) = sky_xml(game, zone).with_context(|| format!("pas de ciel pour {zone}"))?;
+    let (xml, offset, [night_dome, night_astres]) = sky_xml(game, zone).with_context(|| format!("pas de ciel pour {zone}"))?;
     let hour = (hour + offset).rem_euclid(24.0);
     let noon = (DEFAULT_HOUR + offset).rem_euclid(24.0);
     let schedule = dome_schedule(&xml);
@@ -972,17 +967,16 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     meshes.retain(|m| loaded(&m.texture));
     let mut clouds = clouds.filter(|c| loaded(&c.texture));
     let grading = grading_at(game, &xml, hour);
-    // ciel de nuit assombri : dôme et son horizon (brouillard), nuages ; astres à part
+    // ciel de nuit assombri : nuages et air éclairé ; astres à part (le dôme, par son alpha)
     let k = night_sky_scale(&xml, hour, noon, night_dome);
     let ks = night_sky_scale(&xml, hour, noon, night_astres);
-    let horizon_lift = night_sky_scale(&xml, hour, noon, night_horizon) / k.max(1e-4);
     for s in &mut satellites {
         s.color = s.color.map(|c| c * ks);
     }
     if let Some(c) = &mut clouds {
         c.color = c.color.map(|v| v * k);
     }
-    let dome_exposure = dome_exposure_with_noon(&xml, hour, noon) * k;
+    let dome_exposure = dome_exposure_at(&xml, hour);
     let probe_s = section(&xml, "Probe");
     let probe = tags(probe_s, "ColorMap")
         .first()
@@ -1000,7 +994,6 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         dome_exposure,
         night_air: k,
         lamp_night: lamp_night(&xml, hour, noon),
-        horizon_lift,
         probe,
         meshes,
         mesh_opacity,
@@ -1075,14 +1068,14 @@ fn parse_wind(xml: &str) -> Option<[f32; 3]> {
 
 /// Fichier de ciel d'une carte, son décalage horaire et sa luminosité de nuit (voir
 /// [`LIVE_SKIES`]) ; ciel d'Indar si la carte n'a pas le sien.
-fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 3])> {
+fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
     let text = |d: Vec<u8>| String::from_utf8_lossy(&d).into_owned();
     let valid = |x: &String| !dome_schedule(x).is_empty();
     let live = LIVE_SKIES.iter().filter(|l| l.zone.eq_ignore_ascii_case(zone)).find_map(|l| {
         let e = game.index.entries.get(&l.hash)?;
-        Some((text(game.index.read_entry(e).ok()?), l.offset, [l.night_dome, l.night_horizon, l.night_astres])).filter(|(x, ..)| valid(x))
+        Some((text(game.index.read_entry(e).ok()?), l.offset, [l.night_dome, l.night_astres])).filter(|(x, ..)| valid(x))
     });
-    let named = |z: &str| game.read(&format!("sky_{z}.xml")).ok().map(text).filter(valid).map(|x| (x, 0.0, [1.0; 3]));
+    let named = |z: &str| game.read(&format!("sky_{z}.xml")).ok().map(text).filter(valid).map(|x| (x, 0.0, [1.0; 2]));
     live.or_else(|| named(zone)).or_else(|| named(FALLBACK_ZONE))
 }
 
@@ -1125,17 +1118,14 @@ mod tests {
         assert_eq!(dome_lerp(&s, 24.0 + 13.0), dome_lerp(&s, 13.0));
         assert_eq!(dome_lerp(&[], 12.0), None);
         // EvComp interpolé : 21 h → +2 IL ; 14 h (entre 7 h, −2, et 21 h, +2) → 0 IL
-        assert!((dome_exposure_at(XML, 21.0) - 2f32.powf(2.0 - DOME_EV_REFERENCE)).abs() < 1e-4);
-        assert!((dome_exposure_at(XML, 14.0) - 2f32.powf(-DOME_EV_REFERENCE)).abs() < 1e-4);
-        assert_eq!(dome_exposure_at("<Sky/>", 12.0), 1.0);
-        // ciel décalé (Amerish live) : le midi du studio est pris à une autre heure du fichier
-        let shifted = r#"<Dome><Texture Time="1:00" File="a.tga" EvComp="4.2"/><Texture Time="13:00" File="b.tga" EvComp="0"/></Dome>"#;
-        assert!((dome_exposure_with_noon(shifted, 1.0, 1.0) - 2f32.powf(1.2 - DOME_EV_REFERENCE)).abs() < 1e-4);
-        assert!((dome_exposure_with_noon(shifted, 13.0, 1.0) - 2f32.powf(-3.0 - DOME_EV_REFERENCE)).abs() < 1e-4);
-        // échelle d'Esamir (5,5 IL à 13 h) : ramenée à celle d'Indar, écarts entre heures gardés
-        let esamir = r#"<Dome><Texture Time="0:00" EvComp="2"/><Texture Time="13:00" EvComp="5.5"/></Dome>"#;
-        assert!((dome_exposure_at(esamir, 13.0) - 2f32.powf(1.2 - DOME_EV_REFERENCE)).abs() < 1e-4);
-        assert!((dome_exposure_at(esamir, 0.0) - 2f32.powf(1.2 - 3.5 - DOME_EV_REFERENCE)).abs() < 1e-4);
+        let base = -DOME_EV_REFERENCE - DOME_ALPHA_REFERENCE;
+        assert!((dome_exposure_at(XML, 21.0) - 2f32.powf(2.0 + base)).abs() < 1e-4);
+        assert!((dome_exposure_at(XML, 14.0) - 2f32.powf(base)).abs() < 1e-4);
+        assert!((dome_exposure_at("<Sky/>", 12.0) - 2f32.powf(base)).abs() < 1e-6);
+        // le dôme de midi d'Indar (alpha 186, EvComp 1,2) garde ×1,23 = 2^(1,2 − 0,9)
+        let noon = dome_alpha_scale(186.0 / 255.0) * 2f32.powf(1.2 + base);
+        assert!((noon - 2f32.powf(0.3)).abs() < 1e-4, "{noon}");
+        assert!((dome_alpha_scale(0.5) - 1.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1205,9 +1195,6 @@ mod tests {
         let dusk = night_sky_scale(xml, 6.0, 0.0, 0.1);
         assert!((dusk - (0.1 + 0.9 * 0.5)).abs() < 1e-4, "{dusk}");
         assert_eq!(night_sky_scale(xml, 12.0, 0.0, 1.0), 1.0);
-        // horizon moins assombri que le zénith la nuit, identique le jour
-        let lift = |h: f32| night_sky_scale(xml, h, 0.0, 0.5) / night_sky_scale(xml, h, 0.0, 0.1);
-        assert!((lift(12.0) - 5.0).abs() < 1e-4 && (lift(0.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]

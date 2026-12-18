@@ -499,24 +499,24 @@ fn dome_direction(u: f32, v: f32) -> [f32; 3] {
 /// Ambiance d'une carte, d'après son ciel à l'heure choisie (repris de PlanetSideLocal) : le dôme
 /// et son auréole, le relief lointain du continent (`<Probe>` du ciel) éclairé par le soleil et
 /// ce dôme, et la brume. Dans les unités du studio (1 = plein soleil), avec le dôme tel que le
-/// studio l'affiche : l'exposant HDR de son alpha n'est pas lu. Même repère que les autres
+/// studio l'affiche (exposant HDR de son alpha compris). Même repère que les autres
 /// panoramas (u = 0,5 vers +Z).
 pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap {
     let (w, h) = (SKY_W, SKY_H);
     let mut pano = match sky.image.to_rgba() {
         Ok(i) => Pano::from_image(&i).resized(w, h),
-        Err(_) => Pano { w, h, px: vec![[0.5, 0.6, 0.8, 1.0]; w * h] },
+        // (alpha du dôme de midi d'Indar : exposant de référence)
+        Err(_) => Pano { w, h, px: vec![[0.5, 0.6, 0.8, 186.0 / 255.0]; w * h] },
     };
     let aureole = sky.aureole().zip(sky.sun.as_ref());
     for y in 0..h {
         for x in 0..w {
             let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-            // comme `dome_exposure` et `horizon_lift` de `render.rs`
-            let t = (d[1].max(0.0) / 0.6).min(1.0);
-            let lift = sky.horizon_lift + (1.0 - sky.horizon_lift) * t * t * (3.0 - 2.0 * t);
+            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp`
             let px = &mut pano.px[y * w + x];
+            let k = crate::sky::dome_alpha_scale(px[3]) * sky.dome_exposure;
             for c in px.iter_mut().take(3) {
-                *c *= sky.dome_exposure * lift;
+                *c *= k;
             }
             if let Some(((tail, core), s)) = &aureole {
                 // (hauteur bornée à 1°, comme le disque)

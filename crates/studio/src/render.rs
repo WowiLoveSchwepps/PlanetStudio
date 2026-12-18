@@ -46,8 +46,7 @@ struct Globals {
     // `g_fogFloor` (y du studio)
     fog: vec4<f32>,
     // x distance où le brouillard cesse de s'épaissir (m, milieu de `FadeRange`), y et z distances
-    // où le décor se fond dans le ciel ; w : le dôme près de l'horizon, relativement au zénith
-    // (nuit d'Amerish ; 0 ou 1 : tel quel)
+    // où le décor se fond dans le ciel ; w inutilisé
     fog2: vec4<f32>,
     // `g_fogColor` (rgb, 0..1)
     fog_color: vec4<f32>,
@@ -111,7 +110,10 @@ struct Globals {
 // du soleil. La texture boucle en u (cap négatif : u négatif).
 fn sky_color(d: vec3<f32>) -> vec3<f32> {
     let uv = vec2<f32>(atan2(d.x, d.z) / 6.2831853, acos(clamp(d.y, -1.0, 1.0)) / 3.1415927);
-    let dome = textureSampleLevel(t_sky, s_env, uv, 0.0).rgb * dome_exposure() * horizon_lift(d.y);
+    let t = textureSampleLevel(t_sky, s_env, uv, 0.0);
+    // ciel de la carte : exposant HDR de l'alpha, 2^(16 a − 8), comme le shader `SkyDome` du jeu
+    let hdr = select(1.0, exp2(16.0 * t.a - 8.0), g.skyp.w > 0.0);
+    let dome = t.rgb * hdr * dome_exposure();
     return (dome + sun_aureole(d)) * g.quality.y;
 }
 
@@ -176,14 +178,7 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
     return acc;
 }
 
-// la nuit sur Amerish, le bas du ciel reste plus clair que le zénith (lueur sarcelle au-dessus
-// des crêtes) : facteur `fog2.w` à l'horizon, 1 à partir d'environ 37° de hauteur
-fn horizon_lift(y: f32) -> f32 {
-    let l = select(1.0, g.fog2.w, g.fog2.w > 0.0);
-    return mix(l, 1.0, smoothstep(0.0, 0.6, max(y, 0.0)));
-}
-
-// luminosité du dôme à l'heure du ciel (`EvComp` du jeu) ; 1 sans ciel de carte
+// luminosité du dôme à l'heure du ciel (`EvComp` du jeu, hors alpha) ; 1 sans ciel de carte
 fn dome_exposure() -> f32 {
     return select(1.0, g.skyp.w, g.skyp.w > 0.0);
 }
@@ -2984,8 +2979,6 @@ pub struct Renderer {
     night_air: f32,
     /// part de nuit de l'heure, pour les lumières d'effets (`sky::Sky::lamp_night`)
     lamp_night: f32,
-    /// dôme près de l'horizon relativement au zénith (`sky::Sky::horizon_lift`)
-    horizon_lift: f32,
     /// force des rayons du soleil (0 = coupés)
     pub sun_rays: f32,
     /// hauteur du jeu ramenée à y = 0 (le plancher du brouillard est en mètres du jeu)
@@ -3734,7 +3727,6 @@ impl Renderer {
             dome_exposure: 1.0,
             night_air: 1.0,
             lamp_night: 0.0,
-            horizon_lift: 1.0,
             sun_rays: 1.0,
             decor_ground: 0.0,
             decor_center: [0.0; 2],
@@ -4116,7 +4108,6 @@ impl Renderer {
         self.dome_exposure = sky.map_or(1.0, |s| s.dome_exposure);
         self.night_air = sky.map_or(1.0, |s| s.night_air);
         self.lamp_night = sky.map_or(0.0, |s| s.lamp_night);
-        self.horizon_lift = sky.map_or(1.0, |s| s.horizon_lift);
         // exposition et étalonnage du jeu à l'heure du ciel (servent si l'ambiance les demande)
         let grading = sky.and_then(|s| s.grading.as_ref());
         let luts = grading.and_then(|g| g.luts.as_ref());
@@ -5572,9 +5563,9 @@ impl Renderer {
                     // le décor doit avoir disparu avant le bord du terrain chargé
                     let far = f.fade[1].min(self.decor_reach - 100.0).max(200.0);
                     let near = f.fade[0].min(far - 300.0).max(0.0);
-                    [(f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5, near, far, self.horizon_lift]
+                    [(f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5, near, far, 0.0]
                 }
-                None => [0.0, 0.0, 0.0, self.horizon_lift],
+                None => [0.0; 4],
             },
             fog_color: match fog {
                 Some(f) => [f.color[0], f.color[1], f.color[2], 0.0],
@@ -5610,7 +5601,7 @@ impl Renderer {
                 flag(draw_sky && self.aureole.is_some()),
                 self.post_settings.white_point / crate::sky::SUN_REFERENCE,
                 self.ground_saturation,
-                if draw_sky { self.dome_exposure.max(1e-3) } else { 0.0 },
+                if draw_sky { self.dome_exposure.max(1e-6) } else { 0.0 },
             ],
             glow: self.aureole.map_or([0.0; 4], |([r, g, b], _)| [r, g, b, crate::sky::GLARE[1]]),
             glow_core: self.aureole.map_or([0.0; 4], |(_, [r, g, b])| [r, g, b, crate::sky::GLARE[2]]),

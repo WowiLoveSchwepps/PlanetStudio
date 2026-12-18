@@ -944,9 +944,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   Le brouillard suit le shader `fog` du jeu, désassemblé pour PlanetSideLocal : sa couleur vient
   d'une sonde du ciel (dôme, relief `<Probe>`, brume elle-même, voir `environment::from_sky`) et
   du soleil diffusé. Ce shader ne lit ni `Range` ni le voile `<Haze>` de `<Post>` : le studio ne
-  s'en sert plus. Une différence avec le jeu : l'alpha des dômes, un exposant HDR
-  (`2^(16 a − 8)`), n'est pas appliqué. Le ciel garde la luminosité de sa texture : plus
-  sombre qu'en jeu à midi sur Indar, Amerish et Hossin, plus claire la nuit.
+  s'en sert plus.
   La section `<Post>` donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
   du jeu » (post-traitement) :
   - `<Exposure WhitePoint>` : 11,3 en plein jour sur Indar, 4,8 à l'aube et au coucher, 4,5 la
@@ -970,15 +968,16 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   du post-traitement, avec les valeurs d'Indar (les mêmes sur tous les continents, à l'intensité
   près), sans lire le fichier.
   `<Dome>` donne aussi, par clé, une correction d'exposition du dôme (`EvComp`) : −2 IL à 7 h,
-  +1,2 IL à 13 h, +2 IL à 21 h sur Indar. Le studio l'interpole entre les clés et l'applique au
-  dôme, à son horizon (brouillard, voile) et à ses reflets, relativement à 0,9 IL (ciel de midi
-  ×1,23, du coucher ×2,1) : sans elle, le ciel du coucher (`sky_Indar_Dome_1600.tga`) restait
-  violet sombre. Esamir et Nexus ont une autre échelle (5,5 et 4,3 IL à 13 h, pour des dômes
-  pas plus sombres que celui d'Indar) : prise telle quelle, elle rendait le ciel d'Esamir 24 fois
-  plus lumineux et noyait le décor dans un brouillard blanc. Le studio décale l'échelle de ces
-  cartes pour que leur `EvComp` de 13 h vaille celui d'Indar (1,2), en gardant les écarts entre
-  heures. Le jeu fond sans doute les dômes l'un dans l'autre ; le studio passe d'un dôme
-  au suivant à l'heure de la clé (à 20 h 45 sur Indar, encore le dôme bleu de midi).
+  +1,2 IL à 13 h, +2 IL à 21 h sur Indar. Comme le shader `SkyDome` du jeu, le studio éclaire
+  chaque texel du dôme de 2^(16 a − 8 + `EvComp`), où `a` est l'alpha de la texture, un exposant
+  HDR propre à chaque dôme : +3,7 IL pour le midi d'Indar, +4,2 IL pour le jour d'Amerish,
+  +2,8 IL pour celui de Hossin, −2,3 IL pour la nuit d'Indar, jusqu'à −5 IL pour les nuits
+  d'Amerish et d'Esamir. C'est cet alpha qui assombrit la nuit et qui met Esamir et Nexus
+  (`EvComp` de 5,5 et 4,3 IL à 13 h, pour un alpha bas) à la même échelle que les autres cartes.
+  Le tout s'applique au dôme, à son horizon (brouillard, voile), à ses reflets et à la lumière
+  ambiante du ciel, relativement à un midi d'Indar inchangé (×1,23 : 0,9 IL sous l'`EvComp`, calé
+  sur des captures du jeu). Le jeu fond les dômes l'un dans l'autre, alpha compris ; le studio
+  aussi.
   `<Includes>` cite deux fichiers partagés entre cartes (Hossin, Oshur, le tutoriel et la VR
   reprennent les étoiles d'Indar ; Amerish, Esamir, Koltyr et Nexus ont les leurs) :
   - `<carte>_starfield.xml`, `<Satellites>` : chaque astre est un carré texturé (case `UVs` d'un

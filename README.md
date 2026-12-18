@@ -930,9 +930,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   The fog follows the game's `fog` shader, disassembled for PlanetSideLocal: its color comes from a
   sky probe (dome, `<Probe>` relief, the haze itself, see `environment::from_sky`) and from the
   scattered sun. That shader reads neither `Range` nor the `<Haze>` veil of `<Post>`: the studio no
-  longer uses them. One difference with the game: the domes' alpha, an HDR exponent
-  (`2^(16 a − 8)`), is not applied. The sky keeps its texture's brightness: darker than in the game
-  at noon on Indar, Amerish and Hossin, brighter at night.
+  longer uses them.
   The `<Post>` section gives the exposure and color grading, which the studio applies with "Game
   color grading" (post-processing):
   - `<Exposure WhitePoint>`: 11.3 in full day on Indar, 4.8 at dawn and sunset, 4.5 at night. As in
@@ -954,14 +952,15 @@ crates/studio       the editor (eframe/egui + wgpu)
   reproduced by the "Lens dirt" post-processing setting, with Indar's values (the same on every
   continent, apart from the intensity), without reading the file.
   `<Dome>` also gives, per key, a dome exposure correction (`EvComp`): −2 EV at 7:00, +1.2 EV at
-  13:00, +2 EV at 21:00 on Indar. The studio interpolates it between keys and applies it to the
-  dome, its horizon (fog, veil) and its reflections, relative to 0.9 EV (noon sky ×1.23, sunset sky
-  ×2.1): without it, the sunset sky (`sky_Indar_Dome_1600.tga`) stayed dark purple. Esamir and Nexus
-  use another scale (5.5 and 4.3 EV at 13:00, for domes no darker than Indar's): taken as is, it
-  made Esamir's sky 24 times brighter and drowned the scenery in white fog. The studio shifts these
-  maps' scale so that their 13:00 `EvComp` equals Indar's (1.2), keeping the gaps between hours.
-  The game probably cross-fades the domes; the studio switches from one dome to the next at the
-  key's hour (at 20:45 on Indar, still the blue noon dome).
+  13:00, +2 EV at 21:00 on Indar. Like the game's `SkyDome` shader, the studio scales each dome
+  texel by 2^(16 a − 8 + `EvComp`), where `a` is the texture's alpha, an HDR exponent specific to
+  each dome: +3.7 EV for Indar's noon, +4.2 EV for Amerish's day, +2.8 EV for Hossin's, −2.3 EV for
+  Indar's night, down to −5 EV for the Amerish and Esamir nights. This alpha is what darkens the
+  night and puts Esamir and Nexus (`EvComp` of 5.5 and 4.3 EV at 13:00, for a low alpha) on the
+  same scale as the other maps. It applies to the dome, its horizon (fog, veil), its reflections
+  and the sky's ambient light, relative to an unchanged Indar noon (×1.23: 0.9 EV under the
+  `EvComp`, matched to game captures). The game cross-fades the domes, alpha included; so does
+  the studio.
   `<Includes>` cites two files shared between maps (Hossin, Oshur, the tutorial and VR reuse
   Indar's stars; Amerish, Esamir, Koltyr and Nexus have their own):
   - `<map>_starfield.xml`, `<Satellites>`: each celestial body is a textured square (a `UVs` cell
