@@ -18,7 +18,7 @@ pub mod terrain;
 pub mod tga;
 pub mod zone;
 
-pub use model::{slot, Mesh, Model, TerrainEco, Vertex};
+pub use model::{slot, Mesh, Model, TerrainEco, Vertex, FORCEFIELD_DISTORTION_TEXTURE};
 pub use pack::AssetIndex;
 pub use skeleton::{Skeleton, Transform};
 

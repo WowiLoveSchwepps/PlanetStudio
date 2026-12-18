@@ -11,10 +11,44 @@
 // mêlé à la texture `Color` éventuelle, remplacé par la couche large au contact du décor, voilé par
 // le brouillard, puis × 2^(8 alpha − 4) : une radiance, divisée par le point blanc. S'y ajoute
 // `ForceFieldOpacity` × `ShieldColor`, directement en unités de l'image. Le jeu ajoute cette lumière
-// au décor quand `ForceFieldAdditive` (`mat.detail.w`), sinon il le voile. Non repris : la distorsion
-// du décor vu à travers et l'atténuation du contact selon le plan lointain du jeu (inconnu).
+// au décor quand `ForceFieldAdditive` (`mat.detail.w`), sinon il le voile. Le décor vu à travers est
+// déformé (`ff_distortion`). Non repris : l'atténuation du contact selon le plan lointain du jeu
+// (inconnu).
 
 @group(3) @binding(0) var t_fdepth: __DEPTH_TYPE__;
+// copie de la scène dessinée avant l'eau ou les champs de force (sans anticrénelage), relue décalée
+@group(3) @binding(1) var t_fscene: texture_2d<f32>;
+
+// Écart de couleur quand on relit la scène décalée de `px` pixels (réfraction de l'eau, distorsion
+// des champs de force) : à ajouter, × la part du décor qui reste visible, à ce qui est déjà
+// dessiné. Le point décalé doit être derrière la surface (pas un objet devant elle), sinon rien.
+fn screen_shift(clip: vec4<f32>, px: vec2<f32>) -> vec3<f32> {
+    let res = vec2<f32>(textureDimensions(t_fscene));
+    let here = clamp(clip.xy, vec2<f32>(0.5), res - 0.5);
+    let q = clamp(here + px, vec2<f32>(0.5), res - 0.5);
+    if (textureLoad(t_fdepth, vec2<i32>(q), 0) >= clip.z) { return vec3<f32>(0.0); }
+    return textureSampleLevel(t_fscene, s_noise3, q / res, 0.0).rgb - textureSampleLevel(t_fscene, s_noise3, here / res, 0.0).rgb;
+}
+
+// Distorsion des champs de force (shaders `ForceFieldDistortion` et `_planar` du jeu, désassemblés) :
+// `noise.dds` lue deux fois sur les UV, défilant de `NoiseSpeed` × (0, `DistortionSpeedV`) et ×
+// (`DistortionSpeedU`, 0) par seconde : (a − 0,5) · `DistortionScaleV` + (b − 0,5) ·
+// `DistortionScaleU`, éteint vers 100 m, écrit comme direction × sin(longueur · π / 2) ×
+// `FadeModelMaterial` × le reflet rasant `f` (nul face à la caméra) dans le tampon de distorsion,
+// relu comme pour l'eau (`water_refraction`) : × 2 × diagonale / 16 pixels. Rend le décalage en
+// pixels.
+fn ff_distortion(i: VOut, z: f32, f: f32) -> vec2<f32> {
+    let k = mat.eco_layer[4];
+    let ns = mat.eco_layer[0].x;
+    let t = g.quality2.w;
+    let a = textureSample(t_dsel, s_main, i.uv + vec2<f32>(0.0, ns * k.y * t)).rg;
+    let b = textureSample(t_dsel, s_main, i.uv + vec2<f32>(ns * k.x * t, 0.0)).rg;
+    let off = ((a - 0.5) * k.w + (b - 0.5) * k.z) * clamp((100.0 - z) * 0.01, 0.0, 1.0);
+    let l = length(off);
+    if (l <= 0.0) { return vec2<f32>(0.0); }
+    let res = vec2<f32>(textureDimensions(t_fscene));
+    return -off / l * sin(l * 1.5707963) * mat.eco_layer[2].x * f * (2.0 * length(res) / 16.0);
+}
 
 // (le jeu lit le bruit sans mips : niveau 0)
 fn ff_ridge(a: vec3<f32>, b: vec3<f32>) -> f32 {
@@ -134,5 +168,10 @@ fn fs_field(i: VOut) -> @location(0) vec4<f32> {
     let out_rgb = rgb * exp2(a * 8.0 - 4.0) * clamp(wp * (1.0 - k1.w), 0.0, 1.0) / 12.0 + op * c * g.skyp.y;
     // mélange du jeu : SRCALPHA et ONE (additif) ou INVSRCALPHA, ici en prémultiplié
     let cover = select(out_a, 0.0, mat.detail.w > 0.5);
-    return vec4<f32>(out_rgb * out_a * g.quality.y, cover);
+    // décor vu à travers, déformé
+    var shift = vec3<f32>(0.0);
+    if (mat.eco_layer[3].w > 0.5) {
+        shift = screen_shift(i.clip, ff_distortion(i, z, f)) * (1.0 - cover);
+    }
+    return vec4<f32>(out_rgb * out_a * g.quality.y + shift, cover);
 }

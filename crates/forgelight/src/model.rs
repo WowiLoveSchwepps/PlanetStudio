@@ -79,6 +79,11 @@ pub mod slot {
 /// bouclier, donnée par la palette de l'acteur (TR : rouge, NC : bleu, VS : violet).
 pub const FORCEFIELD_COLOR: u32 = -1_823_134_255i32 as u32;
 
+/// Texture de la distorsion des champs de force (`ForceFieldDistortion`) : valeur par défaut de
+/// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux.
+pub const FORCEFIELD_DISTORTION_TEXTURE: &str = "noise.dds";
+static FORCEFIELD_NOISE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| FORCEFIELD_DISTORTION_TEXTURE.to_string());
+
 fn is_forcefield_material(definition: &str) -> bool {
     let m = definition.to_ascii_lowercase();
     m.starts_with("forcefield") || m == "additiveglow"
@@ -159,6 +164,7 @@ impl Mesh {
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
             .chain(self.water_textures())
             .chain(self.glow_textures().into_iter().flatten())
+            .chain((self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
     }
 
     /// Eau : textures de ses emplacements (rides, tourbillons, mousse, algues), sans les

@@ -547,8 +547,9 @@ son empreinte.
   - **Boucliers** : les dômes des portails de distorsion et des bases (`ForceField`) ont leurs
     éclairs animés et leur halo là où ils touchent le décor, les portes IFF leur vitre teintée à la
     couleur de la faction (`ForceField_planar`), comme dans les shaders du jeu. Le bouclier du stand
-    de tir de la VR et le faisceau des antennes d'Esamir (`AdditiveGlow`) aussi. Ils bougent avec la
-    timeline, et les acteurs ajoutés à la scène ont le même rendu.
+    de tir de la VR et le faisceau des antennes d'Esamir (`AdditiveGlow`) aussi. Le décor vu à
+    travers les boucliers ondule (**distorsion**), surtout sur leurs bords rasants. Ils bougent avec
+    la timeline, et les acteurs ajoutés à la scène ont le même rendu.
   - Le décor se masque ou se retire depuis le menu, et il est enregistré dans le projet.
   - **Particules d'ambiance** (menu Décor > Particules) : feuilles vertes qui tombent en
     tournoyant sur Hossin, vent de sable sur Indar (nuages de poussière au ras du sol, grains
@@ -1215,6 +1216,16 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
   fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
   la profondeur, dans une passe à part.
+- **Distorsion des boucliers** (`ff_distortion`, shaders `ForceFieldDistortion` et `_planar` du
+  jeu) : la texture `DistortionTexture` n'est pas dans les matériaux ; l'en-tête de l'effet donne
+  sa valeur par défaut, `noise` (`noise.dds`, bruit 64×64). Elle est lue deux fois sur les UV,
+  défilant de `NoiseSpeed` × `DistortionSpeedV` et × `DistortionSpeedU` par seconde :
+  (a − 0,5) · `DistortionScaleV` + (b − 0,5) · `DistortionScaleU`, éteint vers 100 m, ×
+  `FadeModelMaterial` × le reflet rasant (nul face à la caméra, fort sur les bords et la face
+  arrière des dômes). Le décalage passe par le même tampon que la réfraction de l'eau, et le studio
+  le traite de même : copie de la scène (eau comprise) avant les boucliers, relue décalée là où
+  le point décalé est derrière le bouclier. Jusqu'à une quinzaine de pixels avec les réglages par
+  défaut (portes IFF) ; certains boucliers en ont 0 (bouclier parapluie).
 - **Panneaux `Glow`** (`glow_bands` dans `render.rs`) : technique `EmissiveWith3Textures` du jeu.
   Trois textures (`Color1` à `Color3`), chacune sur son jeu d'UV, sont pesées par leur alpha, qui
   défile à part (`AScroll`n) : ce sont les impulsions. La somme se fait en valeurs sRGB, puis
@@ -1267,7 +1278,6 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   densité est la même, mais leurs places ne dépendent que du temps et de la caméra, pour que deux
   exports soient identiques. Leurs projecteurs n'ont pas d'ombre. L'effet des Auraximas n'est pas
   joué.
-- Boucliers : la distorsion du décor vu à travers n'est pas reprise.
 - Les particules d'ambiance ne lisent pas les `.xml` d'effets : leurs couches sont décrites dans
   `particles.rs`, d'après eux. L'eau ne reflète que le ciel, pas les objets ni le terrain (pas de
   réflexions en espace écran ni planaires). Les reflets des objets eux-mêmes ne viennent que de l'ambiance.
