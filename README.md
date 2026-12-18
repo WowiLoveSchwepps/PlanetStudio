@@ -327,7 +327,9 @@ publishes the archive and its checksum.
   - **Auraxium armors** (`Look001Upgrade02_Auraxium`): liquid metal as in the game, black chrome
     facing the camera, flames in the faction's colors on the edges (TR red, NC blue and gold, VS
     purple and turquoise), marbled and embossed, rippling with the timeline (the game shader's
-    high-quality version).
+    high-quality version). Auraxium weapons (`Weapon_*_Auraxium`), with their own settings, and
+    the vehicles' Auraxium trims (`*_Attachment_LitTrim*_Auraxium`: Prowler, Sunderer, Galaxy,
+    quad…) get the same metal. The ribs of the Biolab domes are gold.
 
   Relief and lights can be turned off in the Graphics quality window (and in capture mode with
   `--no-relief` and `--no-emissive`; `--emissive 1.5` sets their intensity).
@@ -852,7 +854,16 @@ crates/studio       the editor (eframe/egui + wgpu)
     `auEmissiveSlope`). That emissive keeps the table's color, nearly black where it lights up: the
     studio's hue boost for LEDs is not applied there (it turned the armor bright red, blue or
     purple, with the table's compression blocks showing as stair steps). The decal stays on top. No
-    armor changes the effect's default values.
+    armor changes the effect's default values; Auraxium weapons (same `AuraxiumCharacter`
+    material) each set some (`auEmissiveScale`, `auEmissiveSlope`, `auBumpClean`…), read by name.
+  - **Vehicle Auraxium trims**: two other game effects do the same computation, with the same
+    settings and defaults; only the share of the surface covered changes. `Auraxium.efb`
+    (`AuraxiumRigid` and `AuraxiumSkinned` materials: Prowler, Sunderer, Liberator, Magrider…)
+    covers the whole piece, with no base color. The `AuraxiumOpaque` technique of `Vehicle.efb`
+    (`AuraxiumVehicle` and `AuraxiumVehicleRigid`: Galaxy, Lightning, quad…) takes the relief's B
+    channel remapped from 0.5..1 to 0..1, without its lowest 10 %. The Biolab dome
+    (`FacilityBioLab_Shield2_LOD0.dme`, material 0, `AuraxiumRigid`) has `gold.dds` as its table,
+    a single gold color with alpha 1: its ribs are shiny gold metal, with no emissive.
 
 - **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
   `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss
@@ -915,14 +926,6 @@ crates/studio       the editor (eframe/egui + wgpu)
   (`Shared_MetalSurface_*_C.dds`); color, relief and gloss are therefore taken from their slot
   (same hashes as the characters) before guessing from the name. Scenery textures are capped at
   1,024 px (higher mips ignored).
-- **Forced palettes** (`PALETTE_OVERRIDES` in `forgelight/src/lib.rs`): PlanetStudio reads the
-  materials embedded in the `.dme` and ignores the `.adr`'s `paletteName`. A table replaces the
-  textures of some materials with those of a `.dma`, keeping their definition (and so the vertex
-  layout). Only case: the ribs of the Biolab dome (`FacilityBioLab_Shield2_LOD0.dme`, material 0).
-  The game dresses them in Auraxium (`gold.dds`, `Auraxium.efb` shader), which gives matte yellow
-  stripes without that shader. The older `Shield2_LOD0.dma` palette is used instead, in the
-  buildings' grey metal (`FacilityBuildings_C/N/S`). Its hull is not taken over: the inner texture
-  makes turquoise patches there.
 - **Biolab scenery** (`forgelight/src/lib.rs`, `load_dme`): several models kept Esamir's snowy
   textures (alias variant "Default1", probably a leftover from Auraxmas: there is a
   `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Outside Esamir, an `Esamir_*` color whose relief belongs to
@@ -1249,8 +1252,9 @@ crates/studio       the editor (eframe/egui + wgpu)
 ## Current limitations and next steps
 
 - Skins: `Helmet_NC_Male_All_Look013` is in the list but its mesh (`_LOD0.dme`) does not exist in
-  the archives; choosing it shows an error. Auraxium weapons and objects (`Model_Rigid_Auraxium_*`,
-  `Model.efb` effect) still lack their shader. In the inspector, only the first armor piece and
+  the archives; choosing it shows an error. The Auraxium rocket launcher
+  (`Weapon_Common_RocketLauncher001_Auraxium`, `Model_RigidSkinned_2Overlay` material with an
+  `Auraxium_4.dds` table) keeps the look of an ordinary model. In the inspector, only the first armor piece and
   the first helmet merged onto the body are replaced (a soldier assembled by hand with two armors
   keeps the second one).
 - Rendering stays simplified: a single sun (no point lights), plus the ambiance. The background is

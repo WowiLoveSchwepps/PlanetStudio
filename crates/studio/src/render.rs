@@ -1083,7 +1083,10 @@ fn shade(i: VOut) -> vec4<f32> {
         let at_b = textureSampleBias(t_overlay, s_tex, aur_uv(p + bv / 64.0, base_uv, lsz, at), bias).a;
         let gb = (tv * (at_t - aur_l.a) + bv * (at_b - aur_l.a)) * ak4.z * 32.0 * g.flags.x + vec3<f32>(0.0, 0.0, 1.0);
         aur_n = normalize(gb.x * tw + gb.y * bw + gb.z * n0w);
-        aur_k = tn.b;
+        // part couverte : canal B du relief (armures, armes), toute la pièce (garnitures
+        // `Auraxium.efb`), ou B ramené de 0,5..1 à 0..1, sans ses 10 % les plus bas (`Vehicle.efb`)
+        let veh_k = max(clamp(tn.b * 2.0 - 1.0, 0.0, 1.0) - 0.1, 0.0) / 0.9;
+        aur_k = select(select(veh_k, 1.0, ak4.w < 1.5), tn.b, ak4.w < 0.5);
         base = mix(base, aur_l.rgb, aur_k);
         emis_base = mix(emis_base, aur_l.rgb, aur_k);
     }
@@ -2904,13 +2907,17 @@ fn water_slot(m: &forgelight::Mesh, slot: u32) -> Option<String> {
     m.water_slot(slot).map(|t| t.to_ascii_lowercase())
 }
 
-/// Réglages des armures Auraxium (technique `AuraxiumOpaque` de `Character.efb`), aux défauts de
-/// l'effet quand le matériau ne les donne pas (aucune armure du jeu n'en donne) : direction avant
+/// Réglages des matériaux Auraxium (technique `AuraxiumOpaque` de `Character.efb`), aux défauts de
+/// l'effet quand le matériau ne les donne pas (aucune armure n'en donne, les armes si) : direction avant
 /// du modèle (`Forward`, codée en couleur : (0,5 ; 0,5 ; 1) = +Z), `auNoiseDriftSpeed` ;
 /// `auNoiseBoilSpeed`, `auColorShiftStrength`, `auBlackShiftStrength`, `auBumpClean` ;
 /// `auMetallicMin`, `auMetallicMax`, `auSmoothnessMin`, `auSmoothnessMax` ; `auDielectricMin`,
 /// `auDielectricMax`, `auEmissiveScale`, `auEmissiveSlope` ; 1, `auNoiseScale`,
-/// `auBumpStrength`, 0.
+/// `auBumpStrength`, masque. Les trois effets du jeu (`Character.efb`, `Auraxium.efb`,
+/// `Vehicle.efb`) ont les mêmes réglages et les mêmes défauts ; ils ne diffèrent que par la part
+/// de la surface couverte (le masque) : 0 armures et armes (canal B du relief), 1 toute la pièce
+/// (`AuraxiumRigid`, `AuraxiumSkinned`), 2 véhicules (B du relief ramené de 0,5..1 à 0..1, sans
+/// ses 10 % les plus bas).
 fn aur_params(m: &forgelight::Mesh) -> Option<[f32; 20]> {
     if !m.is_auraxium() {
         return None;
@@ -2939,8 +2946,20 @@ fn aur_params(m: &forgelight::Mesh) -> Option<[f32; 20]> {
         1.0,
         p("auNoiseScale", 2.0),
         p("auBumpStrength", 1.0),
-        0.0,
+        aur_mask_mode(&m.material_definition),
     ])
+}
+
+/// Masque Auraxium d'un matériau (voir [`aur_params`]).
+fn aur_mask_mode(material_definition: &str) -> f32 {
+    let d = material_definition.to_ascii_lowercase();
+    if d.starts_with("auraxiumcharacter") {
+        0.0
+    } else if d.starts_with("auraxiumvehicle") {
+        2.0
+    } else {
+        1.0
+    }
 }
 
 /// Réglages de l'eau du jeu (`Water2013`), aux défauts de l'effet quand le matériau ne les donne

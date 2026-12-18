@@ -26,16 +26,6 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 
-/// Palettes `.dma` imposées à certains matériaux d'un modèle (modèle, palette, matériaux).
-/// Dôme du Biolab : le jeu habille ses nervures (matériau 0) d'Auraxium (`gold.dds`) ; on
-/// reprend l'ancienne palette du même maillage, en métal gris des bâtiments. La coque garde
-/// ses matériaux : la texture intérieure de l'ancienne palette y fait des taches turquoise.
-const PALETTE_OVERRIDES: &[(&str, &str, &[usize])] = &[(
-    "Common_Structures_FacilityBioLab_Shield2_LOD0.dme",
-    "Common_Structures_FacilityBioLab_Shield2_LOD0.dma",
-    &[0],
-)];
-
 /// Feuillage dont la texture de couleur ne correspond pas à la géométrie : le jeu reprend celle
 /// d'un autre arbre (ici les branches enneigées d'Esamir, dont l'alpha dessine des plaques
 /// blanches), alors que la forme des feuilles est dans le canal B du `_S` et leur couleur dans
@@ -142,11 +132,6 @@ impl GameData {
             if let Err(e) = self.read(pal).and_then(|d| dme.apply_palette(&d, &all, same_layout)) {
                 palette_warning = Some(format!("palette {pal} ignorée : {e:#}"));
             }
-        }
-        if let Some((_, dma, only)) = PALETTE_OVERRIDES.iter().find(|(m, _, _)| m.eq_ignore_ascii_case(name)) {
-            let pal = self.read(dma)?;
-            // (le matériau du modèle reste : l'ancienne palette n'en donne que les textures)
-            dme.apply_palette(&pal, only, |_, _| false).with_context(|| format!("palette {dma}"))?;
         }
         let mut model = Model::from_dme(name, &dme, &self.materials)?;
         model.warnings.extend(palette_warning);
