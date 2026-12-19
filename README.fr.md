@@ -489,6 +489,8 @@ son empreinte.
     nuages du jeu (cumulus et stratus animés, éclairés par le soleil, liseré clair à contre-jour).
     Esamir a son **aurore** la nuit, avec les maillages et le shader du jeu. Le disque du soleil suit la lumière du studio : il reste là où sont
     les ombres, même avec un soleil réglé à la main ou animé. Les nuages défilent avec la timeline.
+    Comme dans le jeu, les cumulus font de l'**ombre au sol** : leurs taches passent sur le décor
+    et les personnages, plus ou moins sombres selon la carte et l'heure.
 
   ![Ciel d'Esamir à 7 h, 13 h et 23 h](docs/ciel_esamir.png) ![Ciel d'Indar à 7 h, 13 h et 23 h](docs/ciel_indar.png)
   - Avec « Le soleil suit l'heure » (coché par défaut), l'heure règle aussi le soleil comme dans
@@ -1045,6 +1047,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     la lit en bicubique (sinon le contraste fait ressortir la grille de ses pixels, très
     agrandis), et éclaire les nuages par le soleil courant. `SilverLining` et les réglages
     d'animation interne (`CumulusAnimation*`) ne sont pas repris.
+    `ShadowAlpha` règle l'opacité de leur ombre au sol (`g_cloudShadowAlphaPower` du shader
+    `globalLight`, dans sa variante `HighQualityLighting`) : 0,6 à 0,7 sur Indar, 0,4 sur Amerish,
+    nulle la nuit sur Esamir. Le jeu remonte du point éclairé vers le soleil jusqu'au plafond des
+    cumulus (1 000 m), y lit la densité déjà pesée (shader `CloudBlend`), la multiplie par 4 puis
+    par `ShadowAlpha`, et n'en retire que la lumière directe du soleil.
 - **Terrain (`<carte>_<a>_<b>.cnk<n>`)** : en-tête `CNK<n>`, version, taille décompressée,
   taille compressée, puis un flux compressé. Ce flux est du **LZHAM alpha 8** (2012) dans une
   enveloppe zlib : `5E D1` = méthode 14 (LZHAM), fenêtre de 2^20 octets, somme de contrôle %31

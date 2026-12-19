@@ -476,7 +476,8 @@ publishes the archive and its checksum.
     stratus, lit by the sun, with a bright rim against the light). Esamir has its **aurora** at
     night, with the game's meshes and shader. The sun's disc follows the studio's light: it stays
     where the shadows are, even with a sun set by hand or animated. Clouds drift with the
-    timeline.
+    timeline. As in the game, the cumulus clouds **cast shadows on the ground**: their patches
+    move over the scenery and the characters, darker or lighter depending on the map and the hour.
 
   ![Esamir sky at 7:00, 13:00 and 23:00](docs/ciel_esamir.png) ![Indar sky at 7:00, 13:00 and 23:00](docs/ciel_indar.png)
   - With "The sun follows the hour" (checked by default), the hour also sets the sun as in the
@@ -1025,6 +1026,11 @@ crates/studio       the editor (eframe/egui + wgpu)
     bicubically (otherwise the contrast brings out the grid of its very enlarged pixels), and lights
     the clouds with the current sun. `SilverLining` and the internal animation settings
     (`CumulusAnimation*`) are not used.
+    `ShadowAlpha` sets the opacity of their shadow on the ground (`g_cloudShadowAlphaPower` in the
+    `globalLight` shader, in its `HighQualityLighting` variant): 0.6 to 0.7 on Indar, 0.4 on
+    Amerish, none at night on Esamir. The game goes from the lit point toward the sun up to the
+    cumulus ceiling (1,000 m), reads the already weighted density there (`CloudBlend` shader),
+    multiplies it by 4 and then by `ShadowAlpha`, and removes only the direct sunlight.
 - **Terrain (`<map>_<a>_<b>.cnk<n>`)**: a `CNK<n>` header, version, decompressed size, compressed
   size, then a compressed stream. That stream is **LZHAM alpha 8** (2012) inside a zlib wrapper:
   `5E D1` = method 14 (LZHAM), a 2^20-byte window, correct %31 checksum. LZHAM version 1.0 (2015)
