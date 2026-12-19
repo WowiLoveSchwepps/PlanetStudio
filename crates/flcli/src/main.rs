@@ -1069,6 +1069,8 @@ fn extract_shaders(gd: &GameData, dir: &std::path::Path, filter: &str) -> Result
         let folder = if used.insert(name.clone()) { name.clone() } else { format!("{name}_{h:016X}") };
         let out = dir.join(&folder);
         std::fs::create_dir_all(&out)?;
+        // the whole effect container too: techniques, passes and states around the shaders
+        std::fs::write(out.join("effect.bin"), &data)?;
         for (i, blob) in blobs.iter().enumerate() {
             let profile = dxbc_profile(blob).unwrap_or_else(|| "inconnu".into());
             let path = out.join(format!("{i:03}_{profile}.dxbc"));
