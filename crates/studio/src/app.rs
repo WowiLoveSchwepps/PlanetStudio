@@ -6487,10 +6487,12 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
         ui.end_row();
         ui.label(tr!("Saleté de l'objectif", "Lens dirt"));
         ui.add(egui::Slider::new(&mut fx.lens_dirt, 0.0..=1.0)).on_hover_text(tr!(
-            "Cercles flous et granuleux sur l'objectif, comme dans le jeu : invisibles dans l'ombre, ils \
-             apparaissent autour des lumières fortes (soleil, néons, reflets) grâce au bloom",
-            "Blurry, grainy circles on the lens, like in the game: invisible in shadow, they appear \
-             around strong lights (sun, neons, reflections) through the bloom"
+            "Cercles flous et granuleux sur l'objectif, comme dans le jeu : discrets partout (le ciel \
+             les éclaire, même la nuit), ils ressortent autour des lumières fortes (soleil, néons, \
+             reflets) grâce au bloom",
+            "Blurry, grainy circles on the lens, like in the game: faint everywhere (the sky lights \
+             them, even at night), they stand out around strong lights (sun, neons, reflections) \
+             through the bloom"
         ));
         ui.end_row();
         ui.label(tr!("Bombé de la visière", "Visor curvature"));

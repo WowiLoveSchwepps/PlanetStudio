@@ -1003,7 +1003,11 @@ crates/studio       the editor (eframe/egui + wgpu)
   The bloom, occlusion and lens flares (`<Lens>`) of this section are not read. The lens dirt of
   `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise`: blurry, grainy discs lit by the bloom) is
   reproduced by the "Lens dirt" post-processing setting, with Indar's values (the same on every
-  continent, apart from the intensity), without reading the file.
+  continent, apart from the intensity), without reading the file. As in the game's `LensEffects`
+  shader, the dirt also takes the sky light in the view direction (`SkyStr` 0.4) and is blended
+  over the image with the opacity dirt × `Alpha` (0.2): the discs stay visible in dark scenes,
+  at night, far from any light. The studio reads its sky light (spherical harmonics) at the four
+  corners of the image and interpolates between them, as the game does with its sky probe.
   `<Dome>` also gives, per key, a dome exposure correction (`EvComp`): −2 EV at 7:00, +1.2 EV at
   13:00, +2 EV at 21:00 on Indar. Like the game's `SkyDome` shader, the studio scales each dome
   texel by 2^(16 a − 8 + `EvComp`), where `a` is the texture's alpha, an HDR exponent specific to
