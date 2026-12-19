@@ -55,6 +55,8 @@ pub mod slot {
     pub const SPEC_B: u32 = -117_089_512i32 as u32;
     pub const TILING_OVERLAY_B: u32 = 824_378_915;
     pub const BLEND_MASK: u32 = -1_662_952_723i32 as u32;
+    /// `StructureTint` : dégradé de teinte (`TilingTint`, `_TT`), en UV0
+    pub const TILING_TINT: u32 = -2_014_305_476i32 as u32;
     /// décalcomanie, lue en UV2
     pub const DECAL: u32 = -305_773_271i32 as u32;
     /// camouflage, lu en UV1 et masqué par le canal B de la carte de relief
@@ -189,11 +191,14 @@ impl Mesh {
 
     /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
     /// `Structure`, `StructureNoOcclusion`, `StructureInstanced`), 2 pour `StructureBlend`
-    /// (`structureblend.efb`, et sa version instanciée), 0 sinon.
+    /// (`structureblend.efb`, et sa version instanciée), 3 pour `StructureTint`, 4 pour
+    /// `StructureSnow`, 0 sinon.
     pub fn structure_kind(&self) -> u8 {
         match self.material_definition.to_ascii_lowercase().as_str() {
             "structure" | "structurenoocclusion" | "structureinstanced" => 1,
             "structureblend" | "structureblendinstanced" => 2,
+            "structuretint" => 3,
+            "structuresnow" => 4,
             _ => 0,
         }
     }
@@ -201,8 +206,9 @@ impl Mesh {
     /// Structures : couleurs superposées et couche B de `StructureBlend` (voir [`slot`]).
     pub fn structure_textures(&self) -> impl Iterator<Item = &String> {
         let slots: &[u32] = match self.structure_kind() {
-            1 => &[slot::TILING_OVERLAY],
+            1 | 4 => &[slot::TILING_OVERLAY],
             2 => &[slot::TILING_OVERLAY, slot::DIFFUSE_B, slot::SPEC_B, slot::BLEND_MASK],
+            3 => &[slot::TILING_OVERLAY, slot::TILING_TINT],
             _ => &[],
         };
         slots.iter().filter_map(|s| self.slot_texture(*s))
