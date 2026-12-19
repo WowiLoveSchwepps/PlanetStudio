@@ -291,10 +291,12 @@ fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
 }
 
 // brouillard sur une surface, puis fondu du décor dans le ciel (lui aussi dans le brouillard), là
-// où le terrain s'arrête ; `sunlit` : part du soleil que la brume reçoit. Affine en `c`.
+// où le terrain s'arrête ; `sunlit` : part du soleil que la brume reçoit. Affine en `c`. Le fondu
+// suit le shader `CompositeSky` du jeu : 6x⁵ − 15x⁴ + 10x³ sur `FadeRange` (`g_fogSkyNear`,
+// `g_fogSkyFar`).
 fn fog_over(c: vec3<f32>, p: FogParts, sunlit: f32, dir: vec3<f32>, dist: f32) -> vec3<f32> {
     let o = mix(c, (p.sun * sunlit + p.sky) * g.quality.y, p.f);
-    let k = smoothstep(g.fog2.y, g.fog2.z, dist);
+    let k = smooth5(clamp((dist - g.fog2.y) / max(g.fog2.z - g.fog2.y, 1e-3), 0.0, 1.0));
     if (k <= 0.0) { return o; }
     let far = fog_terms(dir, 1.0e6);
     return mix(o, mix(sky_color(dir), far.rgb * g.quality.y, far.a), k);
