@@ -1241,8 +1241,9 @@ fn shade(i: VOut) -> vec4<f32> {
         base = base * mix(vec3<f32>(1.0), oc * OVERLAY_GAIN, tn.b);
     }
 
-    // structures du jeu (shaders `Structure` et `StructureBlend`, désassemblés ; `mat.detail.w`
-    // = 2 ou 3, réglages dans `mat.eco_size`, voir `StructureMat`). Calculs en valeurs sRGB.
+    // structures du jeu (shaders `Structure`, `StructureBlend`, `StructureTint` et `StructureSnow`,
+    // désassemblés ; `mat.detail.w` = 2 à 5, réglages dans `mat.eco_size`, voir `StructureMat`).
+    // Calculs en valeurs sRGB.
     // - détail de relief (`structure_detail`) sur UV1 × `DetailFrequency`, dosé par
     //   `DetailBumpiness` : il penche la normale (× 0,5) et ses joints (R² × dose × 0,5)
     //   s'ajoutent à la rugosité (A de _S) ;
@@ -1254,8 +1255,16 @@ fn shade(i: VOut) -> vec4<f32> {
     //   (UV2, × 2), adoucie par `TransitionSharpness` puis par 6x⁵ − 15x⁴ + 10x³. Le relief de
     //   base s'efface sous la couche B. (`TilingOverlayB` n'est pas repris : plus de place pour
     //   une texture, et peu de matériaux s'en servent.)
+    // - `StructureTint` : avant `TilingOverlay`, dégradé `TilingTint` (UV0 × `TilingTintScale`,
+    //   même formule que les camouflages) là où le dit le canal B du relief ; l'alpha de sa
+    //   texture règle par « overlay » le lissé et les canaux R, G de _S. Émissif : √B.
+    // - `StructureSnow` : neige `s` = √(normale du monde vers le haut) (le jeu prend l'axe haut
+    //   de la caméra, le même quand elle est de niveau). Elle aplatit la carte de relief comme le
+    //   jeu (A et G × (1 − s), avant le × 2 − 1), tourne le détail vers la face −X de la
+    //   cubemap et pousse le masque d'`Overlay2` (« overlay » de s par le canal B).
     var st_n = vec2<f32>(0.0);
     var st_base_k = 1.0;
+    var st_snow = 0.0;
     let st_kind = select(0.0, mat.detail.w - 1.0, mat.flags.w < 0.5 && mat.detail.w > 1.5);
     if (st_kind > 0.5) {
         let sk0 = mat.eco_size[0];
@@ -1265,13 +1274,28 @@ fn shade(i: VOut) -> vec4<f32> {
         let sk4 = mat.eco_size[4];
         let tw = select(-1.0, 1.0, i.tangent.w >= 0.0);
         let nm = select(tn, textureSampleBias(t_normal, s_main, i.uv1, bias), sk0.y > 0.5);
-        let dsel = raw_value(textureSampleBias(t_dsel, s_tex, i.uv, bias), sk0.w).rgb * 2.0 - 1.0;
+        let snowy = st_kind > 3.5;
+        st_snow = select(0.0, sqrt(saturate(normalize(i.normal).y)), snowy);
+        let dsel01 = raw_value(textureSampleBias(t_dsel, s_tex, i.uv, bias), sk0.w).rgb;
+        let dsel = mix(dsel01, vec3<f32>(0.0, 0.5, 0.5), st_snow) * 2.0 - 1.0;
         let da = structure_detail(dsel, select(i.uv1, i.uv, sk0.z > 0.5) * mat.extra2.x, bias) * mat.detail.z;
         let pa = da.xy * sk0.x * 0.5 * vec2<f32>(tw, 1.0);
         var ca = vec4<f32>(to_srgb(base), saturate(da.z * da.z * sk0.x * 0.5 + ts.a));
+        // teinte de `StructureTint` (texture dans `t_overlay`)
+        let tt = raw_value(textureSampleBias(t_overlay, s_tex, i.uv * sk1.y, bias), sk1.w);
+        let tg = tt.rgb * tt.rgb * sk2.xyz + 2.0 * tt.rgb * (1.0 - tt.rgb) * sk3.xyz + (1.0 - tt.rgb) * (1.0 - tt.rgb) * sk4.xyz;
+        let tm = nm.b;
+        let top = sk2.w;
+        let tc = ca.rgb * (1.0 + tm * (2.0 * tg - 1.0)) * (1.0 - top) + top * mix(ca.rgb, tg, tm * top);
+        let tsp = structure_overlay(vec4<f32>(1.0 - ca.a, ts.g, ts.r, 0.0), vec4<f32>(tt.a), tm);
+        let tinted = st_kind > 2.5 && st_kind < 3.5 && sk1.x > 0.5;
+        ca = select(ca, vec4<f32>(tc, 1.0 - tsp.x), tinted);
+        ts = select(ts, vec4<f32>(tsp.z, tsp.y, ts.b, ts.a), tinted);
+        ts.b = select(ts.b, sqrt(max(ts.b, 0.0)), st_kind > 2.5 && st_kind < 3.5);
         ca = structure_overlay(ca, raw_value(textureSampleBias(t_camo, s_tex, i.uv1, bias), sk1.z), nm.r);
-        let o2 = structure_overlay(ca, raw_value(textureSampleBias(t_overlay, s_tex, i.uv2, bias), sk1.w), nm.b);
-        ca = select(ca, o2, st_kind < 1.5);
+        let m2 = select(nm.b, overlay(vec4<f32>(st_snow), vec4<f32>(nm.b)).x, snowy && sk0.y < 0.5);
+        let o2 = structure_overlay(ca, raw_value(textureSampleBias(t_overlay, s_tex, i.uv2, bias), sk1.w), m2);
+        ca = select(ca, o2, st_kind < 1.5 || snowy);
         // couche B (lue dans tous les cas : dérivées en flot uniforme)
         let m = raw_value(textureSampleBias(t_blend, s_tex, i.uv2, bias), sk4.w).r;
         let tsh = max(1.0 - sk2.z, 1e-3);
@@ -1280,7 +1304,7 @@ fn shade(i: VOut) -> vec4<f32> {
         let xd = saturate((ny / tw_ * sk2.w - sk2.y / tw_ + 2.0 * m - sk2.z) / (2.0 * tsh));
         let xm = saturate((m - sk2.z * 0.5) / tsh);
         let x = select(xm, xd, sk2.w != 0.0);
-        let t = select(0.0, x * x * x * (x * (x * 6.0 - 15.0) + 10.0), st_kind > 1.5);
+        let t = select(0.0, x * x * x * (x * (x * 6.0 - 15.0) + 10.0), st_kind > 1.5 && st_kind < 2.5);
         let uvb = i.uv * sk3.x;
         let cb = to_srgb(textureSampleBias(t_decal, s_tex, uvb, bias).rgb);
         let sb = textureSampleBias(t_overlay, s_tex, uvb, bias);
@@ -1308,10 +1332,13 @@ fn shade(i: VOut) -> vec4<f32> {
         var y = by + detail_xy.y;
         var z = sqrt(max(1.0 - x * x - y * y, 0.0));
         // structures : le relief du détail s'ajoute à la normale de base, dont Z reste le sien
+        // (neige : carte aplatie comme le fait le jeu)
         if (st_kind > 0.5) {
-            x = bx * st_base_k + st_n.x;
-            y = by * st_base_k + st_n.y;
-            z = sqrt(max(1.0 - bx * bx - by * by, 0.0));
+            let sx = (tn.a * (1.0 - st_snow)) * 2.0 - 1.0;
+            let sy = (tn.g * (1.0 - st_snow)) * 2.0 - 1.0;
+            x = sx * st_base_k + st_n.x;
+            y = sy * st_base_k + st_n.y;
+            z = sqrt(max(1.0 - sx * sx - sy * sy, 0.0));
         }
         let p = normalize(t * x + b * y + n0 * z);
         // sur une face vue de dos, on garde la même perturbation de l'autre côté
@@ -2869,26 +2896,35 @@ struct GpuMesh {
     /// armure Auraxium : table de couleur (minuscules) et réglages (voir `aur_params`)
     aur_lookup: Option<String>,
     aur_k: Option<[f32; 20]>,
-    /// structures du jeu (`Structure`, `StructureBlend`), voir [`StructureMat`]
+    /// structures du jeu (`Structure`, `StructureBlend`, `StructureTint`, `StructureSnow`), voir
+    /// [`StructureMat`]
     structure: Option<StructureMat>,
 }
 
-/// Matériau d'un shader de structure du jeu (`Structure`, `StructureBlend`, désassemblés).
+/// Matériau d'un shader de structure du jeu (`Structure`, `StructureBlend`, `StructureTint`,
+/// `StructureSnow`, désassemblés).
 #[derive(Clone, Debug)]
 struct StructureMat {
-    /// 1 : `Structure`, 2 : `StructureBlend`
+    /// 1 : `Structure`, 2 : `StructureBlend`, 3 : `StructureTint`, 4 : `StructureSnow`
     kind: u8,
+    /// `DetailFrequency` (20 par défaut dans les shaders du jeu)
+    detail_freq: f32,
     /// réglages, rangés dans `mat.eco_size` (les indicateurs « sRGB » sont remplis par
     /// `make_material`, selon les textures chargées) :
     /// 0..4 `DetailBumpiness`, `UseUV1ForOverlayMask`, `UseUV0ForDetailBump`, `DetailMask` en sRGB ;
-    /// 4..8 —, —, `TilingOverlay` en sRGB, `Overlay2` en sRGB ;
-    /// 8..12 `TransitionWidth`, `TransitionOffset`, `TransitionSharpness`, `TransitionDirection` ;
-    /// 12..16 `ScaleB`, `DetailFrequencyB`, `DetailBumpinessB`, `EmissiveIsTransB` ;
-    /// 16..20 `DetailSelectB` (RGB), `BlendMask` en sRGB
+    /// 4..8 `ShowTilingTint`, `TilingTintScale`, `TilingOverlay` en sRGB, `Overlay2` (ou
+    /// `TilingTint`) en sRGB ;
+    /// `StructureBlend` : 8..12 `TransitionWidth`, `TransitionOffset`, `TransitionSharpness`,
+    /// `TransitionDirection` ; 12..16 `ScaleB`, `DetailFrequencyB`, `DetailBumpinessB`,
+    /// `EmissiveIsTransB` ; 16..20 `DetailSelectB` (RGB), `BlendMask` en sRGB ;
+    /// `StructureTint` : 8..12 `TilingTintHighlight` (RGB), `TilingTintOpacity` ; 12..15
+    /// `TilingTintMidtone` ; 16..19 `TilingTintShadow`
     k: [f32; 20],
-    /// textures (minuscules) : `TilingOverlay`, `Overlay2`, et la couche B de `StructureBlend`
+    /// textures (minuscules) : `TilingOverlay`, `Overlay2` (`Structure`, `StructureSnow`),
+    /// `TilingTint` (`StructureTint`) et la couche B de `StructureBlend`
     tiling_overlay: Option<String>,
     overlay2: Option<String>,
+    tiling_tint: Option<String>,
     diffuse_b: Option<String>,
     spec_b: Option<String>,
     blend_mask: Option<String>,
@@ -2903,20 +2939,32 @@ fn structure_params(m: &forgelight::Mesh) -> Option<StructureMat> {
     let f = |name: &str, default: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(default);
     // booléens et entiers : leurs bits (0 = faux)
     let b = |name: &str| if m.param(name).and_then(|v| v.first()).is_some_and(|x| x.to_bits() != 0) { 1.0 } else { 0.0 };
-    let sel = m.param("DetailSelectB").filter(|v| v.len() >= 3).map_or([0.5; 3], |v| [v[0], v[1], v[2]]);
+    let rgb = |name: &str, default: [f32; 3]| m.param(name).filter(|v| v.len() >= 3).map_or(default, |v| [v[0], v[1], v[2]]);
     let mut k = [0.0; 20];
     k[0] = f("DetailBumpiness", 0.0);
     k[1] = b("UseUV1ForOverlayMask");
     k[2] = b("UseUV0ForDetailBump");
-    k[8..12].copy_from_slice(&[f("TransitionWidth", 0.5), f("TransitionOffset", 0.0), f("TransitionSharpness", 0.25), f("TransitionDirection", 1.0)]);
-    k[12..16].copy_from_slice(&[f("ScaleB", 1.0), f("DetailFrequencyB", 20.0), f("DetailBumpinessB", 0.0), b("EmissiveIsTransB")]);
-    k[16..19].copy_from_slice(&sel);
+    if kind == 3 {
+        // vrai par défaut
+        k[4] = if m.param("ShowTilingTint").and_then(|v| v.first()).is_some_and(|x| x.to_bits() == 0) { 0.0 } else { 1.0 };
+        k[5] = f("TilingTintScale", 1.0);
+        k[8..11].copy_from_slice(&rgb("TilingTintHighlight", [1.0; 3]));
+        k[11] = f("TilingTintOpacity", 1.0);
+        k[12..15].copy_from_slice(&rgb("TilingTintMidtone", [0.5; 3]));
+        k[16..19].copy_from_slice(&rgb("TilingTintShadow", [0.0; 3]));
+    } else {
+        k[8..12].copy_from_slice(&[f("TransitionWidth", 0.5), f("TransitionOffset", 0.0), f("TransitionSharpness", 0.25), f("TransitionDirection", 1.0)]);
+        k[12..16].copy_from_slice(&[f("ScaleB", 1.0), f("DetailFrequencyB", 20.0), f("DetailBumpinessB", 0.0), b("EmissiveIsTransB")]);
+        k[16..19].copy_from_slice(&rgb("DetailSelectB", [0.5; 3]));
+    }
     let tex = |s: u32| m.slot_texture(s).map(|t| t.to_ascii_lowercase());
     Some(StructureMat {
         kind,
+        detail_freq: Some(f("DetailFrequency", 20.0)).filter(|r| r.is_finite() && *r > 0.0).unwrap_or(20.0),
         k,
         tiling_overlay: tex(slot::TILING_OVERLAY),
-        overlay2: if kind == 1 { tex(slot::OVERLAY) } else { None },
+        overlay2: if matches!(kind, 1 | 4) { tex(slot::OVERLAY) } else { None },
+        tiling_tint: if kind == 3 { tex(slot::TILING_TINT) } else { None },
         diffuse_b: if kind == 2 { tex(slot::DIFFUSE_B) } else { None },
         spec_b: if kind == 2 { tex(slot::SPEC_B) } else { None },
         blend_mask: if kind == 2 { tex(slot::BLEND_MASK) } else { None },
@@ -5450,20 +5498,29 @@ impl Renderer {
             let mut k = st.k;
             k[3] = srgb(&mesh.detail_select);
             k[6] = srgb(&st.tiling_overlay);
-            k[7] = srgb(&st.overlay2);
-            k[19] = srgb(&st.blend_mask);
+            k[7] = srgb(&st.overlay2) + srgb(&st.tiling_tint);
+            if st.kind == 2 {
+                k[19] = srgb(&st.blend_mask);
+            }
+            // `StructureTint` sans texture de teinte : pas de teinte
+            if st.kind == 3 && view(&st.tiling_tint).is_none() {
+                k[4] = 0.0;
+            }
             params[6] = on(cube);
             params[7] = st.kind as f32 + 1.0;
             params[8] = 0.0;
             params[9] = 0.0;
+            params[12] = st.detail_freq;
             params[36..56].copy_from_slice(&k);
             c = view(&st.tiling_overlay).unwrap_or(&self.default_neutral);
-            if st.kind == 1 {
-                ov = view(&st.overlay2).unwrap_or(&self.default_neutral);
-            } else {
-                ov = view(&st.spec_b).unwrap_or(&self.default_spec);
-                dv = view(&st.diffuse_b).unwrap_or(&self.default_diffuse);
-                blend_mask = view(&st.blend_mask).unwrap_or(&self.default_neutral);
+            match st.kind {
+                2 => {
+                    ov = view(&st.spec_b).unwrap_or(&self.default_spec);
+                    dv = view(&st.diffuse_b).unwrap_or(&self.default_diffuse);
+                    blend_mask = view(&st.blend_mask).unwrap_or(&self.default_neutral);
+                }
+                3 => ov = view(&st.tiling_tint).unwrap_or(&self.default_neutral),
+                _ => ov = view(&st.overlay2).unwrap_or(&self.default_neutral),
             }
         }
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
