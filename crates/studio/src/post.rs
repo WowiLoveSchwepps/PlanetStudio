@@ -123,6 +123,9 @@ struct PostU {
     flare_color: vec4<f32>,
     // direction du soleil (monde, vers lui), w libre
     sun: vec4<f32>,
+    // lumière du ciel aux coins de l'image entière (haut gauche, haut droite, bas gauche, bas
+    // droite), pour la saleté de l'objectif
+    dirt_sky: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> pu: PostU;
 "#;
@@ -674,6 +677,9 @@ fn rnd(x: u32, y: u32, seed: u32) -> f32 {
 }
 // éclat de la saleté de l'objectif à pleine force
 const DIRT_GAIN: f32 = 10.0;
+// éclairage de la saleté par le ciel et opacité (`<Dirt SkyStr Alpha>` du ciel d'Indar de 2014)
+const DIRT_SKY: f32 = 0.4;
+const DIRT_ALPHA: f32 = 0.2;
 
 fn rnd_cell(c: vec2<f32>, seed: u32) -> f32 {
     return rnd(bitcast<u32>(i32(c.x)), bitcast<u32>(i32(c.y)), seed);
@@ -681,9 +687,14 @@ fn rnd_cell(c: vec2<f32>, seed: u32) -> f32 {
 
 // Saleté de l'objectif, comme la section `<Lens>` des ciels du jeu : deux couches de disques
 // de taille et d'intensité aléatoires (`DirtLayer1`, `DirtLayer2`), rendues granuleuses par un
-// bruit (`DirtNoise`). Elle n'est visible que là où le bloom l'éclaire (`<Dirt BloomStr>`) :
-// une lumière forte dans le champ fait apparaître les cercles. `p` : position dans l'image
-// entière, sa hauteur valant 1 (mêmes cercles dans une tuile, un aperçu ou un export).
+// bruit (`DirtNoise`). Le bloom l'éclaire (`<Dirt BloomStr>`) : une lumière forte dans le
+// champ fait ressortir les cercles. Le ciel aussi (`SkyStr`, shader `LensEffects` du jeu) : la
+// saleté prend la lumière du ciel dans la direction du regard × `SkyStr` (0,4), posée sur l'image
+// avec l'opacité saleté × `Alpha` (0,2) ; les cercles restent ainsi visibles dans le noir (plus
+// clairs) et sur un sol très clair (plus sombres). Le jeu lit sa sonde du ciel aux quatre coins de
+// l'écran et interpole entre eux ; le studio lit la lumière du ciel (harmoniques sphériques) aux
+// mêmes coins. `p` : position dans l'image entière, sa hauteur valant 1 (mêmes cercles dans une
+// tuile, un aperçu ou un export).
 
 // une couche : au plus un disque par case (`density` : probabilité), rayon au plus une case
 fn dirt_layer(p: vec2<f32>, cell: f32, rmin: f32, rmax: f32, smin: f32, smax: f32, density: f32, seed: u32) -> f32 {
@@ -819,7 +830,11 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let v = visor(q, length(pu.frame.zw * 0.5) / h, pu.lens.w);
         // halo large surtout, plus un peu du proche (cercles plus vifs près de la lumière)
         let light = textureSampleLevel(t_dirt_light, s_lin, uv, 0.0).rgb * pu.lens.z + bloom * pu.lens.y * 0.25;
-        c = c + light * lens_dirt(v.xy) * v.z * pu.lens.x * DIRT_GAIN;
+        let dirt = lens_dirt(v.xy) * v.z;
+        c = c + light * dirt * pu.lens.x * DIRT_GAIN;
+        let fu = clamp((fc.xy + pu.frame.xy) / pu.frame.zw, vec2<f32>(0.0), vec2<f32>(1.0));
+        let sky = mix(mix(pu.dirt_sky[0].rgb, pu.dirt_sky[1].rgb, fu.x), mix(pu.dirt_sky[2].rgb, pu.dirt_sky[3].rgb, fu.x), fu.y);
+        c = mix(c, sky * DIRT_SKY, clamp(dirt * DIRT_ALPHA, 0.0, 1.0) * pu.lens.x);
     }
     if (pu.flare.x > 0.5) {
         c = c + sun_flare(fc.xy);
@@ -1055,6 +1070,9 @@ pub struct PostSettings {
     /// reflets dans l'objectif
     pub sun_dir: [f32; 3],
     pub sun_color: [f32; 3],
+    /// lumière du ciel (harmoniques sphériques de `environment::sh_basis`, déjà × l'intensité)
+    /// et rotation du panorama autour de la verticale (radians), pour la saleté de l'objectif
+    pub sky_sh: Option<([[f32; 4]; 9], f32)>,
 }
 
 impl Default for PostSettings {
@@ -1078,6 +1096,7 @@ impl Default for PostSettings {
             lut_mix: 0.0,
             sun_dir: [0.0, 1.0, 0.0],
             sun_color: [1.0; 3],
+            sky_sh: None,
         }
     }
 }
@@ -1103,6 +1122,7 @@ struct PostUniform {
     flare: [f32; 4],
     flare_color: [f32; 4],
     sun: [f32; 4],
+    dirt_sky: [[f32; 4]; 4],
 }
 
 /// Pipelines et dispositions du post-traitement (partagés par toutes les cibles).
@@ -1706,6 +1726,7 @@ impl PostTargets {
                 let d = Vec3::from(settings.sun_dir).normalize_or(Vec3::Y);
                 [d.x, d.y, d.z, 0.0]
             },
+            dirt_sky: dirt_sky_corners(settings, view_proj, eye, frame, [self.width as f32, self.height as f32]),
         };
         queue.write_buffer(&post.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -1812,6 +1833,27 @@ impl PostTargets {
             p.draw(0..3, 0..1);
         }
     }
+}
+
+/// Lumière du ciel aux quatre coins de l'image entière (haut gauche, haut droite, bas gauche, bas
+/// droite) : `frame` place la cible (`size`) dans l'image, comme dans le shader. Même évaluation
+/// que `env_irradiance` de `render.rs`, rotation du panorama comprise ; noir sans ciel.
+fn dirt_sky_corners(settings: &PostSettings, view_proj: Mat4, eye: Vec3, frame: [f32; 4], size: [f32; 2]) -> [[f32; 4]; 4] {
+    let Some((sh, rot)) = settings.sky_sh else { return [[0.0; 4]; 4] };
+    let inv = view_proj.inverse();
+    let (c, s) = (rot.cos(), rot.sin());
+    let mut out = [[0.0; 4]; 4];
+    for (k, (u, v)) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 1.0)].into_iter().enumerate() {
+        let t = [(u * frame[2] - frame[0]) / size[0], (v * frame[3] - frame[1]) / size[1]];
+        let w = inv * glam::Vec4::new(t[0] * 2.0 - 1.0, 1.0 - t[1] * 2.0, 0.5, 1.0);
+        let d = (w.truncate() / w.w - eye).normalize_or(Vec3::Z);
+        let d = [c * d.x - s * d.z, d.y, s * d.x + c * d.z];
+        let b = crate::environment::sh_basis(d);
+        for ch in 0..3 {
+            out[k][ch] = (0..9).map(|i| sh[i][ch] * b[i]).sum::<f32>().max(0.0);
+        }
+    }
+    out
 }
 
 /// Netteté d'une image RGBA8 sRGB, après la réduction d'un export suréchantillonné : même

@@ -1023,7 +1023,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   La saleté de l'objectif de `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise` : disques flous
   et granuleux, éclairés par le bloom) est reproduite par le réglage « Saleté de l'objectif »
   du post-traitement, avec les valeurs d'Indar (les mêmes sur tous les continents, à l'intensité
-  près), sans lire le fichier.
+  près), sans lire le fichier. Comme dans le shader `LensEffects` du jeu, la saleté prend aussi
+  la lumière du ciel dans la direction du regard (`SkyStr` 0,4) et se pose sur l'image avec
+  l'opacité saleté × `Alpha` (0,2) : les disques restent visibles dans les scènes sombres, la
+  nuit, loin de toute lumière. Le studio lit sa lumière du ciel (harmoniques sphériques) aux
+  quatre coins de l'image et interpole entre eux, comme le jeu avec sa sonde du ciel.
   `<Dome>` donne aussi, par clé, une correction d'exposition du dôme (`EvComp`) : −2 IL à 7 h,
   +1,2 IL à 13 h, +2 IL à 21 h sur Indar. Comme le shader `SkyDome` du jeu, le studio éclaire
   chaque texel du dôme de 2^(16 a − 8 + `EvComp`), où `a` est l'alpha de la texture, un exposant

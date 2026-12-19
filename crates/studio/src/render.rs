@@ -6024,6 +6024,12 @@ impl Renderer {
         let draw_sky = self.sky.is_some() && self.decor_active();
         let fog = self.fog.as_ref().filter(|_| draw_sky && self.fog_enabled && self.probe.is_some());
         let sky_light = self.probe.as_ref().filter(|_| draw_sky && self.sky_light);
+        // lumière du ciel (comme `sh` et `env` des globales) : éclaire la saleté de l'objectif
+        let dirt_sky = match (sky_light, self.env.as_ref()) {
+            (Some(p), _) => Some((p.sh.map(|c| c.map(|v| v * self.env_intensity)), 0.0)),
+            (None, Some(e)) => Some((e.sh.map(|c| c.map(|v| v * e.scale * self.env_intensity)), self.env_rotation_deg.to_radians())),
+            (None, None) => None,
+        };
         let screen = target.or(self.viewport.as_ref()).map_or((1, 1), |t| (t.width, t.height));
         let rays = if self.decor_active() { self.sun_rays.max(0.0) } else { 0.0 };
         let rays_extra = if fog.is_some() { (rays - 1.0).max(0.0) } else { rays };
@@ -6585,6 +6591,7 @@ impl Renderer {
         ps.seed = (self.particle_time.max(0.0) * 1000.0).floor();
         ps.sun_dir = (-self.light_dir).normalize_or(Vec3::Y).to_array();
         ps.sun_color = self.sun_color.to_array();
+        ps.sky_sh = dirt_sky;
         target.post.run(&self.post, &self.queue, &mut enc, &target.resolve_view, view_proj, eye, &ps);
         self.queue.submit(Some(enc.finish()));
     }
