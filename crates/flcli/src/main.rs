@@ -34,6 +34,8 @@ Commandes :
   shaders <jeu> <dossier> [filtre]  extrait les shaders DX11 du jeu (.dxbc), désassemblés par fxc (.asm)
   couleurs <jeu> <modele>...        canaux de la couleur des sommets (balancement des plantes)
   audit <jeu> [Nom...]              ce qui manque au décor des cartes (toutes sans Nom)
+  cherche <jeu> <texte> [ext...]    assets dont le contenu contient <texte> (tous, ou ces extensions)
+  materiau <jeu> <Définition>       modèles (.dme) dont un matériau suit cette définition (GroundFog...)
   fbx <fichier.fbx>                 squelette et animation d'un FBX (export Mixamo...)
 ";
 
@@ -937,6 +939,57 @@ fn main() -> Result<()> {
                     }
                 }
             }
+        }
+        "cherche" => {
+            // cherche <jeu> <texte> [ext...] : assets dont le contenu décodé contient le texte
+            // (sans casse ; ASCII ou UTF-16)
+            let Some(needle) = args.get(2) else { bail!("{USAGE}") };
+            let exts: Vec<String> = args[3..].iter().map(|e| e.trim_start_matches('.').to_ascii_lowercase()).collect();
+            let lower = needle.to_ascii_lowercase().into_bytes();
+            let wide: Vec<u8> = lower.iter().flat_map(|&b| [b, 0]).collect();
+            let mut names: Vec<_> = gd
+                .index
+                .names
+                .values()
+                .filter(|n| exts.is_empty() || exts.iter().any(|e| n.to_ascii_lowercase().ends_with(&format!(".{e}"))))
+                .collect();
+            names.sort();
+            let mut n = 0;
+            for name in names {
+                let Ok(mut data) = gd.read(name) else { continue };
+                data.make_ascii_lowercase();
+                let hit = data.windows(lower.len()).position(|w| w == lower.as_slice())
+                    .or_else(|| data.windows(wide.len()).position(|w| w == wide.as_slice()));
+                if let Some(at) = hit {
+                    let a = at.saturating_sub(60);
+                    let ctx: String = data[a..(at + lower.len() + 60).min(data.len())]
+                        .iter()
+                        .map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' })
+                        .collect();
+                    println!("{name} @{at} : {ctx}");
+                    n += 1;
+                }
+            }
+            eprintln!("{n} asset(s)");
+        }
+        "materiau" => {
+            // materiau <jeu> <Définition> : modèles dont un matériau suit la définition (nom de
+            // materials_3.xml, `GroundFog` par exemple)
+            let Some(def) = args.get(2) else { bail!("{USAGE}") };
+            let h = forgelight::hash::jenkins(def.as_bytes());
+            let mut names = gd.index.names_with_ext("dme");
+            names.sort();
+            let mut n = 0;
+            for name in &names {
+                let Ok(data) = gd.read(name) else { continue };
+                let Ok(dme) = forgelight::dme::Dme::parse(&data) else { continue };
+                let hits = dme.materials.iter().filter(|m| m.definition_hash == h).count();
+                if hits > 0 {
+                    println!("{name} ({hits} matériau(x) sur {})", dme.materials.len());
+                    n += 1;
+                }
+            }
+            eprintln!("{n} modèle(s) sur {} utilisent {def}", names.len());
         }
         "audit" => {
             // audit <jeu> [Nom...] : ce que le décor d'une carte ne peut pas montrer
