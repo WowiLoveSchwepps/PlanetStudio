@@ -1581,11 +1581,18 @@ impl StudioApp {
                 ui.label(tr!("Occlusion ambiante", "Ambient occlusion"));
                 ui.horizontal(|ui| {
                     ui.add(egui::Slider::new(&mut q.ao, 0.0..=1.0))
-                        .on_hover_text(tr!("Assombrit les creux : aisselles, plis, dessous des plaques. 0 = désactivée", "Darkens crevices: armpits, folds, under plates. 0 = off"));
-                    ui.add_enabled(
-                        q.ao > 0.0,
-                        crate::calc::drag(&mut q.ao_radius).range(0.05..=1.0).speed(0.01).prefix(tr!("rayon ", "radius ")).suffix(" m"),
-                    );
+                        .on_hover_text(tr!("Assombrit les creux, comme dans le jeu : seule la lumière du ciel et les reflets, pas le soleil. 1 = jeu, 0 = désactivée", "Darkens crevices, as in the game: only sky light and reflections, not the sun. 1 = game, 0 = off"));
+                    let mut pct = q.ao_size * 100.0;
+                    if ui
+                        .add_enabled(
+                            q.ao > 0.0,
+                            crate::calc::drag(&mut pct).range(1.0..=crate::post::AO_SIZE_MAX * 100.0).speed(0.1).prefix(tr!("taille ", "size ")).suffix(" %"),
+                        )
+                        .on_hover_text(tr!("Taille de la zone examinée, en part de la hauteur de l'image (12,5 % dans le jeu), sans dépasser l'équivalent de 20 m au loin", "Size of the area examined, as a share of the image height (12.5% in the game), capped at the equivalent of 20 m in the distance"))
+                        .changed()
+                    {
+                        q.ao_size = pct / 100.0;
+                    }
                 });
                 ui.end_row();
                 ui.label(tr!("Particules", "Particles"));

@@ -351,7 +351,7 @@ publishes the archive and its checksum.
   - **texture sharpness**: in a supersampled image (export, view above 100%), finer texture levels
     are read (up to one mip level);
   - **bloom**: a halo around very bright areas (LEDs, emblems, weapon indicator lights);
-  - **ambient occlusion**: darkening of hollows (armpits, folds, under plates), with its radius;
+  - **ambient occlusion**: darkening of hollows (armpits, folds, under plates), with its size;
   - **particles**: number of ambient particles (×0.5 to ×1.5, on top of the scenery's density);
   - **terrain**: distance up to which ground and rock detail is visible (60 to 350 m);
   - **flora**: on high quality, foliage edges are smoothed by MSAA ("alpha to coverage") and
@@ -671,7 +671,7 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - Quality: `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,
   `--flora-quality basse|haute`, `--water-quality basse|haute`,
   `--terrain-quality basse|moyenne|haute|ultra`, `--shadow-quality off|low|medium|high|ultra`,
-  `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`, `--ao 0.8`, `--ao-radius 0.3`,
+  `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`, `--ao 0.8`, `--ao-size 0.1`,
   `--no-bloom` and `--no-ao` (capture: "Balanced" without supersampling by default),
   `--texture-sharpness 0.5` and `--no-bicubic`.
 - Post-processing: `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
@@ -1231,9 +1231,14 @@ crates/studio       the editor (eframe/egui + wgpu)
   background lights, and a sharp neighbor does not get in. Limitation: a blurred foreground does
   not spill over a sharp subject behind it. Occlusion is applied before the blur.
 - **Post-processing**: the scene is drawn in HDR (`Rgba16Float`), then:
-  - half-resolution ambient occlusion from depth alone (read back from the multisampled target):
-    normal rebuilt from the neighbors, 12 points in a hemisphere randomly rotated per pixel, then
-    smoothing with 4 filtered reads at composite time;
+  - half-resolution ambient occlusion, the game's (`ambientOcclusion` and
+    `ambientOcclusionUpsample` shaders, decompiled), from depth alone (read back from the
+    multisampled target): normal rebuilt from the neighbors, 24 screen points on the game's spiral
+    (a disc 1/8 of the image height, capped at the equivalent of 20 m), mirrored by a 2 × 2 pixel
+    pattern, then smoothing with 4 filtered reads at composite time. As in the game's lighting, it
+    only dims the ambient light (sky, reflections): every scene pass also writes, into a second
+    target, the ambient light it contains after fog, which translucent surfaces fade with their
+    alpha; the composite subtracts ambient × (1 − occlusion);
   - bloom: extraction above a threshold of 1 (with a progressive knee), 6 downsamples ("dual
     Kawase" filter), upsampling by adding the levels;
   - depth of field (optional);

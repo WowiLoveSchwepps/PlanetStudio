@@ -663,8 +663,7 @@ fn soft_k(i: FOut) -> f32 {
     return clamp(gap / sw, 0.0, 1.0);
 }
 
-@fragment
-fn fs_fx(i: FOut) -> @location(0) vec4<f32> {
+fn fx_color(i: FOut) -> vec4<f32> {
     let tc = textureSample(t_col, s_rep, i.uv);
     let tb = textureSample(t_bump, s_rep, i.uv);
     let tm = textureSample(t_mask, s_rep, i.uv2);
@@ -767,4 +766,10 @@ fn fs_fx(i: FOut) -> @location(0) vec4<f32> {
     let ft = fx_fog(i.wpos);
     c = mix(c, ft.rgb, ft.a);
     return fx_out(vec4<f32>(c * a, a) * soft_k(i));
+}
+
+// effets : translucides, sans ambiance à occulter (voir `SceneOut`)
+@fragment
+fn fs_fx(i: FOut) -> SceneOut {
+    return scene_out(fx_color(i));
 }

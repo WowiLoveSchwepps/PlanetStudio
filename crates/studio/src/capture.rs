@@ -9,7 +9,7 @@
 //!   [--flora-quality basse|haute] [--water-quality basse|haute] [--terrain-quality basse|moyenne|haute|ultra]
 //!   [--shadow-quality off|low|medium|high|ultra]
 //!   [--brightness facteur] [--supersample 1..4] [--bloom force] [--no-bloom] [--ao force]
-//!   [--ao-radius mètres] [--no-ao]
+//!   [--ao-size part-de-la-hauteur] [--no-ao]
 //!   [--no-shadows] [--ground-shadow 0..1]
 //!   [--sun azimut,hauteur] [--sun-color r,v,b] [--sun-int facteur] [--sun-preset studio|midi|matin|coucher|nuit]
 //!   [--sun-key IMAGE:préréglage|azimut,hauteur[,r,v,b[,intensité]] ...] (soleil animé, interpolation lissée)
@@ -225,7 +225,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--brightness" => quality.brightness = it.next().context("--brightness FACTEUR")?.parse()?,
             "--bloom" => quality.bloom = it.next().context("--bloom FORCE")?.parse()?,
             "--ao" => quality.ao = it.next().context("--ao FORCE")?.parse()?,
-            "--ao-radius" => quality.ao_radius = it.next().context("--ao-radius MÈTRES")?.parse()?,
+            "--ao-size" => quality.ao_size = it.next().context("--ao-size PART (0.01 à 0.125)")?.parse()?,
             "--no-bloom" => quality.bloom = 0.0,
             "--no-ao" => quality.ao = 0.0,
             "--shadow-quality" => {

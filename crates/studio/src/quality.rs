@@ -195,8 +195,8 @@ pub struct Quality {
     pub bloom: f32,
     /// occlusion ambiante : assombrissement des creux (0 = désactivée)
     pub ao: f32,
-    /// rayon de l'occlusion ambiante (m)
-    pub ao_radius: f32,
+    /// taille de l'occlusion ambiante : part de la hauteur de l'image (`a_fAOSize` du jeu)
+    pub ao_size: f32,
     /// détail des écosystèmes du terrain
     pub terrain: TerrainQuality,
     /// flore de qualité haute : bords des feuillages lissés (avec le MSAA), feuillage garni au loin
@@ -209,8 +209,8 @@ pub struct Quality {
 
 /// Valeurs par défaut des effets.
 pub const DEFAULT_BLOOM: f32 = 1.0;
-pub const DEFAULT_AO: f32 = 0.8;
-pub const DEFAULT_AO_RADIUS: f32 = 0.3;
+/// force de l'occlusion : exposant `g_strength` du jeu (1)
+pub const DEFAULT_AO: f32 = 1.0;
 
 /// Suréchantillonnage des exports par défaut.
 const DEFAULT_SUPERSAMPLE: u32 = 2;
@@ -240,7 +240,7 @@ impl Quality {
             supersample: DEFAULT_SUPERSAMPLE,
             bloom: DEFAULT_BLOOM,
             ao: DEFAULT_AO,
-            ao_radius: DEFAULT_AO_RADIUS,
+            ao_size: crate::post::AO_SIZE_MAX,
             terrain: TerrainQuality::High,
             flora_hq: true,
             particles: ParticleQuality::High,
@@ -302,7 +302,7 @@ impl Quality {
         r.brightness = self.brightness;
         r.post_settings.bloom = self.bloom.max(0.0);
         r.post_settings.ao = self.ao.clamp(0.0, 1.0);
-        r.post_settings.ao_radius = self.ao_radius.max(0.02);
+        r.post_settings.ao_size = self.ao_size.clamp(0.01, crate::post::AO_SIZE_MAX);
         match self.shadows.params() {
             Some((size, filter)) => {
                 r.set_shadow_size(size);
@@ -341,6 +341,9 @@ mod tests {
         let old: Quality = serde_json::from_str(r#"{"msaa":4,"shadows":"Ultra","ao":1.0}"#).unwrap();
         assert!(old.flora_hq && old.water_hq && old.specular_aa && !old.fxaa);
         assert_eq!(old.terrain, TerrainQuality::High);
+        // ancien rayon de l'occlusion en mètres : ignoré, taille du jeu
+        let radius: Quality = serde_json::from_str(r#"{"ao":0.8,"ao_radius":0.3}"#).unwrap();
+        assert_eq!(radius.ao_size, crate::post::AO_SIZE_MAX);
         assert_eq!(Preset::from_key(tr!("Aperçu", "Preview")), Some(Preset::Preview));
     }
 }
