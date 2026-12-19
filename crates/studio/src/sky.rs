@@ -31,6 +31,31 @@
 
 use anyhow::{Context, Result};
 use forgelight::{dds, GameData};
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+
+/// Fichier de ciel imposé à toutes les cartes (`--sky-file` des captures : ciel d'une autre
+/// version du jeu, extrait de ses archives). Ses fichiers inclus sont lus à côté de lui s'ils y
+/// sont, sinon dans les archives ; ses textures viennent toujours des archives.
+static SKY_FILE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Impose (ou retire, `None`) le fichier de ciel de toutes les cartes.
+pub fn set_sky_file(path: Option<PathBuf>) {
+    *SKY_FILE.write().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+fn sky_file() -> Option<PathBuf> {
+    SKY_FILE.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Fichier inclus par le ciel : à côté du fichier imposé s'il y est, sinon dans les archives.
+fn read_include(game: &GameData, name: &str) -> Option<Vec<u8>> {
+    let local = sky_file().and_then(|p| Some(p.parent()?.join(name))).filter(|p| p.is_file());
+    match local {
+        Some(p) => std::fs::read(&p).ok(),
+        None => game.read(name).ok(),
+    }
+}
 
 /// Heure du ciel par défaut (début d'après-midi, plein jour sur toutes les cartes).
 pub const DEFAULT_HOUR: f32 = 13.0;
@@ -60,8 +85,10 @@ const FALLBACK_ZONE: &str = "Indar";
 /// (`sky_Hossin_c.dds`), nuages et étoiles d'Hossin, brouillard bleu-vert fondu dans le ciel
 /// entre 1 200 et 1 250 m. Même cycle que le studio (pas de décalage).
 ///
-/// Indar : `sky_indar.xml` est un ancien ciel. Le jeu live affiche celui d'un fichier sans nom de
-/// `data_x64_0.pack2` (sonde `indar_canyons`, mêmes dômes `sky_Indar_Dome_*`) : pas de `<Lens>`
+/// Indar : `sky_indar.xml` est un ancien ciel. Le jeu live affiche celui de `Sky.xml`, dans
+/// `data_x64_0.pack2` (nom absent de la namelist, retrouvé dans les archives `.pack` d'un client de
+/// 2014, où le fichier est le même à l'octet près ; ce client donne pourtant à Indar son propre
+/// `sky_Indar.xml`, plus rouge à l'aube) (sonde `indar_canyons`, mêmes dômes `sky_Indar_Dome_*`) : pas de `<Lens>`
 /// (l'ancien a `SunStr` 0,03, cinq fois la valeur d'Amerish sur laquelle le halo est calé : à
 /// l'aube, tout le ciel autour du soleil sortait blanc), étalonnage `indar_canyons_colorkey_*`
 /// (violet la nuit), brouillard d'aube et de crépuscule plus dense (0,0035) posé à 200 m,
@@ -99,7 +126,7 @@ const FOG_OVERRIDES: &[(&str, [f32; 5])] = &[("Hossin", [0.015, 0.012, 0.0, 2000
 /// Ciel du jeu live (voir [`LIVE_SKIES`]).
 struct LiveSky {
     zone: &'static str,
-    /// hash du nom du fichier dans les archives (nom inconnu)
+    /// hash du nom du fichier dans les archives (nom absent de la namelist)
     hash: u64,
     /// heures ajoutées à celle du studio pour lire le fichier
     offset: f32,
@@ -918,7 +945,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     // astres et nuages : dans les fichiers inclus
     let extra: String = includes(&xml)
         .iter()
-        .filter_map(|f| game.read(f).ok())
+        .filter_map(|f| read_include(game, f))
         .map(|d| String::from_utf8_lossy(&d).into_owned())
         .collect::<Vec<_>>()
         .join("\n");
@@ -1071,16 +1098,28 @@ fn parse_wind(xml: &str) -> Option<[f32; 3]> {
 }
 
 /// Fichier de ciel d'une carte, son décalage horaire et sa luminosité de nuit (voir
-/// [`LIVE_SKIES`]) ; ciel d'Indar si la carte n'a pas le sien.
+/// [`LIVE_SKIES`]) ; ciel d'Indar si la carte n'a pas le sien. Un fichier imposé
+/// ([`set_sky_file`]) passe avant, lu tel quel (sans décalage).
 fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
     let text = |d: Vec<u8>| String::from_utf8_lossy(&d).into_owned();
     let valid = |x: &String| !dome_schedule(x).is_empty();
+    if let Some(p) = sky_file() {
+        match read_sky_file(&p) {
+            Ok(x) if valid(&x) => return Some((x, 0.0, [1.0; 2])),
+            Ok(_) => eprintln!("{} : pas de <Dome>, ciel de la carte gardé", p.display()),
+            Err(e) => eprintln!("{} : {e:#}", p.display()),
+        }
+    }
     let live = LIVE_SKIES.iter().filter(|l| l.zone.eq_ignore_ascii_case(zone)).find_map(|l| {
         let e = game.index.entries.get(&l.hash)?;
         Some((text(game.index.read_entry(e).ok()?), l.offset, [l.night_dome, l.night_astres])).filter(|(x, ..)| valid(x))
     });
     let named = |z: &str| game.read(&format!("sky_{z}.xml")).ok().map(text).filter(valid).map(|x| (x, 0.0, [1.0; 2]));
     live.or_else(|| named(zone)).or_else(|| named(FALLBACK_ZONE))
+}
+
+fn read_sky_file(p: &Path) -> Result<String> {
+    Ok(String::from_utf8_lossy(&std::fs::read(p).context("lecture du ciel")?).into_owned())
 }
 
 #[cfg(test)]

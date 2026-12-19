@@ -18,7 +18,8 @@
 //!   [--camo aucun|defaut|TEXTURE] [--camo-scale répétitions] [--camo-int 0..1]
 //!   [--decal aucune|defaut|TEXTURE] [--decal-opacity 0..1]
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
-//!   [--no-sky] [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
+//!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
+//!   [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
 //!   le soleil et l'ambiance suivent aussi l'heure) [--no-fog] [--fog-density facteur]
 //!   [--no-sky-light] (garde l'ambiance de --ambiance au lieu de celle du ciel de la carte)
 //!   [--indar-perso] (ambiance d'Indar de PlanetSideLocal ; après --look)
@@ -103,6 +104,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--no-flora" => no_flora = true,
             "--no-terrain" => no_terrain = true,
             "--no-sky" => no_sky = true,
+            "--sky-file" => crate::sky::set_sky_file(Some(it.next().context("--sky-file FICHIER.xml")?.into())),
             "--sky-hour" => {
                 sky_hour = it.next().context("--sky-hour HEURE")?.parse()?;
                 sky_sun = true;
