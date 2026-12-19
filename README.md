@@ -114,6 +114,10 @@ publishes the archive and its checksum.
   - **Force fields** (`ForceField*` materials: shields, IFF doors, warpgate dome) are translucent
     and glowing, in the faction color of their palette (TR red, NC blue, VS purple), with a
     hexagon grid that fades with distance. They cast no shadow.
+  - **Ground fog**: the game has a fog sheet, `Common_Props_Vol_Fog` (search "vol fog"), that no
+    map places. Add it like any actor, then move and scale it: a 112 m disk whose drifting fog
+    thickens where the ground lies more than a meter below it and fades where it touches the
+    scenery. Sink it into the terrain so that it fills a hollow or a valley.
   - The game's teleporters are only a particle effect (`TeleportTube_*.xml`), with no model:
     they are not available.
 
@@ -720,6 +724,8 @@ flcli zone <game_folder> Indar @2342,-2079,8  # actors with an instance less tha
 flcli png <game_folder> snow_strip.dds snow.png   # decodes a texture to PNG
 flcli versions <game_folder> sky_amerish.xml copies   # every copy of an asset in the archives
 flcli audit <game_folder> Hossin              # the scenery's actors, textures, effects and materials
+flcli materiau <game_folder> GroundFog        # models with a material of this definition
+flcli cherche <game_folder> vol_fog adr xml   # assets whose content contains the text
 ```
 
 A Mixamo FBX animation transferred onto a soldier (here frame 110, at 30 fps):
@@ -1224,6 +1230,14 @@ crates/studio       the editor (eframe/egui + wgpu)
   actor's palette (`Mesh::params`). The lightning's light is a radiance, divided by the white point,
   while `ForceFieldOpacity` × `ShieldColor` is in image units. PlanetSideLocal does not do this
   division: its lightning is about ten times brighter. Shields read the depth, in a separate pass.
+- **Ground fog** (`ground_fog`, the game's `GroundFog` shader, decompiled): two reads of the 3D
+  noise on the UVs (× `Scale`, × `DetailScale`, scrolling by `ScrollU`, `ScrollV`), their product +
+  `DepthImpact` × the vertical gap to the scenery behind (up to 1 m), × a fade against the scenery,
+  then ÷ `PeakAlphaFromTexture`, smoothed and raised to `AlphaContrast`. Its color is the sky probe,
+  very blurred, in the direction opposite to the point's normalized *game* position: the game's
+  world positions are absolute, so this is the horizon sky on the side of the map center, almost
+  uniform over the sheet. The vertex shader lifts the sheet by 1 m. The sheet's material has no
+  `DepthImpact`, which keeps the shader's 0.2.
 - **Shield distortion** (`ff_distortion`, the game's `ForceFieldDistortion` and `_planar` shaders):
   the `DistortionTexture` is not in the materials; the effect's header gives its default value,
   `noise` (`noise.dds`, a 64×64 noise). It is read twice on the UVs, scrolling by `NoiseSpeed` ×
