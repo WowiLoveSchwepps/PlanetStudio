@@ -229,6 +229,9 @@ pub struct Clouds {
     pub tiling: [f32; 2],
     /// défilement (répétitions par seconde)
     pub scroll: [f32; 2],
+    /// opacité de l'ombre des nuages sur le sol (`ShadowAlpha`, qui devient
+    /// `g_cloudShadowAlphaPower` dans le shader `globalLight` du jeu ; 1 par défaut, comme lui)
+    pub shadow_alpha: f32,
 }
 
 /// Sommet d'un maillage du ciel : position (m, autour de la caméra), normale, UV.
@@ -825,6 +828,7 @@ pub fn clouds_at(xml: &str, hour: f32) -> Option<Clouds> {
         silver: [one("SilverLining", "Thickness", 1.0), one("SilverLining", "Brightness", 1.0)],
         tiling: [one("CumulusTiling", "Frequency", 3.0), one("StratusTiling", "Frequency", 1.0)],
         scroll: [scroll[0], scroll[1]],
+        shadow_alpha: one("ShadowAlpha", "Value", 1.0).max(0.0),
     })
 }
 
@@ -1258,6 +1262,15 @@ mod tests {
         assert_eq!(c.weights, [0.1, 0.2, 0.0, 0.1]);
         assert_eq!((c.contrast, c.color), (2.0, [1.0, 0.0, 0.0]));
         assert_eq!((c.anim, c.silver), ([1.0, 0.0, 0.0], [1.0, 1.0]));
+        // sans `ShadowAlpha` : 1, la valeur par défaut du shader du jeu
+        assert_eq!(c.shadow_alpha, 1.0);
+        // Esamir (PlanetSideLocal) : pas d'ombre la nuit, ombre pleine à 21 h
+        let esamir = xml.replace(
+            "</Clouds>",
+            r#"<ShadowAlpha Time="0:00" Value="0" /><ShadowAlpha Time="2:00" Value="0" /><ShadowAlpha Time="3:00" Value=".35" /><ShadowAlpha Time="21:00" Value="1" /></Clouds>"#,
+        );
+        assert_eq!(clouds_at(&esamir, 1.0).unwrap().shadow_alpha, 0.0);
+        assert_eq!(clouds_at(&esamir, 21.0).unwrap().shadow_alpha, 1.0);
         assert_eq!(clouds_at("<Sky/>", 12.0), None);
     }
 

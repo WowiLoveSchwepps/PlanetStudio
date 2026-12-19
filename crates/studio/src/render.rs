@@ -88,6 +88,14 @@ struct Globals {
     // taille de l'image (pixels) ; z : part de l'ombre du décor comptée dans la brume (0 à 1),
     // w : jusqu'où le rayon y est suivi (m)
     screen: vec4<f32>,
+    // ombre des nuages (voir `cloud_shadow_at`) : poids des cumulus (rgb), `g_cloudShadowAlphaPower`
+    // (0 : sans ombre) ; répétitions des cumulus et du bruit, défilement (u, v par seconde) ;
+    // vitesse et force du bruit, hauteur du plafond (m) ; décalage du repère du studio à celui
+    // du jeu (x, y, z)
+    cloud_sw: vec4<f32>,
+    cloud_st: vec4<f32>,
+    cloud_sa: vec4<f32>,
+    cloud_so: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var t_env: texture_2d<f32>;
@@ -102,6 +110,8 @@ struct Globals {
 // bruit 3D du jeu (`perlinNoise3D_Equalized`) : vent des plantes, nuages
 @group(0) @binding(7) var t_noise3: texture_3d<f32>;
 @group(0) @binding(8) var s_noise3: sampler;
+// densité des nuages de la carte (`DensityTexture` du ciel), pour leur ombre au sol
+@group(0) @binding(9) var t_cloud_density: texture_2d<f32>;
 
 // Dôme du ciel. Colonne u = cap / 360° (cap du soleil des `<SunLight>`, `atan2(x, z)`) : les
 // lueurs d'aube et de coucher peintes dans les dômes y tombent sous le soleil (Indar : coucher à
@@ -374,10 +384,44 @@ fn char_shadow_at(wpos: vec3<f32>, n: vec3<f32>) -> f32 {
     return shadow_layer(g.char_vp, 0, wpos + n * g.char_shadow.w, false);
 }
 
-// ombre du décor (zone limitée autour des personnages, fondue sur ses bords)
+// courbe du shader `globalLight` du jeu : 6x⁵ − 15x⁴ + 10x³
+fn smooth5(x: f32) -> f32 {
+    return x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+}
+
+// Ombre des nuages, comme le shader `globalLight` du jeu (sa variante choisie par le réglage
+// `HighQualityLighting` ; l'autre n'en a pas) : du point éclairé, on remonte vers le soleil
+// jusqu'au plafond des cumulus. Ce décalage s'efface quand le soleil descend (de 0,4 à −0,2 de
+// hauteur, courbe `smooth5`). Le point du plafond lit le bruit 3D qui ronge les nuages et la
+// densité des cumulus (le jeu la reçoit déjà pesée par `TextureDensityWeights`, voir son shader
+// `CloudBlend`), aux mêmes coordonnées que les nuages du ciel (`clouds` du ciel). Opacité :
+// densité rongée × 4, × `ShadowAlpha`. Elle ne retire que la lumière directe du soleil.
+// 1 = pas de nuage, 0 = ombre pleine.
+fn cloud_shadow_at(wpos: vec3<f32>) -> f32 {
+    let power = g.cloud_sw.w;
+    if (power <= 0.0) { return 1.0; }
+    let t = g.quality2.w;
+    let h = g.cloud_sa.z;
+    let p = wpos + g.cloud_so.xyz;
+    let sd = g.light_dir.xyz;
+    let sy = select(sd.y, -1e-4, abs(sd.y) < 1e-4);
+    let fade = smooth5(clamp((0.2 - sd.y) * 1.6666666, 0.0, 1.0));
+    let q = (sd.xz / sy * max(h - p.y, 0.0) * fade + p.xz) / max(h, 1.0);
+    let scroll = g.cloud_st.zw * t;
+    // bruit : même tranche et même défilement que les nuages du ciel
+    let nuv = vec3<f32>(q.x * g.cloud_st.y + scroll.x, 0.6 + g.cloud_sa.x * t * 0.01, q.y * g.cloud_st.y + scroll.y);
+    let nz = textureSampleLevel(t_noise3, s_noise3, nuv, 0.0).r;
+    let erode = smooth5(clamp(2.0 * nz * g.cloud_sa.y, 0.0, 1.0));
+    let d = dot(textureSample(t_cloud_density, s_noise3, q * g.cloud_st.x * 0.1 + scroll).rgb, g.cloud_sw.rgb);
+    let a = clamp(clamp((d - erode * d) * 4.0, 0.0, 1.0) * power, 0.0, 1.0);
+    return 1.0 - a;
+}
+
+// ombre du décor (zone limitée autour des personnages, fondue sur ses bords), nuages compris
 fn decor_shadow_at(wpos: vec3<f32>, n: vec3<f32>) -> f32 {
-    if (g.shadow.x < 0.5) { return 1.0; }
-    return shadow_layer(g.light_vp, 1, wpos + n * g.shadow.w, true);
+    let clouds = cloud_shadow_at(wpos);
+    if (g.shadow.x < 0.5) { return clouds; }
+    return clouds * shadow_layer(g.light_vp, 1, wpos + n * g.shadow.w, true);
 }
 
 // même base que environment::sh_basis
@@ -2486,6 +2530,8 @@ struct ScenePipelines {
     ground: wgpu::RenderPipeline,
 }
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+/// plafond des cumulus (m, `g_cumulusHeight` par défaut des shaders du jeu), comme dans [`SKY_SHADER`]
+const CUMULUS_HEIGHT: f32 = 1000.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -2520,6 +2566,10 @@ struct Globals {
     sway: [f32; 4],
     sway2: [f32; 4],
     screen: [f32; 4],
+    cloud_sw: [f32; 4],
+    cloud_st: [f32; 4],
+    cloud_sa: [f32; 4],
+    cloud_so: [f32; 4],
 }
 
 /// Amplitude du balancement sous un vent de `Strength` 1 (PlanetSideLocal l'a calée sur une vidéo
@@ -3410,6 +3460,8 @@ pub struct Renderer {
     sky_meshes: Vec<GpuSkyMesh>,
     /// bruit 3D du jeu (vent des plantes, nuages), voir [`Self::set_noise`]
     noise_view: wgpu::TextureView,
+    /// densité des nuages de la carte (leur ombre au sol), 1×1 vide sans nuages
+    cloud_view: wgpu::TextureView,
     shadow_bind_layout: wgpu::BindGroupLayout,
 }
 
@@ -3548,6 +3600,17 @@ impl Renderer {
                 // bruit 3D (vent des plantes, nuages) et son échantillonneur
                 noise_layout(7)[0],
                 noise_layout(7)[1],
+                // densité des nuages (leur ombre au sol)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 9,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let actor_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -3786,6 +3849,7 @@ impl Renderer {
         let env_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let sky_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let probe_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
+        let cloud_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT);
         let globals_bind = Self::make_globals_bind(
             &device,
             &globals_layout,
@@ -3796,6 +3860,7 @@ impl Renderer {
             &shadow_sampler,
             [&sky_view, &probe_view],
             (&noise_view, &sky_repeat_sampler),
+            &cloud_view,
         );
         let sampler = Self::material_sampler(&device, 0.0);
         let clamp_sampler = Self::material_sampler_with(&device, 0.0, wgpu::AddressMode::ClampToEdge);
@@ -4150,6 +4215,7 @@ impl Renderer {
             holo_pipeline,
             sky_meshes: Vec::new(),
             noise_view,
+            cloud_view,
             shadow_bind_layout: shadow_layout,
         };
         r.textures.clear();
@@ -4521,7 +4587,6 @@ impl Renderer {
             None => Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT),
         };
         (self.probe_view, self.probe) = self.env_texture(sky.and_then(|s| s.env.as_ref()));
-        self.rebuild_globals_bind();
         // textures des astres (couleurs), des nuages et de l'aurore (valeurs brutes, sans décodage
         // sRGB, comme les lisent leurs shaders du jeu)
         let textures = sky.map(|s| s.textures.as_slice()).unwrap_or_default();
@@ -4531,6 +4596,8 @@ impl Renderer {
         };
         let none = Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT);
         let clouds = sky.and_then(|s| s.clouds.clone()).and_then(|c| Some((find(&c.texture, true)?, c)));
+        // la même densité sert à l'ombre des nuages (liaisons communes)
+        let cloud_view = clouds.as_ref().map_or_else(|| none.clone(), |(v, _)| v.clone());
         let bind = sky.map(|_| {
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("sky"),
@@ -4607,6 +4674,8 @@ impl Renderer {
             })
             .collect();
         self.sky = bind;
+        self.cloud_view = cloud_view;
+        self.rebuild_globals_bind();
         self.clouds = clouds.map(|(_, c)| c);
         self.satellites = satellites;
         self.sky_meshes = meshes;
@@ -4820,6 +4889,8 @@ impl Renderer {
         [sky, probe]: [&wgpu::TextureView; 2],
         // bruit 3D, échantillonneur qui répète
         (noise, repeat): (&wgpu::TextureView, &wgpu::Sampler),
+        // densité des nuages
+        cloud: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
@@ -4834,6 +4905,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(probe) },
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(noise) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(repeat) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(cloud) },
             ],
         })
     }
@@ -4849,6 +4921,7 @@ impl Renderer {
             &self.shadow_sampler,
             [&self.sky_view, &self.probe_view],
             (&self.noise_view, &self.sky_repeat_sampler),
+            &self.cloud_view,
         );
     }
 
@@ -6049,8 +6122,19 @@ impl Renderer {
             sway,
             sway2,
             screen: [screen.0 as f32, screen.1 as f32, if fog.is_some() { rays.min(1.0) } else { 0.0 }, rays_reach],
+            cloud_sw: [0.0; 4],
+            cloud_st: [0.0; 4],
+            cloud_sa: [0.0; 4],
+            cloud_so: [self.decor_center[0], self.decor_ground, self.decor_center[1], 0.0],
         };
         let mut g = g;
+        // ombre des nuages : avec le ciel de la carte et ses nuages, réglage « cumulus » compris
+        if let Some(c) = self.clouds.as_ref().filter(|_| draw_sky) {
+            let k = self.cloud_gain[0];
+            g.cloud_sw = [c.weights[0] * k, c.weights[1] * k, c.weights[2] * k, c.shadow_alpha];
+            g.cloud_st = [c.tiling[0], c.anim[0], c.scroll[0], c.scroll[1]];
+            g.cloud_sa = [c.anim[1], c.anim[2], CUMULUS_HEIGHT, 0.0];
+        }
         let glow_objs = self.glow_objects(items);
         let fx_active = self.effects_active();
         // les lueurs simplifiées du décor et leur lumière laissent la place aux effets du jeu
