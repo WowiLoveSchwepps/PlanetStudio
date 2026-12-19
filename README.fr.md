@@ -358,7 +358,7 @@ son empreinte.
     des niveaux de texture plus fins sont lus (jusqu'à un niveau de mip) ;
   - **bloom** : halo autour des zones très lumineuses (LED, emblèmes, voyants des armes) ;
   - **occlusion ambiante** : assombrissement des creux (aisselles, plis, dessous des plaques),
-    avec son rayon ;
+    avec sa taille ;
   - **particules** : nombre de particules d'ambiance (×0,5 à ×1,5, en plus de la densité du décor) ;
   - **terrain** : distance jusqu'où le détail du sol et de la roche est visible (60 à 350 m) ;
   - **flore** : en qualité haute, les bords des feuillages sont lissés par le MSAA (« alpha to
@@ -682,7 +682,7 @@ Pour un gros plan, `--zoom 4 --aim 0.35` rapproche la caméra et monte la visée
 Qualité : `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,
 `--flora-quality basse|haute`, `--water-quality basse|haute`, `--terrain-quality basse|moyenne|haute|ultra`,
 `--shadow-quality off|low|medium|high|ultra`, `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`,
-`--ao 0.8`, `--ao-radius 0.3`, `--no-bloom` et `--no-ao` (capture : « Équilibré » sans
+`--ao 0.8`, `--ao-size 0.1`, `--no-bloom` et `--no-ao` (capture : « Équilibré » sans
 suréchantillonnage par défaut), `--texture-sharpness 0.5` et `--no-bicubic`.
 Post-traitement : `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
 `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (ou
@@ -1262,9 +1262,15 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   du fond, et un voisin net n'y entre pas. Limite : un premier plan
   flou ne déborde pas sur un sujet net derrière lui. L'occlusion est appliquée avant le flou.
 - **Post-traitement** : la scène est dessinée en HDR (`Rgba16Float`), puis :
-  - occlusion ambiante à demi-résolution à partir de la seule profondeur (relue dans la cible
-    multiéchantillonnée) : normale reconstruite à partir des voisins, 12 points dans un
-    hémisphère tourné au hasard par pixel, puis lissage de 4 lectures filtrées à l'assemblage ;
+  - occlusion ambiante à demi-résolution, celle du jeu (shaders `ambientOcclusion` et
+    `ambientOcclusionUpsample`, décompilés), à partir de la seule profondeur (relue dans la cible
+    multiéchantillonnée) : normale reconstruite à partir des voisins, 24 points de l'écran sur la
+    spirale du jeu (disque de 1/8 de la hauteur de l'image, au plus l'équivalent de 20 m),
+    réfléchis selon un motif de 2 × 2 pixels, puis lissage de 4 lectures filtrées à l'assemblage.
+    Comme dans l'éclairage du jeu, elle n'atténue que la lumière d'ambiance (ciel, reflets) :
+    chaque passe de la scène écrit aussi, dans une seconde cible, l'ambiance qu'elle contient après
+    le brouillard, qu'une surface translucide estompe de son alpha ; l'assemblage retire
+    ambiance × (1 − occlusion) ;
   - bloom : extraction au-dessus d'un seuil de 1 (avec un genou progressif), 6 réductions
     (filtre « dual Kawase »), remontée en additionnant les niveaux ;
   - profondeur de champ (au choix) ;

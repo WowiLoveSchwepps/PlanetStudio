@@ -40,8 +40,7 @@ fn water_refraction(i: VOut, z: f32, d: f32) -> vec2<f32> {
     return off / l * sin(l * 1.5707963) * (2.0 * length(res) / 16.0);
 }
 
-@fragment
-fn fs_water(i: VOut) -> @location(0) vec4<f32> {
+fn water_color(i: VOut) -> vec4<f32> {
     let z = distance(g.cam_pos.xyz, i.wpos);
     // fond vu à travers ce pixel (le ciel : très loin, l'eau y est opaque)
     let dist = ff_scene_dist(i.clip.xy, i.wpos, z);
@@ -54,4 +53,10 @@ fn fs_water(i: VOut) -> @location(0) vec4<f32> {
     // ajoute l'écart à ce qui est déjà dessiné, et ne change rien sans décalage
     let shift = screen_shift(i.clip, water_refraction(i, z, d));
     return vec4<f32>(c.rgb * a + shift * (1.0 - a), a);
+}
+
+// eau : translucide, sans ambiance à occulter (voir `SceneOut`) ; elle estompe celle du fond
+@fragment
+fn fs_water(i: VOut) -> SceneOut {
+    return scene_out(water_color(i));
 }

@@ -320,6 +320,23 @@ fn apply_fog_shadowed(c: vec3<f32>, wpos: vec3<f32>) -> vec3<f32> {
     return fog_over(c, p, fog_sunlit(dir, p.dist, p.od, wpos), dir, dist);
 }
 
+// Part de la couleur d'une surface que le brouillard laisse passer (`fog_over` est affine en `c` :
+// c × cette part + la brume, puis le fondu dans le ciel).
+fn fog_keep(wpos: vec3<f32>) -> f32 {
+    if (g.fog.x < 0.5) { return 1.0; }
+    let ray = wpos - g.cam_pos.xyz;
+    let dist = length(ray);
+    let p = fog_parts(ray / max(dist, 1e-4), dist);
+    let k = smooth5(clamp((dist - g.fog2.y) / max(g.fog2.z - g.fog2.y, 1e-3), 0.0, 1.0));
+    return (1.0 - p.f) * (1.0 - k);
+}
+
+// part que laissent passer les rayons du soleil (`sun_shafts`, affine en `c` lui aussi)
+fn shafts_keep(wpos: vec3<f32>) -> f32 {
+    if (g.vol.x <= 0.0 || g.shadow.x < 0.5) { return 1.0; }
+    return exp(-g.vol.x * min(distance(wpos, g.cam_pos.xyz), g.vol.y));
+}
+
 // rayons du soleil (« Fog Shadows » du jeu) : lumière du soleil diffusée par l'air le long du
 // rayon caméra → surface, là seulement où le soleil arrive. Les points hors de la carte d'ombre
 // du décor ne comptent pas (sinon tout le lointain s'éclairerait d'un voile uniforme).
@@ -464,6 +481,21 @@ fn env_brdf(f0: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
     let ab = vec2<f32>(-1.04, 1.04) * a004 + r.zw;
     return f0 * ab.x + ab.y;
 }
+
+// Sortie des passes de la scène : la couleur, et la lumière d'ambiance (ciel, reflets) qu'elle
+// contient, brouillard compris. L'occlusion ambiante du post-traitement ne retire que celle-ci,
+// comme l'éclairage du jeu (`globalLight`) qui n'occulte pas le soleil. Les deux cibles sont
+// mélangées de la même façon : une surface translucide estompe l'ambiance de ce qu'elle couvre.
+struct SceneOut {
+    @location(0) color: vec4<f32>,
+    @location(1) ambient: vec4<f32>,
+};
+// passe sans lumière d'ambiance à occulter (translucides, lignes, ombre au sol)
+fn scene_out(c: vec4<f32>) -> SceneOut {
+    return SceneOut(c, vec4<f32>(0.0, 0.0, 0.0, c.a));
+}
+// ambiance de la surface que `shade` vient d'éclairer
+var<private> shade_amb: vec3<f32>;
 
 struct ActorU {
     tint: vec4<f32>,
@@ -1646,6 +1678,8 @@ fn shade(i: VOut) -> vec4<f32> {
     rw = normalize(vec3<f32>(rw.x, max(rw.y, 0.02), rw.z));
     let sky_refl = sky_color(rw) / max(g.quality.y, 1e-3);
     var c: vec3<f32>;
+    // lumière d'ambiance (ciel et reflets), que l'occlusion ambiante atténue
+    var amb: vec3<f32>;
     if (g.env.x > 0.5) {
         // ambiance du jeu : diffus par harmoniques sphériques, reflets dans le panorama flouté
         let irr = env_irradiance(env_dir(n)) * g.env.w;
@@ -1654,6 +1688,7 @@ fn shade(i: VOut) -> vec4<f32> {
         if (water_sky) { pre = sky_refl; }
         let spec_env = pre * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ;
         c = kd * (irr + ndl * g.sun.rgb) + spec + spec_env;
+        amb = kd * irr + spec_env;
     } else {
         // éclairage fixe du studio, à l'échelle de l'intensité d'ambiance (flags.z, 1 = d'origine)
         let fill = max(dot(n, normalize(vec3<f32>(-0.5, 0.2, -0.6))), 0.0) * 0.22 * g.flags.z;
@@ -1662,6 +1697,7 @@ fn shade(i: VOut) -> vec4<f32> {
         var env = f0 * hemi * occ * (1.0 - rough_r * 0.7) * 1.6;
         if (water_sky) { env = sky_refl * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ; }
         c = kd * (hemi + ndl * g.sun.rgb + fill) + spec + env;
+        amb = kd * (hemi + fill) + env;
     }
     c = c + lamps;
     // décor : l'ombre des personnages assombrit aussi l'ambiance, à l'opacité « Ombre au sol »
@@ -1669,7 +1705,9 @@ fn shade(i: VOut) -> vec4<f32> {
     // rien sur un sol sombre ou sous un soleil rasant. Seulement là où le soleil arrive (pas dans
     // l'ombre d'un bâtiment, pas sur une face tournée à l'opposé).
     let facing = smoothstep(0.0, 0.05, dot(ng, l));
-    c = c * (1.0 - actor.flags.y * g.shadow.z * (1.0 - sun_c) * sun_d * facing);
+    let char_dim = 1.0 - actor.flags.y * g.shadow.z * (1.0 - sun_c) * sun_d * facing;
+    c = c * char_dim;
+    amb = amb * char_dim;
     // lumières (néons, LED, voyants), portées au-delà de 1 pour que le bloom les auréole. Une
     // LED turquoise, rouge ou violette est peinte sombre dans _C (≈ 0,06 à 0,27 en linéaire) :
     // multipliée telle quelle, elle restait sous le seuil du bloom et paraissait mate. Sa teinte
@@ -1685,6 +1723,7 @@ fn shade(i: VOut) -> vec4<f32> {
     c = c + e_col * emis * EMISSIVE_GAIN * g.flags.y + glow_light * g.flags.y;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     c = c * g.quality.y;
+    amb = amb * g.quality.y;
     c = c + actor.flags.x * rim * 0.45 * vec3<f32>(1.0, 0.75, 0.2);
     // feuillages : découpe par l'alpha de la couleur (en fin de shader : les lectures de
     // texture restent en flot de contrôle uniforme). flags.w : 0 découpe nette d'origine ;
@@ -1702,12 +1741,14 @@ fn shade(i: VOut) -> vec4<f32> {
         }
     }
     c = sun_shafts(c, i.wpos, i.clip.xy);
+    shade_amb = max(amb * (shafts_keep(i.wpos) * fog_keep(i.wpos)), vec3<f32>(0.0));
     return vec4<f32>(apply_fog_shadowed(c, i.wpos), out_a);
 }
 
 @fragment
-fn fs_main(i: VOut) -> @location(0) vec4<f32> {
-    return shade(i);
+fn fs_main(i: VOut) -> SceneOut {
+    let c = shade(i);
+    return SceneOut(c, vec4<f32>(shade_amb, c.a));
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -1741,9 +1782,9 @@ fn vs_ground(@builtin(vertex_index) vi: u32) -> GOut {
     return o;
 }
 @fragment
-fn fs_ground(i: GOut) -> @location(0) vec4<f32> {
+fn fs_ground(i: GOut) -> SceneOut {
     let lit = char_shadow_at(i.wpos, vec3<f32>(0.0, 1.0, 0.0));
-    return vec4<f32>(0.0, 0.0, 0.0, (1.0 - lit) * g.shadow.z);
+    return scene_out(vec4<f32>(0.0, 0.0, 0.0, (1.0 - lit) * g.shadow.z));
 }
 
 struct LIn {
@@ -1762,8 +1803,8 @@ fn vs_line(v: LIn) -> LOut {
     return o;
 }
 @fragment
-fn fs_line(i: LOut) -> @location(0) vec4<f32> {
-    return i.color;
+fn fs_line(i: LOut) -> SceneOut {
+    return scene_out(i.color);
 }
 "#;
 
@@ -2282,7 +2323,7 @@ fn vs_particle(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u3
 // Éclairage sans normale : ambiance (vers le haut et vers la caméra) et part du soleil, avec les
 // ombres du décor et des personnages ; brouillard de la carte. Sortie prémultipliée.
 @fragment
-fn fs_particle(i: POut) -> @location(0) vec4<f32> {
+fn fs_particle(i: POut) -> SceneOut {
     let tex = textureSample(t_part, s_part, i.uv);
     let a = clamp(tex.a * i.alpha, 0.0, 1.0);
     let up = vec3<f32>(0.0, 1.0, 0.0);
@@ -2296,7 +2337,7 @@ fn fs_particle(i: POut) -> @location(0) vec4<f32> {
     }
     var c = tex.rgb * pu.color.rgb * (amb + g.sun.rgb * pu.misc.z * lit + vec3<f32>(pu.view.w)) * g.quality.y;
     c = apply_fog(c, i.wpos);
-    return vec4<f32>(c * a, a);
+    return scene_out(vec4<f32>(c * a, a));
 }
 "#;
 
@@ -2540,12 +2581,12 @@ fn vs_glow(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -
 
 // Sortie prémultipliée : un disque doux (le carré blanc du jeu, vu de loin, n'est qu'un point).
 @fragment
-fn fs_glow(i: GOut) -> @location(0) vec4<f32> {
+fn fs_glow(i: GOut) -> SceneOut {
     let r2 = dot(i.uv, i.uv);
     let shape = exp(-r2 * 3.0) * (1.0 - smoothstep(0.7, 1.0, r2));
     let a = clamp(shape * i.color.a, 0.0, 1.0);
     let c = apply_fog(i.color.rgb * g.quality.y, i.wpos);
-    return vec4<f32>(c * a, a);
+    return scene_out(vec4<f32>(c * a, a));
 }
 "#;
 
@@ -3378,6 +3419,8 @@ pub struct Target {
     samples: u32,
     /// scène HDR multiéchantillonnée (absente sans anticrénelage : on dessine dans `post.hdr_view`)
     msaa: Option<wgpu::TextureView>,
+    /// lumière d'ambiance de la scène, multiéchantillonnée (sinon `post.amb_view`)
+    msaa_amb: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     /// images intermédiaires du post-traitement (HDR résolue, occlusion, bloom)
     post: PostTargets,
@@ -3451,6 +3494,10 @@ impl Target {
             mk(HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, "msaa")
                 .create_view(&Default::default())
         });
+        let msaa_amb = (samples > 1).then(|| {
+            mk(HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, "msaa_ambiance")
+                .create_view(&Default::default())
+        });
         // la profondeur est relue par l'occlusion ambiante
         let depth = mk(
             DEPTH_FORMAT,
@@ -3459,7 +3506,7 @@ impl Target {
             "depth",
         );
         let depth_view = depth.create_view(&Default::default());
-        let post = PostTargets::new(device, post, width, height, &depth_view, msaa.as_ref());
+        let post = PostTargets::new(device, post, width, height, &depth_view, msaa.as_ref(), msaa_amb.as_ref());
         let resolve = mk(
             COLOR_FORMAT,
             1,
@@ -3471,6 +3518,7 @@ impl Target {
             height,
             samples,
             msaa,
+            msaa_amb,
             depth: depth_view,
             post,
             resolve_view: resolve.create_view(&Default::default()),
@@ -4483,6 +4531,17 @@ impl Renderer {
     }
 
     /// Pipelines de la scène pour un niveau d'anticrénelage (maillages, lignes, sol).
+    /// Cibles des passes de la scène : l'image HDR et sa lumière d'ambiance (`SceneOut` des
+    /// shaders), mélangées de la même façon. `ambient` : le shader écrit la seconde sortie ; sinon
+    /// elle reste telle quelle (ciel, sur une ambiance nulle ; lumières additives).
+    pub(crate) fn scene_targets(blend: wgpu::BlendState, ambient: bool) -> [Option<wgpu::ColorTargetState>; 2] {
+        let mask = if ambient { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
+        [
+            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL }),
+            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(blend), write_mask: mask }),
+        ]
+    }
+
     fn scene_pipelines(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
@@ -4558,15 +4617,11 @@ impl Renderer {
                 module: shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(if translucent {
-                        wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING
-                    } else {
-                        wgpu::BlendState::REPLACE
-                    }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                // (les matériaux lumineux n'ont pas d'ambiance : alpha nul, rien n'est estompé)
+                targets: &Self::scene_targets(
+                    if translucent { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE },
+                    fs != "fs_self_lit",
+                ),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -4615,11 +4670,7 @@ impl Renderer {
                     module: shader,
                     entry_point: Some("fs_line"),
                     compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
+                    targets: &Self::scene_targets(wgpu::BlendState::ALPHA_BLENDING, true),
                 }),
                 primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::LineList, ..Default::default() },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -4651,11 +4702,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some("fs_ground"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &Self::scene_targets(wgpu::BlendState::ALPHA_BLENDING, true),
             }),
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -4693,11 +4740,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some("fs_sky"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::REPLACE),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &Self::scene_targets(wgpu::BlendState::REPLACE, false),
             }),
             primitive: Default::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -4735,11 +4778,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some(entry[1]),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &Self::scene_targets(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, true),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -5022,11 +5061,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some("fs_holo"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState { color: add(wgpu::BlendFactor::SrcAlpha), alpha: add(wgpu::BlendFactor::Zero) }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &Self::scene_targets(wgpu::BlendState { color: add(wgpu::BlendFactor::SrcAlpha), alpha: add(wgpu::BlendFactor::Zero) }, false),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -5100,11 +5135,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some("fs_sat"),
                 compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &Self::scene_targets(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING, false),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -6595,16 +6626,24 @@ impl Renderer {
             let [r, g, b] = self.clear_color;
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("scene"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    // avec anticrénelage, les échantillons sont gardés : le post-traitement les
-                    // résout lui-même (moyenne pondérée selon la luminosité, voir post.rs)
-                    view: target.msaa.as_ref().unwrap_or(&target.post.hdr_view),
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
+                color_attachments: &[
+                    Some(wgpu::RenderPassColorAttachment {
+                        // avec anticrénelage, les échantillons sont gardés : le post-traitement les
+                        // résout lui-même (moyenne pondérée selon la luminosité, voir post.rs)
+                        view: target.msaa.as_ref().unwrap_or(&target.post.hdr_view),
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color { r, g, b, a: 1.0 }),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    }),
+                    // lumière d'ambiance, que l'occlusion ambiante atténue (nulle sur le fond)
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: target.msaa_amb.as_ref().unwrap_or(&target.post.amb_view),
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                    }),
+                ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     // profondeur inversée : 0 au loin (voir `camera::ViewParams::proj`)
                     view: &target.depth,
@@ -6732,18 +6771,25 @@ impl Renderer {
             if fx_draw || fields || waters {
                 drop(pass);
                 let attach = |store| {
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: target.msaa.as_ref().unwrap_or(&target.post.hdr_view),
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
-                    })
+                    [
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: target.msaa.as_ref().unwrap_or(&target.post.hdr_view),
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: target.msaa_amb.as_ref().unwrap_or(&target.post.amb_view),
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                        }),
+                    ]
                 };
                 // (profondeur lue par le shader et testée, jamais écrite)
                 let read_depth = |enc: &mut wgpu::CommandEncoder, label: &str| {
                     let mut p = enc
                         .begin_render_pass(&wgpu::RenderPassDescriptor {
                             label: Some(label),
-                            color_attachments: &[attach(wgpu::StoreOp::Store)],
+                            color_attachments: &attach(wgpu::StoreOp::Store),
                             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                                 view: &target.depth,
                                 depth_ops: None,
@@ -6843,7 +6889,7 @@ impl Renderer {
                 }
                 pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene (suite)"),
-                    color_attachments: &[attach(wgpu::StoreOp::Store)],
+                    color_attachments: &attach(wgpu::StoreOp::Store),
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &target.depth,
                         depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),

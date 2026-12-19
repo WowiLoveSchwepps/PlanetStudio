@@ -138,8 +138,7 @@ fn ground_fog(i: VOut) -> vec4<f32> {
     return vec4<f32>(col * a, a);
 }
 
-@fragment
-fn fs_field(i: VOut) -> @location(0) vec4<f32> {
+fn field_color(i: VOut) -> vec4<f32> {
     if (mat.extra2.w > 2.5) { return ground_fog(i); }
     if (mat.extra2.w > 0.5) { return additive_glow(i); }
     let t = g.quality2.w;
@@ -218,4 +217,10 @@ fn fs_field(i: VOut) -> @location(0) vec4<f32> {
         shift = screen_shift(i.clip, ff_distortion(i, z, f)) * (1.0 - cover);
     }
     return vec4<f32>(out_rgb * out_a * g.quality.y + shift, cover);
+}
+
+// champ de force : translucide, sans ambiance à occulter (voir `SceneOut`)
+@fragment
+fn fs_field(i: VOut) -> SceneOut {
+    return scene_out(field_color(i));
 }
