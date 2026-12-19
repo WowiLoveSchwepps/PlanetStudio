@@ -5921,6 +5921,7 @@ impl Renderer {
         self.post_settings.fx.grain = 0.0;
         self.post_settings.fx.vignette = 0.0;
         self.post_settings.fx.lens_dirt = 0.0;
+        self.post_settings.fx.sun_flare = 0.0;
         self.post_settings.frame = None;
         self.post_settings.ao_guide = None;
         self.render(t.as_ref(), view_proj, eye, std::slice::from_ref(item), &Lines::default());
@@ -6582,6 +6583,8 @@ impl Renderer {
         // change à chaque image de la timeline
         let mut ps = self.post_settings;
         ps.seed = (self.particle_time.max(0.0) * 1000.0).floor();
+        ps.sun_dir = (-self.light_dir).normalize_or(Vec3::Y).to_array();
+        ps.sun_color = self.sun_color.to_array();
         target.post.run(&self.post, &self.queue, &mut enc, &target.resolve_view, view_proj, eye, &ps);
         self.queue.submit(Some(enc.finish()));
     }
@@ -6691,6 +6694,7 @@ impl Renderer {
             self.post_settings.ao = 0.0;
             self.post_settings.bloom = 0.0;
             self.post_settings.fx.lens_dirt = 0.0;
+            self.post_settings.fx.sun_flare = 0.0;
             self.post_settings.fx.dof = false;
             self.render(Some(&g), view_proj, eye, items, lines);
             self.post_settings = keep;

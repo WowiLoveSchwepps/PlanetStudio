@@ -47,6 +47,11 @@ fn bloom_shape(strength: f32) -> (f32, f32) {
 }
 /// part du halo proche qui éclaire la saleté de l'objectif (× 0,25 dans le shader)
 const DIRT_BLOOM: f32 = 2.0;
+
+/// Grossissement des reflets du soleil par défaut (`g_flareZoom` : le jeu ne le donne pas).
+pub const FLARE_ZOOM: f32 = 1.0;
+/// Éclat des reflets du soleil à pleine force : × la lumière du soleil (`g_flareColor`).
+const FLARE_GAIN: f32 = 4.0;
 /// Niveau de bloom qui éclaire la saleté de l'objectif : le 1/16 (ou le plus petit), qui contient
 /// aussi les niveaux plus petits après la remontée. Un halo large : une lumière forte fait
 /// apparaître les cercles sur une bonne part de l'image, pas seulement autour d'elle.
@@ -112,6 +117,12 @@ struct PostU {
     // saleté de l'objectif : x force, y normalisation du bloom (somme des niveaux ramenée à 1),
     // z celle du niveau large qui l'éclaire, w bombé de la visière
     lens: vec4<f32>,
+    // reflets du soleil : x actifs, y grossissement (`g_flareZoom` du jeu), z, w taille du masque
+    flare: vec4<f32>,
+    // couleur des reflets (`g_flareColor` du jeu : lumière du soleil × force), w libre
+    flare_color: vec4<f32>,
+    // direction du soleil (monde, vers lui), w libre
+    sun: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> pu: PostU;
 "#;
@@ -220,6 +231,62 @@ fn ao_at(uv: vec2<f32>) -> f32 {
 fn occluded(c: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let k = smoothstep(1.0, 2.5, max(c.r, max(c.g, c.b)));
     return c * mix(ao_at(uv), 1.0, k);
+}
+"#;
+
+/// Masque des reflets du soleil (shader `SkyMask` du jeu, décompilé), au quart de la résolution :
+/// le ciel (profondeur infinie : 0 ici, au-delà de 9999 m dans le jeu) × cos⁴ de l'angle entre
+/// le regard et le soleil × (1 − r² / 2), r la distance au centre de l'image (−1..1), × le bruit
+/// `noise.dds` (64 × 64, trois canaux indépendants) étiré sur l'écran (uv × 1/8). Le bruit est
+/// tiré ici comme celui de la texture, texel par texel avec filtrage linéaire, pas lu dans le
+/// fichier. Part du ciel du bloc : moyenne de 4 points. `DEPTH_TYPE` est remplacé selon
+/// l'anticrénelage.
+const FLARE_MASK_SHADER: &str = r#"
+@group(0) @binding(3) var t_depth: DEPTH_TYPE;
+
+fn fm_pcg(v: u32) -> u32 {
+    let s = v * 747796405u + 2891336453u;
+    let w = ((s >> ((s >> 28u) + 4u)) ^ s) * 277803737u;
+    return (w >> 22u) ^ w;
+}
+fn fm_texel(x: u32, y: u32) -> vec3<f32> {
+    let h = fm_pcg((x & 63u) ^ fm_pcg((y & 63u) ^ 0x51f3u));
+    return vec3<f32>(f32(h & 255u), f32((h >> 8u) & 255u), f32((h >> 16u) & 255u)) / 255.0;
+}
+// la texture en texels (boucle de 64), filtrage bilinéaire
+fn fm_noise(t: vec2<f32>) -> vec3<f32> {
+    let q = t - 0.5;
+    let i = floor(q);
+    let f = q - i;
+    let x = u32(i32(i.x) & 63);
+    let y = u32(i32(i.y) & 63);
+    let a = mix(fm_texel(x, y), fm_texel(x + 1u, y), f.x);
+    let b = mix(fm_texel(x, y + 1u), fm_texel(x + 1u, y + 1u), f.x);
+    return mix(a, b, f.y);
+}
+
+@fragment
+fn fs_flare_mask(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    // uv de la cible ; `fu` : de l'image entière (vignettage et bruit), marge d'export à part
+    let uv = fc.xy / pu.flare.zw;
+    let fu = (uv * pu.size.xy + pu.frame.xy) / pu.frame.zw;
+    let full = vec2<f32>(textureDimensions(t_depth));
+    var sky = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2<f32>(f32(k & 1), f32(k >> 1u)) * 0.5 - 0.25;
+        let p = vec2<i32>(clamp((uv + o / pu.flare.zw) * full, vec2<f32>(0.0), full - 1.0));
+        sky += select(0.0, 0.25, textureLoad(t_depth, p, 0) <= 0.0);
+    }
+    if (sky <= 0.0) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    let w = pu.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    let d = normalize(w.xyz / w.w - pu.eye.xyz);
+    var k = clamp(dot(d, pu.sun.xyz), 0.0, 1.0);
+    k = k * k;
+    k = k * k;
+    let c = fu * 2.0 - 1.0;
+    let v = 1.0 - dot(c, c) * 0.5;
+    return vec4<f32>(sky * k * v * fm_noise(fu * 8.0), 1.0);
 }
 "#;
 
@@ -514,6 +581,8 @@ const COMPOSITE_SHADER: &str = r#"
 @group(0) @binding(5) var t_lut: texture_2d<f32>;
 // niveau large du bloom (1/16), qui éclaire la saleté de l'objectif
 @group(0) @binding(6) var t_dirt_light: texture_2d<f32>;
+// masque des reflets du soleil (`fs_flare_mask`, quart de la résolution)
+@group(0) @binding(7) var t_flare: texture_2d<f32>;
 
 fn to_srgb(c: vec3<f32>) -> vec3<f32> {
     let c1 = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
@@ -673,6 +742,61 @@ fn visor(q: vec2<f32>, corner: f32, curve: f32) -> vec3<f32> {
     return vec3<f32>(q * (big_r * asin(s) / r), 1.0 + 1.5 * (1.0 - cos_i));
 }
 
+// L'image entière (`pu.frame` : origine de la cible dans l'image et taille de l'image) et la
+// cible (`pu.size`, marge d'export comprise) : un point de l'image entière (uv, v vers le bas)
+// en NDC de la cible, et la direction du regard qui y passe
+fn full_to_ndc(u: vec2<f32>) -> vec2<f32> {
+    let t = (u * pu.frame.zw - pu.frame.xy) / pu.size.xy;
+    return vec2<f32>(t.x * 2.0 - 1.0, 1.0 - t.y * 2.0);
+}
+fn view_ray(ndc: vec2<f32>) -> vec3<f32> {
+    let w = pu.inv_view_proj * vec4<f32>(ndc, 0.5, 1.0);
+    return normalize(w.xyz / w.w - pu.eye.xyz);
+}
+
+// Reflets du soleil (shader `flare` du jeu, décompilé). Coordonnées du jeu : l'image entière sur
+// 0..1, y vers le haut (`pix`), le soleil projeté en coordonnées homogènes (w : cosinus de son
+// angle à l'axe de visée, comme le jeu qui projette sa direction). P = soleil − `g_flareZoom` ×
+// (pixel − soleil), en homogène, puis ses x et y échangés ; le pas est (1 − P − pixel.yx) ×
+// (−1/4, 1/4). Le jeu lit douze fois le masque depuis 1 − pixel, aux pas i + (2 × bruit − 6),
+// pesés en triangle (1 − |(i + 0,5) / 6 − 1|) et moyennés ; × `g_flareColor` et × son opacité,
+// 1 − cos⁴ de l'angle au centre de l'image. Ses douze lectures recopient douze fois le bord du
+// ciel, et son bruit (`noise.dds` lu sur 512 × la tangente de l'angle au centre) les change
+// d'anneau en anneau : des cercles nets sur toute l'image. Ici : `FLARE_TAPS` lectures sur la
+// même plage, même triangle, au décalage moyen du bruit (−5 pas) : la limite continue du
+// même filtre. Le masque est lu comme dans le jeu : ces coordonnées y vers le haut tombent sur
+// une texture dont v descend, u en miroir une fois, v bornée.
+fn sun_flare(fc: vec2<f32>) -> vec3<f32> {
+    let fu = (fc + pu.frame.xy) / pu.frame.zw;
+    let pix = vec2<f32>(fu.x, 1.0 - fu.y);
+    let sc = pu.view_proj * vec4<f32>(pu.sun.xyz, 0.0);
+    // NDC de la cible → image entière, y vers le haut (homogène)
+    let hx = ((sc.x + sc.w) * 0.5 * pu.size.x + pu.frame.x * sc.w) / pu.frame.z;
+    let hy = sc.w - ((sc.w - sc.y) * 0.5 * pu.size.y + pu.frame.y * sc.w) / pu.frame.w;
+    let sun = vec3<f32>(hx, hy, sc.w);
+    let r = sun - pu.flare.y * (vec3<f32>(pix, 1.0) - sun);
+    if (abs(r.z) < 1e-6) { return vec3<f32>(0.0); }
+    let p = r.yx / r.z;
+    let stp = (vec2<f32>(1.0) - p - pix.yx) * vec2<f32>(-0.25, 0.25);
+    let cs = clamp(dot(view_ray(full_to_ndc(fu)), view_ray(full_to_ndc(vec2<f32>(0.5)))), 1e-3, 1.0);
+    let start = vec2<f32>(1.0) - pix - 5.0 * stp;
+    var acc = vec3<f32>(0.0);
+    for (var i = 0; i < FLARE_TAPS; i++) {
+        // position sur les douze pas du jeu (centres des pas : 0,5 à 11,5)
+        let fi = (f32(i) + 0.5) / f32(FLARE_TAPS) * 12.0;
+        let w = (1.0 - abs(fi / 6.0 - 1.0)) * 12.0 / f32(FLARE_TAPS);
+        let q = start + (fi - 0.5) * stp;
+        // miroir une fois en u, v bornée (image entière), puis dans la cible
+        var m = vec2<f32>(min(abs(q.x), 1.0), clamp(q.y, 0.0, 1.0));
+        m = (m * pu.frame.zw - pu.frame.xy) / pu.size.xy;
+        acc += w * textureSampleLevel(t_flare, s_lin, m, 0.0).rgb / 12.0;
+    }
+    let c2 = cs * cs;
+    return acc * pu.flare_color.rgb * (1.0 - c2 * c2);
+}
+
+const FLARE_TAPS: i32 = 32;
+
 @fragment
 fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = fc.xy / pu.size.xy;
@@ -696,6 +820,9 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // halo large surtout, plus un peu du proche (cercles plus vifs près de la lumière)
         let light = textureSampleLevel(t_dirt_light, s_lin, uv, 0.0).rgb * pu.lens.z + bloom * pu.lens.y * 0.25;
         c = c + light * lens_dirt(v.xy) * v.z * pu.lens.x * DIRT_GAIN;
+    }
+    if (pu.flare.x > 0.5) {
+        c = c + sun_flare(fc.xy);
     }
 
     // étalonnage : exposition et balance des blancs en lumière linéaire, puis rendu des tons
@@ -812,6 +939,11 @@ pub struct PostFx {
     pub lens_dirt: f32,
     /// bombé de la visière qui porte cette saleté (0 plat, 1 très bombé) : effet de casque
     pub lens_curve: f32,
+    /// reflets du soleil dans l'objectif (0 à 1), d'après les shaders `SkyMask` et `flare` du jeu
+    /// (que le jeu laisse éteints : leur couleur, `FlareColor`, vaut 0)
+    pub sun_flare: f32,
+    /// grossissement des reflets (`g_flareZoom` du jeu ; sa valeur dans le jeu est inconnue)
+    pub flare_zoom: f32,
     /// profondeur de champ
     pub dof: bool,
     /// mise au point sur la cible de la caméra (sinon : `focus`)
@@ -837,6 +969,8 @@ impl Default for PostFx {
             sharpen: 0.0,
             lens_dirt: 0.0,
             lens_curve: 0.9,
+            sun_flare: 0.0,
+            flare_zoom: FLARE_ZOOM,
             dof: false,
             focus_auto: true,
             focus: 5.0,
@@ -917,6 +1051,10 @@ pub struct PostSettings {
     pub white_point: f32,
     pub luts: bool,
     pub lut_mix: f32,
+    /// soleil : direction (monde, vers lui) et lumière (linéaire, unités du studio), pour ses
+    /// reflets dans l'objectif
+    pub sun_dir: [f32; 3],
+    pub sun_color: [f32; 3],
 }
 
 impl Default for PostSettings {
@@ -938,6 +1076,8 @@ impl Default for PostSettings {
             white_point: DEFAULT_WHITE_POINT,
             luts: false,
             lut_mix: 0.0,
+            sun_dir: [0.0, 1.0, 0.0],
+            sun_color: [1.0; 3],
         }
     }
 }
@@ -960,6 +1100,9 @@ struct PostUniform {
     guide: [f32; 4],
     game: [f32; 4],
     lens: [f32; 4],
+    flare: [f32; 4],
+    flare_color: [f32; 4],
+    sun: [f32; 4],
 }
 
 /// Pipelines et dispositions du post-traitement (partagés par toutes les cibles).
@@ -990,6 +1133,8 @@ pub struct Post {
     down: wgpu::RenderPipeline,
     up: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
+    /// masque des reflets du soleil (mise en page de la profondeur de champ)
+    flare_mask: wgpu::RenderPipeline,
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1093,6 +1238,7 @@ impl Post {
                 sampler_entry(4),
                 texture_entry(5, float, false),
                 texture_entry(6, float, false),
+                texture_entry(7, float, false),
             ],
         });
         let lut =device.create_texture(&wgpu::TextureDescriptor {
@@ -1130,7 +1276,7 @@ impl Post {
             None,
         );
         let (ssao_layout, ssao) = Self::ssao_pipeline(device, samples);
-        let (dof_layout, dof, dof_smooth) = Self::dof_pipeline(device, samples);
+        let (dof_layout, dof, dof_smooth, flare_mask) = Self::dof_pipeline(device, samples);
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("msaa_resolve"),
             entries: &[texture_entry(0, wgpu::TextureSampleType::Float { filterable: false }, true)],
@@ -1189,6 +1335,7 @@ impl Post {
             down,
             up,
             composite,
+            flare_mask,
         }
     }
 
@@ -1212,7 +1359,10 @@ impl Post {
     }
 
     /// Profondeur de champ : même dépendance à l'anticrénelage que l'occlusion.
-    fn dof_pipeline(device: &wgpu::Device, samples: u32) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::RenderPipeline) {
+    fn dof_pipeline(
+        device: &wgpu::Device,
+        samples: u32,
+    ) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline, wgpu::RenderPipeline, wgpu::RenderPipeline) {
         let float = wgpu::TextureSampleType::Float { filterable: true };
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("dof"),
@@ -1232,7 +1382,9 @@ impl Post {
         );
         let pipeline = fullscreen_pipeline(device, "dof", src.clone(), &layout, "fs_dof", HDR_FORMAT, None);
         let smooth = fullscreen_pipeline(device, "dof_smooth", src, &layout, "fs_dof_smooth", HDR_FORMAT, None);
-        (layout, pipeline, smooth)
+        let mask_src = format!("{FULLSCREEN}{POST_UNIFORM}{}", FLARE_MASK_SHADER.replace("DEPTH_TYPE", Self::depth_type(samples)));
+        let flare_mask = fullscreen_pipeline(device, "flare_mask", mask_src, &layout, "fs_flare_mask", HDR_FORMAT, None);
+        (layout, pipeline, smooth, flare_mask)
     }
 
     /// Écrit les deux tables d'étalonnage (RGBA, 256 × 16 chacune) ; `None` : l'identité.
@@ -1260,7 +1412,7 @@ impl Post {
     pub fn set_samples(&mut self, device: &wgpu::Device, samples: u32) {
         if samples != self.samples {
             (self.ssao_layout, self.ssao) = Self::ssao_pipeline(device, samples);
-            (self.dof_layout, self.dof, self.dof_smooth) = Self::dof_pipeline(device, samples);
+            (self.dof_layout, self.dof, self.dof_smooth, self.flare_mask) = Self::dof_pipeline(device, samples);
             self.samples = samples;
         }
     }
@@ -1282,6 +1434,11 @@ pub struct PostTargets {
     ssao_bind: wgpu::BindGroup,
     dof_bind: wgpu::BindGroup,
     dof_smooth_bind: wgpu::BindGroup,
+    /// masque des reflets du soleil (quart de la résolution), sa taille et sa liaison (lit la
+    /// profondeur)
+    flare_view: wgpu::TextureView,
+    flare_size: (u32, u32),
+    flare_bind: wgpu::BindGroup,
     /// extraction du bloom depuis la scène nette (0) ou floutée (1)
     prefilter_binds: [wgpu::BindGroup; 2],
     /// paramètres de l'extraction : le seuil y est réécrit à chaque image
@@ -1379,6 +1536,10 @@ impl PostTargets {
         };
         let dof_bind = dof_bind_for(&hdr_view);
         let dof_smooth_bind = dof_bind_for(&dof_raw_view);
+        let flare_size = ((width / 4).max(1), (height / 4).max(1));
+        let flare_view = tex(flare_size.0, flare_size.1, HDR_FORMAT, "flare_mask");
+        // (même mise en page que la profondeur de champ : seule la profondeur y est lue)
+        let flare_bind = dof_bind_for(&hdr_view);
         let bloom_view = bloom.first().map(|b| &b.0).unwrap_or(&hdr_view);
         let dirt_view = bloom.get(dirt_level(bloom.len())).map(|b| &b.0).unwrap_or(&hdr_view);
         let composite_bind = |src: &wgpu::TextureView| {
@@ -1393,6 +1554,7 @@ impl PostTargets {
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&post.sampler) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&post.lut_view) },
                     wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(dirt_view) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&flare_view) },
                 ],
             })
         };
@@ -1428,6 +1590,9 @@ impl PostTargets {
             ssao_bind,
             dof_bind,
             dof_smooth_bind,
+            flare_view,
+            flare_size,
+            flare_bind,
             prefilter_binds: [pb0, pb1],
             prefilter_bufs: [pf0, pf1],
             down_binds,
@@ -1486,6 +1651,10 @@ impl PostTargets {
         let dof_on = fx.dof && coc >= 0.5;
         let sharpen = if settings.gpu_sharpen { fx.sharpen.clamp(0.0, 1.0) } else { 0.0 };
         let wb = fx.white_balance();
+        // reflets du soleil : leurs lectures parcourent toute l'image ; une photo en plusieurs
+        // tuiles n'en a qu'une partie à chaque fois (sans reflets). Une seule tuile couvre l'image.
+        let flare_on = fx.sun_flare > 0.0 && frame[2] <= self.width as f32 && frame[3] <= self.height as f32;
+        let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let u = PostUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
@@ -1528,6 +1697,15 @@ impl PostTargets {
                 if bloom_on { 1.0 } else { 0.0 },
                 fx.lens_curve.clamp(0.0, 1.0),
             ],
+            flare: [flag(flare_on), fx.flare_zoom, self.flare_size.0 as f32, self.flare_size.1 as f32],
+            flare_color: {
+                let k = fx.sun_flare.clamp(0.0, 1.0) * FLARE_GAIN;
+                [settings.sun_color[0] * k, settings.sun_color[1] * k, settings.sun_color[2] * k, 0.0]
+            },
+            sun: {
+                let d = Vec3::from(settings.sun_dir).normalize_or(Vec3::Y);
+                [d.x, d.y, d.z, 0.0]
+            },
         };
         queue.write_buffer(&post.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -1603,6 +1781,12 @@ impl PostTargets {
                 p.set_bind_group(0, bind, &[]);
                 p.draw(0..3, 0..1);
             }
+        }
+        if flare_on {
+            let mut p = pass(enc, &self.flare_view, black, "flare_mask");
+            p.set_pipeline(&post.flare_mask);
+            p.set_bind_group(0, &self.flare_bind, &[]);
+            p.draw(0..3, 0..1);
         }
         // assemblage, puis FXAA et netteté en relais entre les deux images intermédiaires
         let mut stages: Vec<(&wgpu::RenderPipeline, &str)> = Vec::new();
