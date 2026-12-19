@@ -708,7 +708,9 @@ et `--decor-shadow 300` la zone ombrée. `--sky-hour 21` choisit le ciel de la c
 heure. `--no-fog` retire le brouillard et `--fog-density 2` le double ; `--no-sky-light` garde
 l'ambiance de `--ambiance` au lieu de celle du ciel ; `--indar-perso` (après `--look`) applique
 l'ambiance d'Indar de PlanetSideLocal. La variable `CIEL_PNG=pano.png` enregistre l'ambiance tirée
-du ciel. `--decor-lights 0` éteint
+du ciel. `--sky-file sky_Indar.xml` impose un fichier de ciel à la carte, par exemple extrait
+d'une autre version du jeu : ses fichiers inclus sont lus à côté de lui s'ils y sont, ses
+textures viennent toujours du jeu. `--decor-lights 0` éteint
 les lampes du décor (`--decor-lights 2` les double). `--no-effects` retire les effets animés du
 décor (`EFFETS=1` en donne la liste). `--no-sun-rays` retire les
 rayons du soleil et `--sun-rays 2` les renforce.

@@ -699,7 +699,9 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   `--sun*` option, the sun and the ambiance also follow that hour. `--no-fog` removes the fog and
   `--fog-density 2` doubles it; `--no-sky-light` keeps the `--ambiance` ambiance instead of the
   sky's; `--indar-perso` (after `--look`) applies PlanetSideLocal's Indar look. The
-  `CIEL_PNG=pano.png` variable saves the ambiance taken from the sky.
+  `CIEL_PNG=pano.png` variable saves the ambiance taken from the sky. `--sky-file sky_Indar.xml`
+  imposes a sky file on the map, for instance one extracted from another version of the game: the
+  files it includes are read next to it when present, its textures always come from the game.
 - `--decor-lights 0` turns off the scenery lamps (`--decor-lights 2` doubles them).
   `--no-effects` removes the scenery's animated effects (`EFFETS=1` lists them). `--no-sun-rays`
   removes the sun rays and `--sun-rays 2` strengthens them.
