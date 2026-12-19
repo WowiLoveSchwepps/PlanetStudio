@@ -16,6 +16,7 @@
 //!   [--background r,v,b] [--amb-key IMAGE:intensité[,rotation[,r,v,b]] ...] (ambiance et fond animés)
 //!   [--ambiance studio|indar|indar-savane|amerish|esamir|nexus|dome|exterieur] [--ambiance-rot degrés] [--ambiance-int facteur]
 //!   [--camo aucun|defaut|TEXTURE] [--camo-scale répétitions] [--camo-int 0..1]
+//!   [--camo-rot degrés] [--camo-opacity 0..1] [--camo-gradient ombre,ton moyen,haute lumière (9 nombres RVB)]
 //!   [--decal aucune|defaut|TEXTURE] [--decal-opacity 0..1]
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
@@ -253,6 +254,14 @@ pub fn run(args: &[String]) -> Result<()> {
             "--decal" => decal.choice = Decal::choice_from_arg(it.next().context("--decal aucune|defaut|TEXTURE")?),
             "--decal-opacity" => decal.opacity = it.next().context("--decal-opacity 0..1")?.parse()?,
             "--camo-int" => camo.strength = it.next().context("--camo-int 0..1")?.parse()?,
+            "--camo-rot" => camo.rotation = it.next().context("--camo-rot DEGRÉS")?.parse()?,
+            "--camo-opacity" => camo.opacity = it.next().context("--camo-opacity 0..1")?.parse()?,
+            "--camo-gradient" => {
+                let v = floats(it.next().context("--camo-gradient R,V,B,R,V,B,R,V,B (ombre, ton moyen, haute lumière)")?, 9)?;
+                camo.shadow = [v[0], v[1], v[2]];
+                camo.midtone = [v[3], v[4], v[5]];
+                camo.highlight = [v[6], v[7], v[8]];
+            }
             "--ambiance-rot" => lighting.rotation = it.next().context("--ambiance-rot DEGRÉS")?.parse()?,
             "--ambiance-int" => lighting.intensity = it.next().context("--ambiance-int FACTEUR")?.parse()?,
             "--light" => {

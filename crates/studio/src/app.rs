@@ -1216,6 +1216,34 @@ impl StudioApp {
                 ui.label(tr!("Intensité", "Intensity"));
                 ui.add(egui::Slider::new(&mut c.strength, 0.0..=1.0));
             });
+            // réglages que le serveur du jeu envoie avec chaque camouflage (shader `TilingTint`)
+            ui.horizontal(|ui| {
+                ui.label(tr!("Rotation", "Rotation"));
+                ui.add(crate::calc::drag(&mut c.rotation).range(-180.0..=180.0).speed(0.5).suffix("°"));
+                ui.label(tr!("Opacité", "Opacity")).on_hover_text(tr!(
+                    "Réglage du jeu : 1, le motif remplace la couleur de la tenue ; 0, il l'éclaircit ou l'assombrit.",
+                    "Game setting: at 1 the pattern replaces the outfit's color; at 0 it lightens or darkens it."
+                ));
+                ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0));
+            });
+            ui.horizontal(|ui| {
+                ui.label(tr!("Dégradé", "Gradient")).on_hover_text(tr!(
+                    "Couleurs que le jeu donne aux tons sombres, moyens et clairs du motif (noir, gris, blanc : motif inchangé). \
+                     Le jeu colore les motifs en niveaux de gris avec des couleurs absentes de ses fichiers : laissé neutre, \
+                     le dégradé de ces motifs suit alors la couleur de la tenue.",
+                    "Colors the game gives to the pattern's dark, middle and light tones (black, gray, white: pattern unchanged). \
+                     The game colors grayscale patterns with colors missing from its files: left neutral, \
+                     their gradient follows the outfit's color."
+                ));
+                ui.color_edit_button_rgb(&mut c.shadow).on_hover_text(tr!("Ombre", "Shadow"));
+                ui.color_edit_button_rgb(&mut c.midtone).on_hover_text(tr!("Ton moyen", "Midtone"));
+                ui.color_edit_button_rgb(&mut c.highlight).on_hover_text(tr!("Haute lumière", "Highlight"));
+                if ui.add_enabled(!c.neutral_tint(), egui::Button::new(tr!("Neutre", "Neutral"))).clicked() {
+                    c.highlight = camo::HIGHLIGHT;
+                    c.midtone = camo::MIDTONE;
+                    c.shadow = camo::SHADOW;
+                }
+            });
         });
         if ui.button(tr!("Appliquer à tous les personnages", "Apply to all characters")).clicked() {
             apply_all = true;
