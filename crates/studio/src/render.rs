@@ -522,6 +522,8 @@ struct MaterialU {
 @group(2) @binding(10) var s_main: sampler;
 // terrain mélangé : relief des détails d'écosystème (une couche chacun, comme un `_N`)
 @group(2) @binding(11) var t_econ: texture_2d_array<f32>;
+// structures : masque de mélange de `StructureBlend` (UV2)
+@group(2) @binding(12) var t_blend: texture_2d<f32>;
 
 struct VIn {
     @location(0) pos: vec3<f32>,
@@ -644,6 +646,38 @@ fn overlay_inverse(b: vec3<f32>, m: vec3<f32>) -> vec3<f32> {
 fn overlay(b: vec4<f32>, m: vec4<f32>) -> vec4<f32> {
     let lo = clamp(m * 2.0, vec4<f32>(0.0), vec4<f32>(1.0));
     return clamp(m * 2.0 - 1.0, vec4<f32>(0.0), vec4<f32>(1.0)) * (1.0 - b * lo) + b * lo;
+}
+
+// Détail de relief des structures du jeu (`Structure`, `StructureBlend`, désassemblés) : la
+// direction `d` (`_DS` × 2 − 1) pèse jusqu'à trois faces de la cubemap de motifs (|d.x|, |d.y|,
+// |d.z|), son signe choisit la face. Le jeu lit sa cubemap avec les directions ± (0,5 ; u ; v),
+// ± (v ; 0,5 ; u) et ± (u ; v ; 0,5), (u, v) étant la place dans la répétition (fract(UV ×
+// fréquence) − 0,5) : ici, les mêmes texels de chaque face (conventions des cubemaps D3D), donc
+// des motifs transposés ou retournés selon la face. Renvoie le relief X, Y (A et G × 2 − 1) et
+// les joints (R), pondérés.
+fn structure_detail(d: vec3<f32>, uvf: vec2<f32>, bias: f32) -> vec3<f32> {
+    let f = fract(uvf) - 0.5;
+    let k = exp2(bias);
+    let gx = dpdx(uvf) * k;
+    let gy = dpdy(uvf) * k;
+    // faces X et Y : u et v échangés
+    let sx = textureSampleGrad(t_dcube, s_tex, vec2<f32>(0.5 - f.y, select(0.5 + f.x, 0.5 - f.x, d.x > 0.0)), select(1, 0, d.x > 0.0), gx.yx, gy.yx);
+    let sy = textureSampleGrad(t_dcube, s_tex, vec2<f32>(select(0.5 - f.y, 0.5 + f.y, d.y > 0.0), 0.5 + f.x), select(3, 2, d.y > 0.0), gx.yx, gy.yx);
+    let sz = textureSampleGrad(t_dcube, s_tex, vec2<f32>(0.5 + f.x, select(0.5 + f.y, 0.5 - f.y, d.z > 0.0)), select(5, 4, d.z > 0.0), gx, gy);
+    let a = abs(d);
+    let r = sx.agr * a.x + sy.agr * a.y + sz.agr * a.z;
+    return vec3<f32>(r.xy * 2.0 - (a.x + a.y + a.z), r.z);
+}
+
+// couleur superposée des structures (« overlay » du jeu, sur la couleur et la rugosité, en valeurs
+// sRGB) : texture `o` (gris 0,5 = neutre) dosée par le masque `k`
+fn structure_overlay(b: vec4<f32>, o: vec4<f32>, k: f32) -> vec4<f32> {
+    return overlay(b, k * (o - 0.5) + 0.5);
+}
+
+// texture lue en valeurs brutes : reconvertie si elle a été chargée en sRGB (`srgb` = 1)
+fn raw_value(c: vec4<f32>, srgb: f32) -> vec4<f32> {
+    return vec4<f32>(select(c.rgb, to_srgb(c.rgb), srgb > 0.5), c.a);
 }
 
 // nappe de brouillard (`GroundFog`, `mat.extra2.w` = 3) : le vertex shader du jeu la relève d'un
@@ -1116,7 +1150,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let camo_mod = base * (1.0 + camo_m * (2.0 * camo_g - 1.0));
     base = camo_mod * (1.0 - camo_op) + camo_op * mix(base, camo_g, camo_m * camo_op);
     // l'alpha du motif règle le matériau de la tenue : 0,5 le laisse tel quel ; en dessous, il
-    // ramène le métal (R), la brillance (G) et 1 − A de _S vers 0 (tissu mat), au-dessus vers 1
+    // ramène le métal (R), le glaze (G) et le lissé 1 − A de _S vers 0 (tissu mat), au-dessus vers 1
     // (les motifs du jeu ont un alpha de 105/255 : un peu plus mat)
     let camo_a = camo_m * (camo_t.a - 0.5) + 0.5;
     let camo_k = mix(saturate(camo_a * 2.0) * vec3<f32>(ts.r, ts.g, 1.0 - ts.a), vec3<f32>(1.0), saturate(camo_a * 2.0 - 1.0));
@@ -1207,6 +1241,58 @@ fn shade(i: VOut) -> vec4<f32> {
         base = base * mix(vec3<f32>(1.0), oc * OVERLAY_GAIN, tn.b);
     }
 
+    // structures du jeu (shaders `Structure` et `StructureBlend`, désassemblés ; `mat.detail.w`
+    // = 2 ou 3, réglages dans `mat.eco_size`, voir `StructureMat`). Calculs en valeurs sRGB.
+    // - détail de relief (`structure_detail`) sur UV1 × `DetailFrequency`, dosé par
+    //   `DetailBumpiness` : il penche la normale (× 0,5) et ses joints (R² × dose × 0,5)
+    //   s'ajoutent à la rugosité (A de _S) ;
+    // - `TilingOverlay` (UV1) là où le dit le canal R du relief, puis `Overlay2` (UV2, `Structure`)
+    //   là où le dit son canal B : mélange « overlay » de la couleur et de la rugosité ;
+    // - `StructureBlend` : couche B (couleur et _S sur UV0 × `ScaleB`, détail de direction fixe
+    //   `DetailSelectB`), posée selon la normale du monde (y / `TransitionWidth` ×
+    //   `TransitionDirection` − `TransitionOffset` / `TransitionWidth`) et le masque `BlendMask`
+    //   (UV2, × 2), adoucie par `TransitionSharpness` puis par 6x⁵ − 15x⁴ + 10x³. Le relief de
+    //   base s'efface sous la couche B. (`TilingOverlayB` n'est pas repris : plus de place pour
+    //   une texture, et peu de matériaux s'en servent.)
+    var st_n = vec2<f32>(0.0);
+    var st_base_k = 1.0;
+    let st_kind = select(0.0, mat.detail.w - 1.0, mat.flags.w < 0.5 && mat.detail.w > 1.5);
+    if (st_kind > 0.5) {
+        let sk0 = mat.eco_size[0];
+        let sk1 = mat.eco_size[1];
+        let sk2 = mat.eco_size[2];
+        let sk3 = mat.eco_size[3];
+        let sk4 = mat.eco_size[4];
+        let tw = select(-1.0, 1.0, i.tangent.w >= 0.0);
+        let nm = select(tn, textureSampleBias(t_normal, s_main, i.uv1, bias), sk0.y > 0.5);
+        let dsel = raw_value(textureSampleBias(t_dsel, s_tex, i.uv, bias), sk0.w).rgb * 2.0 - 1.0;
+        let da = structure_detail(dsel, select(i.uv1, i.uv, sk0.z > 0.5) * mat.extra2.x, bias) * mat.detail.z;
+        let pa = da.xy * sk0.x * 0.5 * vec2<f32>(tw, 1.0);
+        var ca = vec4<f32>(to_srgb(base), saturate(da.z * da.z * sk0.x * 0.5 + ts.a));
+        ca = structure_overlay(ca, raw_value(textureSampleBias(t_camo, s_tex, i.uv1, bias), sk1.z), nm.r);
+        let o2 = structure_overlay(ca, raw_value(textureSampleBias(t_overlay, s_tex, i.uv2, bias), sk1.w), nm.b);
+        ca = select(ca, o2, st_kind < 1.5);
+        // couche B (lue dans tous les cas : dérivées en flot uniforme)
+        let m = raw_value(textureSampleBias(t_blend, s_tex, i.uv2, bias), sk4.w).r;
+        let tsh = max(1.0 - sk2.z, 1e-3);
+        let tw_ = max(abs(sk2.x), 1e-3) * select(-1.0, 1.0, sk2.x >= 0.0);
+        let ny = normalize(i.normal).y;
+        let xd = saturate((ny / tw_ * sk2.w - sk2.y / tw_ + 2.0 * m - sk2.z) / (2.0 * tsh));
+        let xm = saturate((m - sk2.z * 0.5) / tsh);
+        let x = select(xm, xd, sk2.w != 0.0);
+        let t = select(0.0, x * x * x * (x * (x * 6.0 - 15.0) + 10.0), st_kind > 1.5);
+        let uvb = i.uv * sk3.x;
+        let cb = to_srgb(textureSampleBias(t_decal, s_tex, uvb, bias).rgb);
+        let sb = textureSampleBias(t_overlay, s_tex, uvb, bias);
+        let db = structure_detail(sk4.xyz * 2.0 - 1.0, i.uv1 * sk3.y, bias);
+        let pb = db.xy * sk3.z * 0.5 * vec2<f32>(tw, 1.0);
+        let sb_a = saturate(db.z * db.z * sk3.z * 0.5 + sb.a);
+        base = to_linear(mix(ca.rgb, cb, t));
+        ts = vec4<f32>(mix(ts.rg, sb.rg, t), mix(ts.b, select(sb.b, 0.0, sk3.w > 0.5), t), mix(ca.a, sb_a, t));
+        st_n = pa * (1.0 - t) + pb * t;
+        st_base_k = 1.0 - t;
+    }
+
     // normale géométrique, retournée pour les faces vues de dos
     let n0 = normalize(i.normal);
     var ng = n0;
@@ -1216,9 +1302,17 @@ fn shade(i: VOut) -> vec4<f32> {
     if (abs(i.tangent.w) > 0.001 && g.flags.x > 0.5) {
         let t = normalize(i.tangent.xyz - n0 * dot(n0, i.tangent.xyz));
         let b = cross(n0, t) * sign(i.tangent.w);
-        let x = tn.a * 2.0 - 1.0 + detail_xy.x;
-        let y = tn.g * 2.0 - 1.0 + detail_xy.y;
-        let z = sqrt(max(1.0 - x * x - y * y, 0.0));
+        let bx = tn.a * 2.0 - 1.0;
+        let by = tn.g * 2.0 - 1.0;
+        var x = bx + detail_xy.x;
+        var y = by + detail_xy.y;
+        var z = sqrt(max(1.0 - x * x - y * y, 0.0));
+        // structures : le relief du détail s'ajoute à la normale de base, dont Z reste le sien
+        if (st_kind > 0.5) {
+            x = bx * st_base_k + st_n.x;
+            y = by * st_base_k + st_n.y;
+            z = sqrt(max(1.0 - bx * bx - by * by, 0.0));
+        }
         let p = normalize(t * x + b * y + n0 * z);
         // sur une face vue de dos, on garde la même perturbation de l'autre côté
         n = normalize(p - n0 * dot(p, n0) + ng * abs(dot(p, n0)));
@@ -1451,21 +1545,24 @@ fn shade(i: VOut) -> vec4<f32> {
         base = max(mix(vec3<f32>(luma(base)), base, g.skyp.z), vec3<f32>(0.0));
     }
 
-    // _S : R métal, G brillance (plus forte sur l'œil que sur la peau : rugosité = 1 − G),
-    // B émissif, A occlusion spéculaire
+    // _S, comme le lit l'éclairage du jeu (`globalLight`, qui reçoit R, G et A dans son
+    // `gbuffer2`) : R métal et G « glaze », le reflet des matières non métalliques, tous deux au
+    // carré ; B émissif ; A rugosité (l'effet décrit A comme le lissé inversé ; le jeu en fait,
+    // au carré, la largeur de son lobe de Beckmann, comme ici rugosité² celle du GGX)
     // les feuillages n'ont ni métal ni émissif (leur _S ne suit pas cette convention : sans
     // cela, le feuillage scintille)
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
-    var metal = select(ts.r, 0.0, leaf);
+    var metal = select(ts.r * ts.r, 0.0, leaf);
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
-    let rough0 = select(clamp(1.0 - ts.g, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
+    let rough0 = select(clamp(ts.a, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
     // tissu ou armure mouillés : film d'eau brillant
     var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
     var emis = select(ts.b, 0.0, leaf);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
-    var occ = select(select(ts.a, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
+    // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
+    var occ = select(select(ts.g * ts.g, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
     // Auraxium : l'alpha de la table mêle `auMetallicMin` et `Max` (métal), `auSmoothnessMin` et
     // `Max` (brillance), `auDielectricMin` et `Max` (reflet des parties non métalliques, que le jeu
     // écrit avec le métal : ici l'occlusion des reflets) ; émissif `auEmissiveScale` × (1 ± alpha ×
@@ -2772,6 +2869,58 @@ struct GpuMesh {
     /// armure Auraxium : table de couleur (minuscules) et réglages (voir `aur_params`)
     aur_lookup: Option<String>,
     aur_k: Option<[f32; 20]>,
+    /// structures du jeu (`Structure`, `StructureBlend`), voir [`StructureMat`]
+    structure: Option<StructureMat>,
+}
+
+/// Matériau d'un shader de structure du jeu (`Structure`, `StructureBlend`, désassemblés).
+#[derive(Clone, Debug)]
+struct StructureMat {
+    /// 1 : `Structure`, 2 : `StructureBlend`
+    kind: u8,
+    /// réglages, rangés dans `mat.eco_size` (les indicateurs « sRGB » sont remplis par
+    /// `make_material`, selon les textures chargées) :
+    /// 0..4 `DetailBumpiness`, `UseUV1ForOverlayMask`, `UseUV0ForDetailBump`, `DetailMask` en sRGB ;
+    /// 4..8 —, —, `TilingOverlay` en sRGB, `Overlay2` en sRGB ;
+    /// 8..12 `TransitionWidth`, `TransitionOffset`, `TransitionSharpness`, `TransitionDirection` ;
+    /// 12..16 `ScaleB`, `DetailFrequencyB`, `DetailBumpinessB`, `EmissiveIsTransB` ;
+    /// 16..20 `DetailSelectB` (RGB), `BlendMask` en sRGB
+    k: [f32; 20],
+    /// textures (minuscules) : `TilingOverlay`, `Overlay2`, et la couche B de `StructureBlend`
+    tiling_overlay: Option<String>,
+    overlay2: Option<String>,
+    diffuse_b: Option<String>,
+    spec_b: Option<String>,
+    blend_mask: Option<String>,
+}
+
+/// Réglages d'un matériau de structure (valeurs par défaut : celles des shaders du jeu).
+fn structure_params(m: &forgelight::Mesh) -> Option<StructureMat> {
+    let kind = m.structure_kind();
+    if kind == 0 {
+        return None;
+    }
+    let f = |name: &str, default: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(default);
+    // booléens et entiers : leurs bits (0 = faux)
+    let b = |name: &str| if m.param(name).and_then(|v| v.first()).is_some_and(|x| x.to_bits() != 0) { 1.0 } else { 0.0 };
+    let sel = m.param("DetailSelectB").filter(|v| v.len() >= 3).map_or([0.5; 3], |v| [v[0], v[1], v[2]]);
+    let mut k = [0.0; 20];
+    k[0] = f("DetailBumpiness", 0.0);
+    k[1] = b("UseUV1ForOverlayMask");
+    k[2] = b("UseUV0ForDetailBump");
+    k[8..12].copy_from_slice(&[f("TransitionWidth", 0.5), f("TransitionOffset", 0.0), f("TransitionSharpness", 0.25), f("TransitionDirection", 1.0)]);
+    k[12..16].copy_from_slice(&[f("ScaleB", 1.0), f("DetailFrequencyB", 20.0), f("DetailBumpinessB", 0.0), b("EmissiveIsTransB")]);
+    k[16..19].copy_from_slice(&sel);
+    let tex = |s: u32| m.slot_texture(s).map(|t| t.to_ascii_lowercase());
+    Some(StructureMat {
+        kind,
+        k,
+        tiling_overlay: tex(slot::TILING_OVERLAY),
+        overlay2: if kind == 1 { tex(slot::OVERLAY) } else { None },
+        diffuse_b: if kind == 2 { tex(slot::DIFFUSE_B) } else { None },
+        spec_b: if kind == 2 { tex(slot::SPEC_B) } else { None },
+        blend_mask: if kind == 2 { tex(slot::BLEND_MASK) } else { None },
+    })
 }
 
 /// Décor d'une carte : toutes les matrices d'instance dans un seul tampon, dessinées par lots
@@ -3304,6 +3453,8 @@ pub struct Renderer {
     /// couche plate)
     default_detail_select: wgpu::TextureView,
     default_detail_cube: wgpu::TextureView,
+    /// couleur superposée sans effet (gris 0,5 partout, alpha compris), en valeurs brutes
+    default_neutral: wgpu::TextureView,
     textures: HashMap<String, wgpu::TextureView>,
     /// textures à plusieurs couches (cubemaps de détail), vues comme tableaux de textures
     layered: std::collections::HashSet<String>,
@@ -3731,6 +3882,8 @@ impl Renderer {
                     count: None,
                 },
                 tex_entry(9),
+                // structures : masque de mélange de `StructureBlend`
+                tex_entry(12),
                 // terrain mélangé : relief des détails d'écosystème (tableau)
                 wgpu::BindGroupLayoutEntry {
                     binding: 11,
@@ -4119,14 +4272,16 @@ impl Renderer {
             default_diffuse: px([200, 200, 200, 255], COLOR_FORMAT),
             // relief plat (X = A, Y = G à 0,5)
             default_normal: px([128, 128, 255, 128], DATA_FORMAT),
-            // diélectrique moyennement rugueux, sans émissif
-            default_spec: px([0, 140, 0, 255], DATA_FORMAT),
+            // sans _S : diélectrique moyennement rugueux (A = 0,45), reflet plein (glaze 1), sans
+            // émissif
+            default_spec: px([0, 255, 0, 115], DATA_FORMAT),
             // gris moyen : sans effet, le camouflage étant coupé par le matériau
             default_camo: px([128, 128, 128, 255], COLOR_FORMAT),
             // transparente
             default_decal: px([0, 0, 0, 0], COLOR_FORMAT),
             default_detail_select: px([128, 128, 255, 0], DATA_FORMAT),
             default_detail_cube: Self::make_texture_layers(&device, &queue, 1, 1, 1, true, &[vec![0, 128, 0, 128]], DATA_FORMAT),
+            default_neutral: px([128, 128, 128, 128], DATA_FORMAT),
             device,
             queue,
             mesh_pipeline,
@@ -5282,6 +5437,35 @@ impl Renderer {
             params[15] = 2.0;
             params[16..36].copy_from_slice(k.as_flattened());
         }
+        // structures du jeu : genre dans `detail.w` (2 : `Structure`, 3 : `StructureBlend`),
+        // détail présent dans `detail.z`, réglages dans `eco_size` ; le détail répété et la
+        // couleur superposée génériques sont coupés. Textures : `TilingOverlay` à la place du
+        // camouflage ; `Overlay2` (`Structure`) ou `SpecB` à la place de la couleur superposée ;
+        // `DiffuseB` à la place de la décalcomanie ; `BlendMask` en liaison 12. Une texture
+        // chargée en sRGB (selon son nom) est signalée, le shader la relit en valeurs brutes.
+        let mut blend_mask = &self.default_neutral;
+        if let Some(st) = &mesh.structure {
+            let srgb = |n: &Option<String>| n.as_deref().filter(|n| flat(n).is_some()).map_or(0.0, |n| flag(!is_linear_texture(n)));
+            let view = |n: &Option<String>| n.as_deref().and_then(flat);
+            let mut k = st.k;
+            k[3] = srgb(&mesh.detail_select);
+            k[6] = srgb(&st.tiling_overlay);
+            k[7] = srgb(&st.overlay2);
+            k[19] = srgb(&st.blend_mask);
+            params[6] = on(cube);
+            params[7] = st.kind as f32 + 1.0;
+            params[8] = 0.0;
+            params[9] = 0.0;
+            params[36..56].copy_from_slice(&k);
+            c = view(&st.tiling_overlay).unwrap_or(&self.default_neutral);
+            if st.kind == 1 {
+                ov = view(&st.overlay2).unwrap_or(&self.default_neutral);
+            } else {
+                ov = view(&st.spec_b).unwrap_or(&self.default_spec);
+                dv = view(&st.diffuse_b).unwrap_or(&self.default_diffuse);
+                blend_mask = view(&st.blend_mask).unwrap_or(&self.default_neutral);
+            }
+        }
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
             contents: bytemuck::cast_slice(&params),
@@ -5314,6 +5498,7 @@ impl Renderer {
                     binding: 9,
                     resource: wgpu::BindingResource::TextureView(ov),
                 },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(blend_mask) },
                 // couleur et relief propres au maillage : chaque quart de terrain a sa texture, qui
                 // ne boucle pas (sinon son bord opposé déborde et dessine les carrés)
                 wgpu::BindGroupEntry {
@@ -5454,6 +5639,7 @@ impl Renderer {
                             .map(|s| m.slot_texture(s).map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase())))
                             .concat()
                         + &format!("|r{}", m.detail_repeat)
+                        + &structure_params(m).map_or(String::new(), |st| format!("|st{st:?}"))
                         + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
                     alpha_test: is_alpha_tested(&m.material_definition),
                     terrain: m.material_definition == "Terrain",
@@ -5482,6 +5668,7 @@ impl Renderer {
                     water_k: water_params(m),
                     aur_lookup: m.aur_lookup().map(|t| t.to_ascii_lowercase()),
                     aur_k: aur_params(m),
+                    structure: structure_params(m),
                 }
             })
             .collect();
