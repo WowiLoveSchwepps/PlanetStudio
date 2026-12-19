@@ -132,6 +132,13 @@ impl AssetIndex {
         self.read_entry(e)
     }
 
+    /// Lit un asset par le hash de son nom : pour ceux dont le nom n'est connu nulle part
+    /// (tables `<Definitions>` de `data_x64_0.pack2`).
+    pub fn read_hash(&self, hash: u64) -> Result<Vec<u8>> {
+        let e = self.entries.get(&hash).with_context(|| format!("asset introuvable : {hash:#018x}"))?;
+        self.read_entry(e)
+    }
+
     /// Ajoute des noms connus (seuls ceux présents dans les packs sont gardés).
     pub fn add_names<I: IntoIterator<Item = String>>(&mut self, names: I) -> usize {
         let mut n = 0;

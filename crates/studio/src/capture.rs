@@ -19,6 +19,8 @@
 //!   [--camo-rot degrés] [--camo-opacity 0..1] [--camo-gradient ombre,ton moyen,haute lumière (9 nombres RVB)]
 //!   [--decal aucune|defaut|TEXTURE] [--decal-opacity 0..1]
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
+//!   [--impact NOM:X,Z | NOM:X,Y,Z,DX,DY,DZ ...] (impact du jeu posé sur le décor, repère du studio :
+//!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
 //!   [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
 //!   le soleil et l'ambiance suivent aussi l'heure) [--no-fog] [--fog-density facteur]
@@ -93,6 +95,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut sun_rays = 1.0f32;
     let mut decor_ground: Option<f32> = None;
     let mut decor_shadow: Option<f32> = None;
+    let mut impact_args: Vec<String> = Vec::new();
     let mut eye_arg: Option<Vec3> = None;
     let mut target_arg: Option<Vec3> = None;
     let mut fov = 40.0f32;
@@ -133,6 +136,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--wind-dir" => particles.wind_dir = it.next().context("--wind-dir DEGRÉS")?.parse()?,
             "--decor-ground" => decor_ground = Some(it.next().context("--decor-ground HAUTEUR")?.parse()?),
             "--decor-shadow" => decor_shadow = Some(it.next().context("--decor-shadow MÈTRES")?.parse()?),
+            "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
             "--eye" => eye_arg = Some(Vec3::from_slice(&floats(it.next().context("--eye X,Y,Z")?, 3)?)),
             "--target" => target_arg = Some(Vec3::from_slice(&floats(it.next().context("--target X,Y,Z")?, 3)?)),
             "--fov" => fov = it.next().context("--fov DEGRÉS")?.parse()?,
@@ -442,6 +446,9 @@ pub fn run(args: &[String]) -> Result<()> {
             }
         }
         crate::decor::upload(&mut renderer, &data);
+        if !impact_args.is_empty() {
+            place_impacts(&gd, &mut renderer, &data, &impact_args)?;
+        }
         // CIEL_PNG=fichier.png : enregistre l'ambiance tirée du ciel (contrôle visuel)
         if let (Some(e), Some(p)) = (data.sky.as_ref().and_then(|k| k.env.as_ref()), std::env::var_os("CIEL_PNG")) {
             crate::app::write_png(std::path::Path::new(&p), e.width, e.height, &e.preview())?;
@@ -687,6 +694,37 @@ fn lighting_for(renderer: &mut Renderer, lighting: &Lighting, sun: &SunTrack, am
 }
 
 /// « 1,2,3 » → n nombres
+/// Impacts de `--impact` posés sur le décor chargé.
+fn place_impacts(gd: &GameData, renderer: &mut Renderer, data: &crate::decor::DecorData, args: &[String]) -> Result<()> {
+    use crate::impacts::{Catalog, Impact};
+    let catalog = Catalog::load(gd);
+    anyhow::ensure!(!catalog.defs.is_empty(), "--impact : table des impacts absente de ce jeu");
+    let sheet = crate::impacts::load_sheet(gd, &catalog).context("--impact : planche DecalSheet illisible")?;
+    renderer.set_impact_sheet([&sheet[0], &sheet[1], &sheet[2]]);
+    let s = &data.settings;
+    let ground = s.ground.unwrap_or(0.0);
+    let relief = data.relief.clone().context("--impact : décor sans relief")?;
+    let footing = crate::relief::Footing { relief, ground, max_slope: 90.0 };
+    let origin = Vec3::new(s.center[0], ground, s.center[1]);
+    let mut list = Vec::new();
+    for (k, a) in args.iter().enumerate() {
+        let (name, nums) = a.split_once(':').context("--impact NOM:X,Z")?;
+        let def = catalog.get(name).with_context(|| format!("--impact : décalcomanie inconnue « {name} »"))?;
+        let n = nums.split(',').count();
+        let v = floats(nums, if n == 2 { 2 } else { 6 })?;
+        let (o, d) = match v[..] {
+            [x, z] => (Vec3::new(x, 1000.0, z), -Vec3::Y),
+            [x, y, z, dx, dy, dz] => (Vec3::new(x, y, z), Vec3::new(dx, dy, dz).normalize_or(-Vec3::Y)),
+            _ => unreachable!(),
+        };
+        let (p, normal) = footing.ray_surface(o, d, 3000.0).with_context(|| format!("--impact {a} : aucune surface touchée"))?;
+        println!("impact {} ({}) en {p:.2}, normale {normal:.2}", def.name, crate::impacts::label(def));
+        list.push(Impact::new(def, &s.zone, p + origin, normal, d, k as u64 + 1));
+    }
+    renderer.impacts = crate::impacts::drawn(&list, &s.zone, &catalog);
+    Ok(())
+}
+
 fn floats(s: &str, n: usize) -> Result<Vec<f32>> {
     let v: Vec<f32> = s.split(',').map(|x| x.trim().parse()).collect::<Result<_, _>>()?;
     anyhow::ensure!(v.len() == n, "{n} nombres séparés par des virgules attendus : « {s} »");

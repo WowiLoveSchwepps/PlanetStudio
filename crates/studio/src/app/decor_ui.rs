@@ -167,6 +167,8 @@ impl StudioApp {
         self.sky_controls(ui);
         self.particles_controls(ui);
         ui.separator();
+        self.impacts_decor_menu(ui);
+        ui.separator();
         ui.horizontal(|ui| {
             ui.label(tr!("Ombres du décor sur", "Scenery shadows over"));
             ui.add(crate::calc::drag(&mut self.renderer.decor_shadow_range).range(10.0..=400.0).speed(1.0).suffix(" m"))

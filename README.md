@@ -18,7 +18,7 @@ game's `.pack2` archives.
     [creating a soldier](#creating-a-soldier), [links between actors](#links-between-actors),
     [camos](#camos), [decals](#decals)
   - Posing and animation: [posing](#posing), [moving a character](#moving-a-character),
-    [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
+    [impacts](#impacts), [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
     [ground grid](#ground-grid), [timeline](#timeline), [game animations](#game-animations),
     [animation blending](#animation-blending), [FBX animations (Mixamo)](#fbx-animations),
     [group dances](#group-dances)
@@ -170,6 +170,16 @@ publishes the archive and its checksum.
   body, then drag. It slides along the ground and stays under the cursor, even if a bone was
   selected (`Ctrl`: snapped to the grid cells, in the grid's orientation). A simple click always
   selects a joint. A right click on the ground in the view offers **➕ Add a soldier here**.
+- <a id="impacts"></a>**Impacts**: the same right click, on any scenery surface (ground, wall,
+  roof, rock), adds one of the game's impacts: bullet holes by material (concrete, metal, wood,
+  glass, dirt…), explosion and grenade scorches, knife cuts, vehicle tread marks (aligned with the
+  click direction), blown snow. The 70 impacts are grouped by family with their size; "Again"
+  adds the last one again, "✖ Remove this impact" removes the one under the cursor, and the
+  Scenery menu counts them and removes them all at once. Each impact gets a random frame and
+  rotation, as in the game, stays stuck to the scenery, can be undone (Ctrl+Z) and is saved with
+  the project. Rendering follows the game's `ProjDecal` shader: projection in a box, color and
+  relief from the `DecalSheet` atlas, fading at the box edges, with distance and at grazing
+  angles (the game only adds them in combat: no map contains any).
 - <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
   window):
   - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
@@ -710,6 +720,9 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   `--particles-density 2`, `--particles-size 1.5`, `--wind 2` (wind strength) and `--wind-dir 90`
   (direction, in degrees; 0 = +X). They are taken at the instant of `--bake-frame` (or `--time`),
   at 30 frames/s.
+- Impacts: `--impact Scorch_Explosion_lg:12,-30` adds an impact on the scenery, straight below the
+  studio point (x, z); `--impact NAME:x,y,z,dx,dy,dz` adds it where the ray from (x, y, z) in
+  direction (dx, dy, dz) hits a surface (repeatable option).
 - Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
   `--size 1280x720` set the camera and the image size.
 
@@ -760,12 +773,14 @@ crates/forgelight   library that reads the game's formats
   zone.rs           maps (.zone): ecosystems, placed objects and lights, tiled overview
   terrain.rs        terrain (.cnk1 to .cnk5): quarters, world mesh, height at a point
   lzham.rs          LZHAM alpha decompression (zlib wrapper), in pure Rust
+  decals.rs         the game's impact table (EffectDefinition, unnamed asset read by its hash)
 crates/flcli        command-line tool
 crates/studio       the editor (eframe/egui + wgpu)
   render.rs         off-screen skinned rendering, MSAA 1 to 8×
   environment.rs    ambiances: game panoramas, spherical harmonics, reflections
   camo.rs           camos: pattern catalog, per-actor settings
   decal.rs          decals: catalog, per-actor settings
+  impacts.rs        impacts on the scenery (ProjDecal): catalog, random draw, shader data
   skins.rs          soldier skins: the game's armors and helmets by faction, sex and class
   decor.rs          map scenery: selection within a radius, parallel loading
   relief.rs         scenery relief: ground under a point, steps, walls and slopes

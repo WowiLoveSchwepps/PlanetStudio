@@ -96,6 +96,9 @@ struct Globals {
     cloud_st: vec4<f32>,
     cloud_sa: vec4<f32>,
     cloud_so: vec4<f32>,
+    // impacts posés (voir `impacts.rs` et `impacts_apply`) : x nombre ; 5 vec4 chacun
+    impact_n: vec4<f32>,
+    impacts: array<vec4<f32>, 1280>,
 };
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var t_env: texture_2d<f32>;
@@ -1096,6 +1099,67 @@ fn aur_uv(p: vec3<f32>, base_uv: vec2<f32>, lsz: vec2<f32>, t: f32) -> vec2<f32>
 }
 
 // éclairage d'une surface : opaque (`fs_main`), ou eau avant son mélange au décor (`fs_water`)
+// impacts posés : planche `DecalSheet` du jeu, couleur (sRGB, forme dans l'alpha), relief (X dans
+// A, Y dans G) et `_G` (son alpha : où le relief s'applique), lus sans mip comme dans le jeu
+@group(0) @binding(10) var t_imp_c: texture_2d<f32>;
+@group(0) @binding(11) var t_imp_n: texture_2d<f32>;
+@group(0) @binding(12) var t_imp_g: texture_2d<f32>;
+@group(0) @binding(13) var s_imp: sampler;
+
+struct ImpactOut {
+    base: vec3<f32>,
+    n: vec3<f32>,
+};
+
+// Shader `ProjDecal` du jeu (décompilé) : le point de la surface est ramené dans la boîte de
+// l'impact (u, v, w de −1 à 1) ; l'image de la planche y remplace la couleur (selon son alpha) et
+// la normale (selon l'alpha de `_G`), avant l'éclairage, comme dans le `gbuffer` du jeu.
+// Fondus du jeu : en profondeur (2 (1 − |w|))², plein jusqu'à mi-boîte ; selon l'angle entre la
+// surface et la projection ; au loin, jusqu'à 50 fois la taille (au moins 50 m) ; et sur les
+// surfaces vues de biais. (Non repris : la lueur que le jeu tire des couleurs de `_G` avec un
+// facteur inconnu, et son tri des surfaces par catégorie : ici, tout le décor reçoit les impacts,
+// pas les personnages.)
+fn impacts_apply(p: vec3<f32>, base0: vec3<f32>, n0: vec3<f32>) -> ImpactOut {
+    var base = base0;
+    var n = n0;
+    let cnt = u32(g.impact_n.x);
+    let to_p = p - g.cam_pos.xyz;
+    let dist = length(to_p);
+    let view = to_p / max(dist, 1e-4);
+    for (var k = 0u; k < cnt; k = k + 1u) {
+        let c = g.impacts[k * 5u];
+        let an = g.impacts[k * 5u + 3u];
+        let d = p - c.xyz;
+        let w = dot(d, an.xyz);
+        if (abs(w) >= 1.0) { continue; }
+        let au = g.impacts[k * 5u + 1u];
+        let av = g.impacts[k * 5u + 2u];
+        let uv = vec2<f32>(dot(d, au.xyz), dot(d, av.xyz));
+        if (abs(uv.x) > 1.0 || abs(uv.y) > 1.0) { continue; }
+        let col = g.impacts[k * 5u + 4u];
+        let nd = normalize(an.xyz);
+        let dw = 2.0 * (1.0 - abs(w));
+        let facing = min(dw * dw * clamp(-dot(nd, n), 0.0, 1.0), 1.0);
+        let ext = max(max(1.0 / length(au.xyz), 1.0 / length(av.xyz)), 1.0);
+        let far = clamp((ext * 50.0 - dist) / (ext * 50.0), 0.0, 1.0);
+        let grazing = min(exp2(ext) * clamp(-dot(view, n), 0.0, 1.0), 1.0);
+        let fade = facing * far * grazing * clamp(col.a, 0.0, 1.0);
+        let fuv = vec2<f32>(au.w, av.w) + (uv * 0.5 + 0.5) * vec2<f32>(an.w, c.w);
+        let tc = textureSampleLevel(t_imp_c, s_imp, fuv, 0.0);
+        base = mix(base, clamp(tc.rgb * col.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), clamp(tc.a, 0.0, 1.0) * fade);
+        if (g.flags.x > 0.5) {
+            let tn = textureSampleLevel(t_imp_n, s_imp, fuv, 0.0);
+            let tg = textureSampleLevel(t_imp_g, s_imp, fuv, 0.0);
+            let x = tn.a * 2.0 - 1.0;
+            let y = tn.g * 2.0 - 1.0;
+            let z = sqrt(max(1.0 - x * x - y * y, 0.0));
+            let dn = normalize(x * normalize(au.xyz) + y * normalize(av.xyz) - nd * z);
+            n = normalize(mix(n, dn, clamp(tg.a, 0.0, 1.0) * fade));
+        }
+    }
+    return ImpactOut(base, n);
+}
+
 fn shade(i: VOut) -> vec4<f32> {
     let v = normalize(g.cam_pos.xyz - i.wpos);
     // biais de mip (négatif : textures plus nettes, pour les images suréchantillonnées)
@@ -1604,6 +1668,12 @@ fn shade(i: VOut) -> vec4<f32> {
     // saturation du terrain (réglage du décor)
     if (terrain && abs(g.skyp.z - 1.0) > 1e-3) {
         base = max(mix(vec3<f32>(luma(base)), base, g.skyp.z), vec3<f32>(0.0));
+    }
+    // impacts posés sur le décor (pas sur l'eau, les bandes lumineuses ni les personnages)
+    if (g.impact_n.x > 0.5 && actor.flags.y > 0.5 && !water && !glowing) {
+        let im = impacts_apply(i.wpos, base, n);
+        base = im.base;
+        n = im.n;
     }
 
     // _S, comme le lit l'éclairage du jeu (`globalLight`, qui reçoit R, G et A dans son
@@ -2774,6 +2844,8 @@ struct Globals {
     cloud_st: [f32; 4],
     cloud_sa: [f32; 4],
     cloud_so: [f32; 4],
+    impact_n: [f32; 4],
+    impacts: [[f32; 4]; crate::impacts::MAX_DRAWN * crate::impacts::GPU_VEC4],
 }
 
 /// Amplitude du balancement sous un vent de `Strength` 1 (PlanetSideLocal l'a calée sur une vidéo
@@ -3764,6 +3836,11 @@ pub struct Renderer {
     noise_view: wgpu::TextureView,
     /// densité des nuages de la carte (leur ombre au sol), 1×1 vide sans nuages
     cloud_view: wgpu::TextureView,
+    /// planche des impacts (`DecalSheet_C`, `_N`, `_G`), voir [`Self::set_impact_sheet`]
+    impact_views: [wgpu::TextureView; 3],
+    impact_sampler: wgpu::Sampler,
+    /// impacts posés sur le décor de la carte affichée (repère du jeu)
+    pub impacts: Vec<crate::impacts::Drawn>,
     shadow_bind_layout: wgpu::BindGroupLayout,
 }
 
@@ -3809,6 +3886,16 @@ impl Renderer {
 {SWAY_SHADER}").into()),
         });
         // bruit 3D du jeu : mêmes entrées pour la scène (7, 8) et la passe d'ombre (1, 2)
+        let texture_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
         let noise_layout = |first: u32| {
             let visibility = wgpu::ShaderStages::VERTEX_FRAGMENT;
             [
@@ -3911,6 +3998,16 @@ impl Renderer {
                         view_dimension: wgpu::TextureViewDimension::D2,
                         multisampled: false,
                     },
+                    count: None,
+                },
+                // planche des impacts (couleur, relief, masque du relief) et son échantillonneur
+                texture_entry(10),
+                texture_entry(11),
+                texture_entry(12),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 13,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
             ],
@@ -4155,6 +4252,19 @@ impl Renderer {
         let sky_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let probe_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let cloud_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT);
+        // planche des impacts : vide (transparente) tant que le jeu ne l'a pas donnée
+        let impact_views = [
+            Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 0]], COLOR_FORMAT),
+            Self::make_texture(&device, &queue, 1, 1, &[vec![128, 128, 255, 128]], DATA_FORMAT),
+            Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT),
+        ];
+        // comme le jeu : filtrage linéaire, sans mip, bornée
+        let impact_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("impacts"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let globals_bind = Self::make_globals_bind(
             &device,
             &globals_layout,
@@ -4166,6 +4276,7 @@ impl Renderer {
             [&sky_view, &probe_view],
             (&noise_view, &sky_repeat_sampler),
             &cloud_view,
+            (&impact_views, &impact_sampler),
         );
         let sampler = Self::material_sampler(&device, 0.0);
         let clamp_sampler = Self::material_sampler_with(&device, 0.0, wgpu::AddressMode::ClampToEdge);
@@ -4524,6 +4635,9 @@ impl Renderer {
             sky_meshes: Vec::new(),
             noise_view,
             cloud_view,
+            impact_views,
+            impact_sampler,
+            impacts: Vec::new(),
             shadow_bind_layout: shadow_layout,
         };
         r.textures.clear();
@@ -5182,6 +5296,8 @@ impl Renderer {
         (noise, repeat): (&wgpu::TextureView, &wgpu::Sampler),
         // densité des nuages
         cloud: &wgpu::TextureView,
+        // planche des impacts et son échantillonneur
+        (impact, impact_sampler): (&[wgpu::TextureView; 3], &wgpu::Sampler),
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("globals"),
@@ -5197,6 +5313,10 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(noise) },
                 wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(repeat) },
                 wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(cloud) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&impact[0]) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&impact[1]) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&impact[2]) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::Sampler(impact_sampler) },
             ],
         })
     }
@@ -5213,6 +5333,7 @@ impl Renderer {
             [&self.sky_view, &self.probe_view],
             (&self.noise_view, &self.sky_repeat_sampler),
             &self.cloud_view,
+            (&self.impact_views, &self.impact_sampler),
         );
     }
 
@@ -5602,6 +5723,17 @@ impl Renderer {
     /// Noms (en minuscules) des textures déjà envoyées au GPU.
     pub fn texture_names(&self) -> std::collections::HashSet<String> {
         self.textures.keys().cloned().collect()
+    }
+
+    /// Planche des impacts du jeu : couleur (sRGB), relief et `_G` (valeurs brutes).
+    pub fn set_impact_sheet(&mut self, [c, n, g]: [&dds::Image; 3]) {
+        let (Some(c), Some(n), Some(g)) =
+            (self.gpu_texture("DecalSheet_C.dds", c, false), self.gpu_texture("DecalSheet_N.dds", n, true), self.gpu_texture("DecalSheet_G.dds", g, true))
+        else {
+            return;
+        };
+        self.impact_views = [c, n, g];
+        self.rebuild_globals_bind();
     }
 
     pub fn has_texture(&self, name: &str) -> bool {
@@ -6484,6 +6616,8 @@ impl Renderer {
             cloud_st: [0.0; 4],
             cloud_sa: [0.0; 4],
             cloud_so: [self.decor_center[0], self.decor_ground, self.decor_center[1], 0.0],
+            impact_n: [0.0; 4],
+            impacts: [[0.0; 4]; crate::impacts::MAX_DRAWN * crate::impacts::GPU_VEC4],
         };
         let mut g = g;
         // ombre des nuages : avec le ciel de la carte et ses nuages, réglage « cumulus » compris
@@ -6511,6 +6645,16 @@ impl Renderer {
             g.wake_head[..n].copy_from_slice(&w.heads[..n]);
             g.wake_range[..n].copy_from_slice(&w.ranges[..n]);
             g.wake_pt[..np].copy_from_slice(&w.points[..np]);
+        }
+        // impacts posés : les plus proches, avec le décor
+        if self.decor_active() && !self.impacts.is_empty() {
+            let origin = Vec3::new(self.decor_center[0], self.decor_ground, self.decor_center[1]);
+            let near = crate::impacts::select(&self.impacts, eye, origin);
+            g.impact_n[0] = near.len() as f32;
+            for (k, d) in near.iter().enumerate() {
+                let at = k * crate::impacts::GPU_VEC4;
+                g.impacts[at..at + crate::impacts::GPU_VEC4].copy_from_slice(d);
+            }
         }
         self.queue.write_buffer(&self.globals_buf, 0, bytemuck::bytes_of(&g));
         if draw_sky {

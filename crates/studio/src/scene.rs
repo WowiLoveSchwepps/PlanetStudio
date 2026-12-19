@@ -256,6 +256,8 @@ pub struct Scene {
     pub ground: Option<crate::relief::Footing>,
     /// marche automatique d'une clé de position à la suivante (à l'affichage seulement)
     pub walking: Option<crate::walk::Walking>,
+    /// impacts posés sur le décor (toutes cartes confondues : chacun garde la sienne)
+    pub impacts: Vec<crate::impacts::Impact>,
 }
 
 impl Default for Scene {
@@ -268,6 +270,7 @@ impl Default for Scene {
             next_id: 1,
             ground: None,
             walking: None,
+            impacts: Vec::new(),
         }
     }
 }
@@ -470,6 +473,7 @@ impl Scene {
             camera: self.camera.clone(),
             sun: self.sun.clone(),
             ambiance: self.ambiance.clone(),
+            impacts: self.impacts.clone(),
         }
     }
 
@@ -493,6 +497,7 @@ impl Scene {
         self.camera = s.camera.clone();
         self.sun = s.sun.clone();
         self.ambiance = s.ambiance.clone();
+        self.impacts = s.impacts.clone();
     }
 
     /// Remet exactement l'état mémorisé, acteurs entiers compris (visibilité, camouflage...) :
@@ -502,6 +507,7 @@ impl Scene {
         self.camera = s.camera.clone();
         self.sun = s.sun.clone();
         self.ambiance = s.ambiance.clone();
+        self.impacts = s.impacts.clone();
         self.next_id = self.next_id.max(self.actors.iter().map(|a| a.id + 1).max().unwrap_or(1));
     }
 }
@@ -513,10 +519,12 @@ pub struct Snapshot {
     camera: CamTrack,
     sun: SunTrack,
     ambiance: AmbTrack,
+    impacts: Vec<crate::impacts::Impact>,
 }
 
 impl PartialEq for Snapshot {
-    /// Seul ce qui est annulable compte : liste des acteurs, animation, liens, caméra, éclairage.
+    /// Seul ce qui est annulable compte : liste des acteurs, animation, liens, caméra, éclairage,
+    /// impacts.
     fn eq(&self, o: &Self) -> bool {
         self.actors.len() == o.actors.len()
             && self
@@ -527,6 +535,7 @@ impl PartialEq for Snapshot {
             && self.camera == o.camera
             && self.sun == o.sun
             && self.ambiance == o.ambiance
+            && self.impacts == o.impacts
     }
 }
 
@@ -623,6 +632,9 @@ pub struct ProjectFile {
     /// caméra de travail à l'enregistrement (absente des anciens projets : la vue ne bouge pas)
     #[serde(default)]
     pub work_camera: Option<crate::camera::OrbitCamera>,
+    /// impacts posés sur le décor (absents des anciens projets : aucun)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub impacts: Vec<crate::impacts::Impact>,
 }
 
 #[derive(Serialize, Deserialize)]
