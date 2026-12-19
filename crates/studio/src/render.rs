@@ -1116,7 +1116,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let camo_mod = base * (1.0 + camo_m * (2.0 * camo_g - 1.0));
     base = camo_mod * (1.0 - camo_op) + camo_op * mix(base, camo_g, camo_m * camo_op);
     // l'alpha du motif règle le matériau de la tenue : 0,5 le laisse tel quel ; en dessous, il
-    // ramène le métal (R), la brillance (G) et 1 − A de _S vers 0 (tissu mat), au-dessus vers 1
+    // ramène le métal (R), le glaze (G) et le lissé 1 − A de _S vers 0 (tissu mat), au-dessus vers 1
     // (les motifs du jeu ont un alpha de 105/255 : un peu plus mat)
     let camo_a = camo_m * (camo_t.a - 0.5) + 0.5;
     let camo_k = mix(saturate(camo_a * 2.0) * vec3<f32>(ts.r, ts.g, 1.0 - ts.a), vec3<f32>(1.0), saturate(camo_a * 2.0 - 1.0));
@@ -1451,21 +1451,24 @@ fn shade(i: VOut) -> vec4<f32> {
         base = max(mix(vec3<f32>(luma(base)), base, g.skyp.z), vec3<f32>(0.0));
     }
 
-    // _S : R métal, G brillance (plus forte sur l'œil que sur la peau : rugosité = 1 − G),
-    // B émissif, A occlusion spéculaire
+    // _S, comme le lit l'éclairage du jeu (`globalLight`, qui reçoit R, G et A dans son
+    // `gbuffer2`) : R métal et G « glaze », le reflet des matières non métalliques, tous deux au
+    // carré ; B émissif ; A rugosité (l'effet décrit A comme le lissé inversé ; le jeu en fait,
+    // au carré, la largeur de son lobe de Beckmann, comme ici rugosité² celle du GGX)
     // les feuillages n'ont ni métal ni émissif (leur _S ne suit pas cette convention : sans
     // cela, le feuillage scintille)
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
-    var metal = select(ts.r, 0.0, leaf);
+    var metal = select(ts.r * ts.r, 0.0, leaf);
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
-    let rough0 = select(clamp(1.0 - ts.g, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
+    let rough0 = select(clamp(ts.a, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
     // tissu ou armure mouillés : film d'eau brillant
     var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
     var emis = select(ts.b, 0.0, leaf);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
-    var occ = select(select(ts.a, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
+    // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
+    var occ = select(select(ts.g * ts.g, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
     // Auraxium : l'alpha de la table mêle `auMetallicMin` et `Max` (métal), `auSmoothnessMin` et
     // `Max` (brillance), `auDielectricMin` et `Max` (reflet des parties non métalliques, que le jeu
     // écrit avec le métal : ici l'occlusion des reflets) ; émissif `auEmissiveScale` × (1 ± alpha ×
@@ -4119,8 +4122,9 @@ impl Renderer {
             default_diffuse: px([200, 200, 200, 255], COLOR_FORMAT),
             // relief plat (X = A, Y = G à 0,5)
             default_normal: px([128, 128, 255, 128], DATA_FORMAT),
-            // diélectrique moyennement rugueux, sans émissif
-            default_spec: px([0, 140, 0, 255], DATA_FORMAT),
+            // sans _S : diélectrique moyennement rugueux (A = 0,45), reflet plein (glaze 1), sans
+            // émissif
+            default_spec: px([0, 255, 0, 115], DATA_FORMAT),
             // gris moyen : sans effet, le camouflage étant coupé par le matériau
             default_camo: px([128, 128, 128, 255], COLOR_FORMAT),
             // transparente

@@ -124,7 +124,8 @@ pub struct Mesh {
     pub diffuse: Option<String>,
     /// carte de normales (`_N`, format DXT5nm : X dans A, Y dans G)
     pub normal_map: Option<String>,
-    /// carte `_S` : R métal, G brillance (rugosité = 1 − G), B émissif, A occlusion spéculaire
+    /// carte `_S` : R métal, G « glaze » (reflet des matières non métalliques), B émissif, A
+    /// rugosité (lissé inversé), d'après la description de l'effet `Structure` du jeu
     pub specular: Option<String>,
     /// camouflage par défaut du matériau (emplacement [`slot::CAMO`]) ; `None` si le matériau
     /// n'accepte pas de camouflage
