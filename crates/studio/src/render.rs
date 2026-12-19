@@ -466,8 +466,14 @@ fn env_brdf(f0: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
 struct ActorU {
     tint: vec4<f32>,
     flags: vec4<f32>,
-    // camouflage : x intensité (0 = aucun), y répétitions sur le dépliage UV1
+    // camouflage : x intensité (0 = aucun), y répétitions sur le dépliage UV1, z opacité du jeu
+    // (`g_TilingTintOpacity`), w rotation (radians)
     camo: vec4<f32>,
+    // dégradé du camouflage (linéaire) : haute lumière (w : 1 si c'est le dégradé neutre du jeu),
+    // ton moyen, ombre
+    camo_hi: vec4<f32>,
+    camo_mid: vec4<f32>,
+    camo_sh: vec4<f32>,
     // décalcomanie : x opacité (0 = aucune)
     decal: vec4<f32>,
     // place de l'acteur dans le monde (racine)
@@ -547,7 +553,8 @@ struct VOut {
 // terrain sans détail (au loin, quarts sans carte de mélange) : spéculaire et brillance moyens
 // des écosystèmes du jeu (milieu de leurs bornes `specMinMax`)
 const TERRAIN_FAR_SPEC: vec2<f32> = vec2<f32>(0.3, 0.25);
-// luminosité (linéaire) de _C pour laquelle le motif garde ses couleurs telles quelles
+// camouflage en niveaux de gris : luminosité (linéaire) de _C pour laquelle le motif garde ses
+// valeurs telles quelles (dégradé calé sur la tenue)
 const CAMO_REF: f32 = 0.2;
 // assombrissement des joints du détail répété (canal R de ses motifs)
 const DETAIL_SEAMS: f32 = 0.35;
@@ -1083,13 +1090,37 @@ fn shade(i: VOut) -> vec4<f32> {
         base = base * mix(vec3<f32>(1.0), i.tint, k);
     }
 
-    // camouflage : motif répété sur le dépliage UV1, masqué par le canal B de _N.
-    // Le motif est modulé par la luminosité de _C : une tenue sombre garde un camouflage sombre,
-    // et les plis et l'occlusion peints restent visibles.
-    let camo_rgb = textureSampleBias(t_camo, s_tex, i.uv1 * actor.camo.y, bias).rgb;
-    let camo_w = mat.flags.x * actor.camo.x * smoothstep(0.35, 0.65, tn.b);
-    let shade = clamp(luma(base) / CAMO_REF, 0.0, 2.0);
-    base = mix(base, camo_rgb * shade, camo_w);
+    // camouflage : bloc `TilingTint` des shaders `Character` et `Vehicle` du jeu (décompilés).
+    // Le motif est lu sur le dépliage UV1, mis à l'échelle, tourné puis décalé de 0,5. Chaque
+    // canal passe par un dégradé ombre → ton moyen → haute lumière (Bézier quadratique
+    // t² H + 2 t (1 − t) M + (1 − t)² S : l'identité avec les valeurs par défaut du jeu 1 ; 0,5 ;
+    // 0). Masque m : canal B de _N (ici multiplié par l'intensité du studio). L'opacité du jeu
+    // va d'une modulation de la couleur, × (1 + m (2 g − 1)) (opacité 0), au remplacement par le
+    // motif, mix(couleur, g, m) (opacité 1, sa valeur par défaut).
+    let camo_c = cos(actor.camo.w);
+    let camo_s = sin(actor.camo.w);
+    let camo_p = i.uv1 * actor.camo.y;
+    let camo_t = textureSampleBias(t_camo, s_tex, vec2<f32>(camo_c * camo_p.x - camo_s * camo_p.y, camo_s * camo_p.x + camo_c * camo_p.y) + 0.5, bias);
+    let camo_u = 1.0 - camo_t.rgb;
+    var camo_g = camo_t.rgb * camo_t.rgb * actor.camo_hi.rgb + 2.0 * camo_t.rgb * camo_u * actor.camo_mid.rgb + camo_u * camo_u * actor.camo_sh.rgb;
+    // motif en niveaux de gris (`mat.flags.x` = 2) avec le dégradé neutre : le jeu le colore avec
+    // un dégradé envoyé par son serveur, absent du client. Le studio en prend un calé sur la
+    // tenue : haute lumière s, ton moyen s / 2, ombre 0 (soit g = s t), s étant la luminosité de
+    // _C en ce point rapportée à `CAMO_REF` : une tenue sombre garde un camouflage sombre, et ses
+    // plis peints restent visibles.
+    if (mat.flags.x > 1.5 && actor.camo_hi.w > 0.5) {
+        camo_g = camo_t.rgb * clamp(luma(base) / CAMO_REF, 0.0, 2.0);
+    }
+    let camo_m = min(mat.flags.x, 1.0) * actor.camo.x * tn.b;
+    let camo_op = actor.camo.z;
+    let camo_mod = base * (1.0 + camo_m * (2.0 * camo_g - 1.0));
+    base = camo_mod * (1.0 - camo_op) + camo_op * mix(base, camo_g, camo_m * camo_op);
+    // l'alpha du motif règle le matériau de la tenue : 0,5 le laisse tel quel ; en dessous, il
+    // ramène le métal (R), la brillance (G) et 1 − A de _S vers 0 (tissu mat), au-dessus vers 1
+    // (les motifs du jeu ont un alpha de 105/255 : un peu plus mat)
+    let camo_a = camo_m * (camo_t.a - 0.5) + 0.5;
+    let camo_k = mix(saturate(camo_a * 2.0) * vec3<f32>(ts.r, ts.g, 1.0 - ts.a), vec3<f32>(1.0), saturate(camo_a * 2.0 - 1.0));
+    ts = vec4<f32>(camo_k.x, camo_k.y, ts.b, 1.0 - camo_k.z);
 
     // armure Auraxium (technique `AuraxiumOpaque` de `Character.efb` du jeu, désassemblée, dans
     // sa version haute qualité, celle des personnages avec relief de détail) : là où le canal B
@@ -2636,6 +2667,9 @@ struct ActorUniform {
     tint: [f32; 4],
     flags: [f32; 4],
     camo: [f32; 4],
+    camo_hi: [f32; 4],
+    camo_mid: [f32; 4],
+    camo_sh: [f32; 4],
     decal: [f32; 4],
     root: [[f32; 4]; 4],
 }
@@ -3273,6 +3307,8 @@ pub struct Renderer {
     textures: HashMap<String, wgpu::TextureView>,
     /// textures à plusieurs couches (cubemaps de détail), vues comme tableaux de textures
     layered: std::collections::HashSet<String>,
+    /// textures en niveaux de gris (motifs de camouflage que le serveur du jeu colore)
+    grey: std::collections::HashSet<String>,
     /// bind groups des matériaux (couleur + relief + spéculaire), vidé à chaque nouvelle texture
     materials: HashMap<String, wgpu::BindGroup>,
     models: HashMap<String, GpuModel>,
@@ -4104,6 +4140,7 @@ impl Renderer {
             clamp_sampler,
             textures: HashMap::new(),
             layered: Default::default(),
+            grey: Default::default(),
             materials: HashMap::new(),
             models: HashMap::new(),
             actors: HashMap::new(),
@@ -5157,8 +5194,10 @@ impl Renderer {
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let surface = if mesh.water { 2.0 } else { flag(mesh.terrain) };
         let detail_params = [ground.map_or(1.0, |g| g.1), rock.map_or(1.0, |r| r.1), flag(ground.is_some()), flag(rock.is_some())];
+        // camouflage : 2 si son motif est en niveaux de gris (dégradé calé sur la tenue)
+        let camo_grey = camo.is_some_and(|n| self.grey.contains(&n.to_ascii_lowercase()));
         let params: [f32; 16] = [
-            on(camo_view),
+            on(camo_view) * if camo_grey { 2.0 } else { 1.0 },
             on(decal_view),
             flag(mesh.alpha_test),
             surface,
@@ -5301,6 +5340,11 @@ impl Renderer {
             self.layered.insert(key.clone());
         } else {
             self.layered.remove(&key);
+        }
+        if img.layers == 1 && is_greyscale(img) {
+            self.grey.insert(key.clone());
+        } else {
+            self.grey.remove(&key);
         }
         self.textures.insert(key, view);
         // les matériaux qui attendaient cette texture seront recréés
@@ -5734,7 +5778,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         // flags.y : le décor reçoit l'ombre des personnages à l'opacité « Ombre au sol »
-        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], decal: [0.0; 4], root: Mat4::IDENTITY.to_cols_array_2d() };
+        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], camo_hi: [0.0; 4], camo_mid: [0.0; 4], camo_sh: [0.0; 4], decal: [0.0; 4], root: Mat4::IDENTITY.to_cols_array_2d() };
         let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("decor"),
             contents: bytemuck::bytes_of(&u),
@@ -5869,13 +5913,25 @@ impl Renderer {
             item.skin.iter().map(|m| m.to_cols_array_2d()).collect()
         };
         self.queue.write_buffer(&ga.bone_buf, 0, bytemuck::cast_slice(&mats));
-        let camo = if item.camo.is_active() { [item.camo.strength.clamp(0.0, 1.0), item.camo.scale, 0.0, 0.0] } else { [0.0; 4] };
+        let c = &item.camo;
+        let (camo, [camo_hi, camo_mid, camo_sh]) = if c.is_active() {
+            let rgb = |v: [f32; 3]| [v[0], v[1], v[2], 0.0];
+            (
+                [c.strength.clamp(0.0, 1.0), c.scale, c.opacity.clamp(0.0, 1.0), c.rotation.to_radians()],
+                [[c.highlight[0], c.highlight[1], c.highlight[2], if c.neutral_tint() { 1.0 } else { 0.0 }], rgb(c.midtone), rgb(c.shadow)],
+            )
+        } else {
+            ([0.0; 4], [[0.0; 4]; 3])
+        };
         let decal = if item.decal.is_active() { [item.decal.opacity.clamp(0.0, 1.0), 0.0, 0.0, 0.0] } else { [0.0; 4] };
         let u = ActorUniform {
             tint: [1.0; 4],
             // z : 1 si le décor ne lui fait pas d'ombre
             flags: [if item.highlight { 1.0 } else { 0.0 }, 0.0, if self.decor_shades_actors { 0.0 } else { 1.0 }, 0.0],
             camo,
+            camo_hi,
+            camo_mid,
+            camo_sh,
             decal,
             root: item.root.to_cols_array_2d(),
         };
@@ -6964,4 +7020,11 @@ pub fn downsample(rgba: &[u8], width: u32, height: u32, factor: u32) -> Vec<u8> 
         }
     }
     out
+}
+
+/// Texture en niveaux de gris : aucun pixel d'un petit niveau de mip (16 px de côté) n'a de
+/// canaux qui s'écartent de plus de 6/255.
+fn is_greyscale(img: &dds::Image) -> bool {
+    let Ok((_, _, px)) = img.small_level_rgba(16) else { return false };
+    !px.is_empty() && px.chunks_exact(4).all(|p| p[0].max(p[1]).max(p[2]) - p[0].min(p[1]).min(p[2]) <= 6)
 }

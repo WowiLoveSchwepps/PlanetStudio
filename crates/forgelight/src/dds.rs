@@ -4,7 +4,7 @@
 //! envoyer compressés au GPU (comme le jeu) : 4 à 8 fois moins de mémoire, donc la pleine
 //! résolution reste abordable.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 
 pub struct Image {
     pub width: u32,
@@ -76,6 +76,24 @@ impl Image {
             h = (h / 2).max(1);
         }
         Ok(Image { layers: self.layers, ..Image::rgba(self.width, self.height, mips) })
+    }
+
+    /// Premier niveau de mip d'au plus `max` pixels de côté (première couche), décompressé en
+    /// RGBA8 : (largeur, hauteur, pixels). Pour des statistiques sans tout décompresser.
+    pub fn small_level_rgba(&self, max: u32) -> Result<(u32, u32, Vec<u8>)> {
+        let fmt = self.encoding.fmt();
+        let (mut w, mut h) = (self.width, self.height);
+        for (i, m) in self.mips.iter().enumerate() {
+            if w.max(h) <= max || i + 1 == self.mips.len() {
+                let size = fmt.level_size(w, h);
+                let src = m.get(..size).context("niveau de mip tronqué")?;
+                let px = if fmt == Fmt::Rgba8 { src.to_vec() } else { decode_level(fmt, src, w, h)? };
+                return Ok((w, h, px));
+            }
+            w = (w / 2).max(1);
+            h = (h / 2).max(1);
+        }
+        bail!("image sans niveau de mip")
     }
 }
 

@@ -6,8 +6,15 @@
 //! armure référence son camouflage par défaut (TR : `Tint_Digital_Camo`, NC : `AfricanForest_TC`,
 //! VS : `ForestGreyscale_TC`).
 //!
-//! Le mélange exact du jeu est inconnu (son shader n'est pas dans les archives) : PlanetStudio
-//! remplace la couleur par celle du motif en gardant l'ombrage et les plis peints dans `_C`.
+//! Le mélange est celui du jeu, repris du bloc `TilingTint` de ses shaders `Character` et
+//! `Vehicle` (décompilés) : chaque canal du motif passe par un dégradé ombre → ton moyen → haute
+//! lumière, puis remplace la couleur (opacité 1) ou la module (opacité 0) ; l'alpha du motif rend
+//! la tenue plus mate ou plus brillante. Le client du jeu ne contient que la texture : l'échelle,
+//! la rotation, l'opacité et les couleurs du dégradé sont envoyées par le serveur. Le studio part
+//! des valeurs par défaut du shader (dégradé neutre, opacité 1), sauf l'échelle, calée à l'œil.
+//! Les motifs en niveaux de gris (`Tint_Digital_Camo`, `ForestGreyscale_TC`…), que le serveur
+//! colore, prennent tant que le dégradé reste neutre un dégradé calé sur la tenue : le motif
+//! multiplié par la luminosité de `_C` (voir `render.rs`).
 
 use forgelight::GameData;
 use serde::{Deserialize, Serialize};
@@ -30,17 +37,44 @@ pub struct Camo {
     pub choice: TextureChoice,
     /// répétitions du motif sur le dépliage du corps
     pub scale: f32,
-    /// 0 = couleurs d'origine, 1 = motif seul
+    /// 0 = couleurs d'origine, 1 = camouflage du jeu
     pub strength: f32,
+    /// rotation du motif (degrés)
+    pub rotation: f32,
+    /// opacité du jeu (`g_TilingTintOpacity`) : 1 = le motif remplace la couleur, 0 = il la module
+    pub opacity: f32,
+    /// dégradé du motif (RVB linéaire) : haute lumière, ton moyen, ombre
+    pub highlight: [f32; 3],
+    pub midtone: [f32; 3],
+    pub shadow: [f32; 3],
 }
+
+/// Dégradé par défaut du jeu : laisse le motif tel quel.
+pub const HIGHLIGHT: [f32; 3] = [1.0; 3];
+pub const MIDTONE: [f32; 3] = [0.5; 3];
+pub const SHADOW: [f32; 3] = [0.0; 3];
 
 impl Default for Camo {
     fn default() -> Self {
-        Self { choice: TextureChoice::None, scale: 4.0, strength: 1.0 }
+        Self {
+            choice: TextureChoice::None,
+            scale: 4.0,
+            strength: 1.0,
+            rotation: 0.0,
+            opacity: 1.0,
+            highlight: HIGHLIGHT,
+            midtone: MIDTONE,
+            shadow: SHADOW,
+        }
     }
 }
 
 impl Camo {
+    /// Le dégradé est-il celui par défaut du jeu ?
+    pub fn neutral_tint(&self) -> bool {
+        self.highlight == HIGHLIGHT && self.midtone == MIDTONE && self.shadow == SHADOW
+    }
+
     pub fn is_active(&self) -> bool {
         self.choice != TextureChoice::None && self.strength > 0.0
     }
@@ -133,10 +167,14 @@ mod tests {
 
     #[test]
     fn serde_and_choice() {
-        let c = Camo { choice: TextureChoice::Texture("Zebra_TC.dds".into()), scale: 6.0, strength: 0.5 };
+        let c = Camo { choice: TextureChoice::Texture("Zebra_TC.dds".into()), scale: 6.0, strength: 0.5, rotation: 30.0, opacity: 0.25, shadow: [0.2, 0.0, 0.0], ..Camo::default() };
         let back: Camo = serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
         assert_eq!(back, c);
         assert_eq!(serde_json::from_str::<Camo>("{}").unwrap(), Camo::default());
+        // projet d'avant le mélange du jeu : nouveaux réglages à leurs valeurs par défaut
+        let old: Camo = serde_json::from_str(r#"{"choice":"Default","scale":6.0,"strength":0.5}"#).unwrap();
+        assert_eq!((old.opacity, old.rotation), (1.0, 0.0));
+        assert!(old.neutral_tint() && !c.neutral_tint());
         assert_eq!(Camo::choice_from_arg("defaut"), TextureChoice::Default);
         assert_eq!(Camo::choice_from_arg("Zebra_TC"), TextureChoice::Texture("Zebra_TC.dds".into()));
         assert_eq!(c.texture_for(Some("x.dds")), Some("Zebra_TC.dds"));
