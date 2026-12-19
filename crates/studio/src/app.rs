@@ -6501,6 +6501,22 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
              circles flatten and catch more light. 0: flat lens"
         ));
         ui.end_row();
+        ui.label(tr!("Reflets du soleil", "Sun flare"));
+        ui.add(egui::Slider::new(&mut fx.sun_flare, 0.0..=1.0)).on_hover_text(tr!(
+            "Reflets colorés du ciel autour du soleil dans l'objectif, d'après les shaders du jeu \
+             (qui les laisse éteints). Ils apparaissent vers les bords de l'image, à l'opposé du \
+             soleil, et prennent sa couleur. Coupés dans les photos en plusieurs tuiles",
+            "Colored reflections of the sky around the sun in the lens, from the game's shaders \
+             (which leave them off). They appear toward the edges of the image, opposite the sun, \
+             and take its color. Off in photos rendered in several tiles"
+        ));
+        ui.end_row();
+        ui.label(tr!("Grossissement des reflets", "Flare zoom"));
+        ui.add_enabled(fx.sun_flare > 0.0, egui::Slider::new(&mut fx.flare_zoom, 0.0..=3.0)).on_hover_text(tr!(
+            "Écarte les reflets du soleil (réglage du jeu, dont la valeur n'est pas connue)",
+            "Spreads the reflections away from the sun (a game setting whose value is unknown)"
+        ));
+        ui.end_row();
         ui.label(tr!("Netteté", "Sharpness"));
         ui.add(egui::Slider::new(&mut fx.sharpen, 0.0..=1.0))
             .on_hover_text(tr!("Fait ressortir les détails fins ; dans les exports, appliquée après la réduction du suréchantillonnage", "Brings out fine details; in exports, applied after the supersampling downscale"));

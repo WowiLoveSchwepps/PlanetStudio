@@ -309,7 +309,7 @@ publishes the archive and its checksum.
     table at the sky's hour (full day, sunset, night) replace the chosen tone mapping (see
     `<Post>` under "Sky" below);
   - lens: vignette, film grain (one grain per pixel of the exported image, changing on every frame
-    of a video), lens dirt and sharpness;
+    of a video), lens dirt, sun flare and sharpness;
   - depth of field: focus on the camera's target (it follows the animated camera) or at a given
     distance, and background blur as a % of the image height (same result at any export size);
   - three ready-made looks: **Neutral** (the image as rendered), **Cinema** and **Game (live)**.
@@ -677,7 +677,7 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - Post-processing: `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
   `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (or
   `--no-game-grading`, the game's color grading by hour), `--vignette 0.3`, `--grain 0.2`,
-  `--sharpen 0.5`, `--dof auto` (or a distance in meters) and `--dof-blur 1.5`.
+  `--lens-dirt 0.5`, `--sun-flare 0.6` (and `--flare-zoom 1.5`), `--sharpen 0.5`, `--dof auto` (or a distance in meters) and `--dof-blur 1.5`.
 - Sun: `--sun-preset coucher` (or `studio`, `midi`, `matin`, `nuit`) picks a preset sun;
   `--sun 70,20` (azimuth, height), `--sun-color 1,0.8,0.6` and `--sun-int 1.2` fine-tune it.
   `--light` still wins to give a raw direction. `--sun-key 0:midi --sun-key 90:coucher` animates
@@ -1202,7 +1202,20 @@ crates/studio       the editor (eframe/egui + wgpu)
   continuous derivative. ACES (Narkowicz's approximation) divides very dark tones by 4 to 5: a
   night scene then needs +0.5 to +1 EV. Sharpening: after AMD FidelityFX CAS, on the 4 neighbors,
   toned down where the contrast is already high.
-- **Depth of field**: circle of confusion radius = blur × |1 − focus distance / distance| (thin
+- **Sun flare**: a port of the game's `SkyMask` and `flare` shaders, which the game leaves off
+  (`FlareColor` is 0 in `materials_3.xml`, and no sky file sets it). A quarter-resolution mask
+  keeps the sky (infinite depth) × cos⁴ of the angle to the sun × (1 − r²/2), r being the distance
+  to the image center, × the three independent channels of the game's 64 × 64 `noise.dds`
+  stretched over the screen (drawn here texel by texel with the same bilinear filter, not read
+  from the file): this is where the colors come from. The composite then reads it along a line
+  from the pixel mirrored through the center, with the game's step (P = sun − zoom × (pixel −
+  sun), projected homogeneously, x and y swapped) and its triangle weights, × the sun's light ×
+  the intensity, × 1 − cos⁴ of the angle to the image center (nothing in the middle). The game
+  reads 12 points shifted ring by ring by its noise: 12 copies of the horizon, visible as sharp
+  circles. The studio reads 32 points over the same range with the same triangle, at the noise's
+  mean shift: the continuous limit of the same filter. The zoom (`g_flareZoom`) and the color
+  are set by the game's engine, whose values are unknown: both are settings here. Off in photos
+  of several tiles (the reads cross the whole image). circle of confusion radius = blur × |1 − focus distance / distance| (thin
   lens), capped at 1.5 times the blur at infinity. Each pixel averages 48 points of a randomly
   rotated spiral within its own circle; a point whose circle does not reach the pixel does not
   contribute (a sharp character does not bleed onto the background). A pixel's circle is the

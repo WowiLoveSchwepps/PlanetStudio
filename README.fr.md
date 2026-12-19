@@ -314,7 +314,7 @@ son empreinte.
     table d'étalonnage du jeu à l'heure du ciel (plein jour, coucher, nuit) remplacent le rendu
     des tons choisi (voir `<Post>` dans « Ciel » plus bas) ;
   - objectif : vignettage, grain de pellicule (un grain par pixel de l'image exportée, qui change
-    à chaque image d'une vidéo) et netteté ;
+    à chaque image d'une vidéo), saleté de l'objectif, reflets du soleil et netteté ;
   - profondeur de champ : mise au point sur la cible de la caméra (elle suit la caméra animée)
     ou à une distance donnée, et flou de l'arrière-plan en % de la hauteur de l'image (même
     rendu quelle que soit la taille d'export) ;
@@ -687,7 +687,7 @@ suréchantillonnage par défaut), `--texture-sharpness 0.5` et `--no-bicubic`.
 Post-traitement : `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
 `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (ou
 `--no-game-grading`, étalonnage du jeu selon l'heure), `--vignette 0.3`, `--grain 0.2`,
-`--sharpen 0.5`, `--dof auto` (ou une distance en mètres) et `--dof-blur 1.5`.
+`--lens-dirt 0.5`, `--sun-flare 0.6` (et `--flare-zoom 1.5`), `--sharpen 0.5`, `--dof auto` (ou une distance en mètres) et `--dof-blur 1.5`.
 `--sun-preset coucher` (ou `studio`, `midi`, `matin`, `nuit`) choisit un soleil prédéfini ;
 `--sun 70,20` (azimut, hauteur), `--sun-color 1,0.8,0.6` et `--sun-int 1.2` le règlent finement.
 `--light` reste prioritaire pour donner une direction brute. `--sun-key 0:midi --sun-key 90:coucher`
@@ -1231,6 +1231,21 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   approche exponentielle du blanc à dérivée continue. ACES (approximation de Narkowicz) divise
   par 4 à 5 les tons très sombres : une scène de nuit demande alors +0,5 à +1 IL. Netteté :
   d'après AMD FidelityFX CAS, sur les 4 voisins, atténuée là où le contraste est déjà fort.
+- **Reflets du soleil** : portage des shaders `SkyMask` et `flare` du jeu, que le jeu laisse
+  éteints (`FlareColor` vaut 0 dans `materials_3.xml`, et aucun fichier de ciel ne le règle). Un
+  masque au quart de la résolution garde le ciel (profondeur infinie) × cos⁴ de l'angle au soleil
+  × (1 − r²/2), r étant la distance au centre de l'image, × les trois canaux indépendants du
+  `noise.dds` 64 × 64 du jeu étiré sur l'écran (tiré ici texel par texel avec le même filtrage
+  bilinéaire, pas lu dans le fichier) : c'est de là que viennent les couleurs. L'assemblage le
+  lit ensuite le long d'une ligne depuis le pixel reflété par le centre, avec le pas du jeu
+  (P = soleil − grossissement × (pixel − soleil), projeté en homogène, x et y échangés) et ses
+  poids en triangle, × la lumière du soleil × l'intensité, × 1 − cos⁴ de l'angle au centre de
+  l'image (rien au milieu). Le jeu lit 12 points, décalés d'anneau en anneau par son bruit :
+  12 copies de l'horizon, visibles en cercles nets. Le studio lit 32 points sur la même plage,
+  même triangle, au décalage moyen du bruit : la limite continue du même filtre. Le
+  grossissement (`g_flareZoom`) et la couleur sont réglés par le moteur du jeu, dont les valeurs
+  sont inconnues : ce sont ici des réglages. Coupés dans les photos en plusieurs tuiles (les
+  lectures traversent toute l'image).
 - **Profondeur de champ** : rayon du cercle de confusion = flou × |1 − mise au point / distance|
   (lentille mince), borné à 1,5 fois le flou de l'infini. Chaque pixel moyenne 48 points d'une
   spirale tournée au hasard dans son propre cercle ; un point dont le cercle n'atteint pas le
