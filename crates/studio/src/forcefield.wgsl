@@ -95,8 +95,52 @@ fn additive_glow(i: VOut) -> vec4<f32> {
     return vec4<f32>(max(ce, vec3<f32>(0.0)), clamp(alpha + ba, 0.0, 1.0) * clamp(gap, 0.0, 1.0));
 }
 
+// Nappe de brouillard du jeu (shader `GroundFog`, décompilé ; modèle `Common_Props_Vol_Fog`) :
+// - opacité : deux lectures du bruit 3D sur les UV (× `Scale` et × `DetailScale`, défilant de
+//   `ScrollU`, `ScrollV` par seconde ; 3e coordonnée : y de `o` + défilements), leur
+//   produit + `DepthImpact` × l'écart vertical (borné à 1 m) entre la nappe et le décor derrière ;
+//   × le fondu au contact du décor (2 m de profondeur de vue) et près de l'œil (1 m) ; puis
+//   ÷ `PeakAlphaFromTexture`, courbe 6x⁵ − 15x⁴ + 10x³, puissance `AlphaContrast` ;
+// - couleur : la sonde du ciel au niveau 5 (sur 256 px ; 6 sur les 512 du studio) dans la
+//   direction −`o`, sans éclairage ni brouillard de distance.
+// `o` est la position du point dans le jeu, normalisée : le shader du jeu normalise sa position
+// monde (absolue, comme le montre l'eau qui calcule `g_eyePos` − position), pas le regard. C'est
+// donc la direction du centre de la carte vers le point : la couleur est celle du ciel près de
+// l'horizon, du côté du centre de la carte, presque la même sur toute la nappe.
+// Mélange du jeu SRCALPHA / INVSRCALPHA, ici en prémultiplié.
+fn ground_fog(i: VOut) -> vec4<f32> {
+    let k0 = mat.eco_layer[0];
+    let k1 = mat.eco_layer[1];
+    let t = g.quality2.w;
+    let ray = i.wpos - g.cam_pos.xyz;
+    let z = max(length(ray), 1e-4);
+    let d = ray / z;
+    // profondeurs de vue de la nappe et du décor derrière (même rayon)
+    let m = transpose(g.view_proj);
+    let w_here = dot(m[3], vec4<f32>(i.wpos, 1.0));
+    let dist_scene = ff_scene_dist(i.clip.xy, i.wpos, z);
+    let w_scene = w_here * dist_scene / z;
+    let depth = min(abs(d.y * (dist_scene - z)), 1.0) * k0.x;
+    // bruit
+    let su = k0.y * t;
+    let sv = k0.z * t;
+    // position dans le jeu (décalage du décor, comme l'ombre des nuages ; relevée d'un mètre)
+    let pg = i.wpos + g.cloud_so.xyz;
+    let o = select(vec3<f32>(0.0, 1.0, 0.0), normalize(pg), dot(pg, pg) > 1e-6);
+    let c = o.y + su + sv;
+    let n1 = textureSample(t_noise3, s_noise3, vec3<f32>(i.uv.x * k0.w + su, c, i.uv.y * k0.w - sv)).r;
+    let n2 = textureSample(t_noise3, s_noise3, vec3<f32>(i.uv.x * k1.x + su, c, i.uv.y * k1.x - sv)).r;
+    let soft = clamp(clamp(w_here, 0.0, 1.0) + (w_scene - w_here) * 0.5, 0.0, 1.0);
+    let x = clamp(clamp(n1 * n2 + depth, 0.0, 1.0) * soft / k1.y, 0.0, 1.0);
+    let s5 = x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+    let a = select(0.0, min(pow(s5, k1.z), 1.0), s5 > 0.0);
+    let col = probe_radiance_h(-o, -o.y * 0.75, 6.0) * g.quality.y;
+    return vec4<f32>(col * a, a);
+}
+
 @fragment
 fn fs_field(i: VOut) -> @location(0) vec4<f32> {
+    if (mat.extra2.w > 2.5) { return ground_fog(i); }
     if (mat.extra2.w > 0.5) { return additive_glow(i); }
     let t = g.quality2.w;
     let c = mat.detail.rgb;

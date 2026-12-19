@@ -153,7 +153,8 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
-    /// champs de force, bandes `Glow` et eau : paramètres numériques du matériau, palette de l'acteur comprise
+    /// champs de force, bandes `Glow`, eau, Auraxium et brouillard au sol : paramètres numériques
+    /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
 }
@@ -559,6 +560,7 @@ impl Model {
             let def_glow = def_name.eq_ignore_ascii_case("Glow");
             let def_water = def_name.to_ascii_lowercase().contains("water");
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
+            let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -587,7 +589,7 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
-                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur || def_fog).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))

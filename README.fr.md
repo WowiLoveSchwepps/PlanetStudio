@@ -110,6 +110,11 @@ son empreinte.
     warpgate) sont translucides et lumineux, à la couleur de faction de leur palette (TR rouge,
     NC bleu, VS violet), avec un réseau d'hexagones qui s'efface de loin. Ils ne projettent pas
     d'ombre.
+  - **Brouillard au sol** : le jeu a une nappe de brouillard, `Common_Props_Vol_Fog` (cherchez
+    « vol fog »), qu'aucune carte ne place. Ajoutez-la comme un acteur, puis déplacez-la et
+    agrandissez-la : un disque de 112 m dont la brume qui dérive s'épaissit là où le sol est à
+    plus d'un mètre sous elle, et s'adoucit au contact du décor. Enfoncez-la dans le terrain pour
+    qu'elle remplisse un creux ou une vallée.
   - Les téléporteurs du jeu ne sont qu'un effet de particules (`TeleportTube_*.xml`), sans
     modèle : ils ne sont pas disponibles.
 
@@ -726,6 +731,8 @@ flcli zone <dossier_jeu> Indar @2342,-2079,8  # acteurs ayant une instance à mo
 flcli png <dossier_jeu> snow_strip.dds neige.png  # décode une texture en PNG
 flcli versions <dossier_jeu> sky_amerish.xml copies   # chaque copie d'un asset dans les archives
 flcli audit <dossier_jeu> Hossin              # acteurs, textures, effets et matériaux du décor
+flcli materiau <dossier_jeu> GroundFog        # modèles ayant un matériau de cette définition
+flcli cherche <dossier_jeu> vol_fog adr xml   # assets dont le contenu contient le texte
 ```
 
 Animation FBX Mixamo transférée sur un soldat (ici l'image 110, à 30 i/s) :
@@ -1254,6 +1261,14 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
   fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
   la profondeur, dans une passe à part.
+- **Brouillard au sol** (`ground_fog`, shader `GroundFog` du jeu, décompilé) : deux lectures du
+  bruit 3D sur les UV (× `Scale`, × `DetailScale`, défilant de `ScrollU`, `ScrollV`), leur produit
+  + `DepthImpact` × l'écart vertical avec le décor derrière (jusqu'à 1 m), × un fondu contre le
+  décor, puis ÷ `PeakAlphaFromTexture`, adouci et élevé à `AlphaContrast`. Sa couleur est la sonde
+  du ciel, très floue, dans la direction opposée à la position *du jeu* du point, normalisée : les
+  positions monde du jeu sont absolues, c'est donc le ciel de l'horizon du côté du centre de la
+  carte, presque uniforme sur la nappe. Le vertex shader relève la nappe d'un mètre. Le matériau de
+  la nappe n'a pas `DepthImpact`, qui garde le 0,2 du shader.
 - **Distorsion des boucliers** (`ff_distortion`, shaders `ForceFieldDistortion` et `_planar` du
   jeu) : la texture `DistortionTexture` n'est pas dans les matériaux ; l'en-tête de l'effet donne
   sa valeur par défaut, `noise` (`noise.dds`, bruit 64×64). Elle est lue deux fois sur les UV,

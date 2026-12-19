@@ -91,7 +91,7 @@ struct Globals {
     // ombre des nuages (voir `cloud_shadow_at`) : poids des cumulus (rgb), `g_cloudShadowAlphaPower`
     // (0 : sans ombre) ; répétitions des cumulus et du bruit, défilement (u, v par seconde) ;
     // vitesse et force du bruit, hauteur du plafond (m) ; décalage du repère du studio à celui
-    // du jeu (x, y, z)
+    // du jeu (x, y, z ; aussi pour les nappes de brouillard, même sans nuages)
     cloud_sw: vec4<f32>,
     cloud_st: vec4<f32>,
     cloud_sa: vec4<f32>,
@@ -639,13 +639,19 @@ fn overlay(b: vec4<f32>, m: vec4<f32>) -> vec4<f32> {
     return clamp(m * 2.0 - 1.0, vec4<f32>(0.0), vec4<f32>(1.0)) * (1.0 - b * lo) + b * lo;
 }
 
+// nappe de brouillard (`GroundFog`, `mat.extra2.w` = 3) : le vertex shader du jeu la relève d'un
+// mètre, après la matrice monde
+fn fog_lift() -> vec4<f32> {
+    return vec4<f32>(0.0, select(0.0, 1.0, mat.extra2.w > 2.5), 0.0, 0.0);
+}
+
 @vertex
 fn vs_main(v: VIn) -> VOut {
     let m = bones[v.joints.x] * v.weights.x
           + bones[v.joints.y] * v.weights.y
           + bones[v.joints.z] * v.weights.z
           + bones[v.joints.w] * v.weights.w;
-    let wp = m * vec4<f32>(v.pos, 1.0);
+    let wp = m * vec4<f32>(v.pos, 1.0) + fog_lift();
     var o: VOut;
     o.clip = g.view_proj * wp;
     o.normal = (m * vec4<f32>(v.normal, 0.0)).xyz;
@@ -668,7 +674,7 @@ fn vs_static(v: VIn, @builtin(instance_index) inst: u32) -> VOut {
     var wp = m * vec4<f32>(v.pos, 1.0);
     // plantes : balancement dans le vent, à l'échelle de l'objet
     let k = length(raw[0].xyz);
-    wp = wp + vec4<f32>(sway_offset(raw[3].xyz, wp.xyz, v.color.x * k, g.sway, g.sway2), 0.0);
+    wp = wp + vec4<f32>(sway_offset(raw[3].xyz, wp.xyz, v.color.x * k, g.sway, g.sway2), 0.0) + fog_lift();
     var o: VOut;
     o.clip = g.view_proj * wp;
     o.normal = (m * vec4<f32>(v.normal, 0.0)).xyz;
@@ -2795,7 +2801,7 @@ impl GpuMesh {
         .map(String::as_str)
         .chain(self.detail.iter().map(|d| d.0.as_str()))
         .chain(self.blend_layers.iter().flatten().map(String::as_str))
-        .chain(self.ff.as_ref().filter(|f| !f.additive_glow).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
+        .chain(self.ff.as_ref().filter(|f| !f.additive_glow && !f.ground_fog).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
     }
 
     /// Texture de camouflage pour un acteur (minuscules), si ce maillage en reçoit une.
@@ -2865,15 +2871,26 @@ struct ForceField {
     k: [[f32; 4]; 10],
     /// shader `AdditiveGlow` (bouclier du stand de tir de la VR, faisceau des antennes d'Esamir)
     additive_glow: bool,
+    /// shader `GroundFog` (nappe de brouillard `Common_Props_Vol_Fog`) : `k[0]` = `DepthImpact`,
+    /// `ScrollU`, `ScrollV`, `Scale` ; `k[1]` = `DetailScale`, `PeakAlphaFromTexture`,
+    /// `AlphaContrast`
+    ground_fog: bool,
 }
 
 impl ForceField {
     fn of(m: &forgelight::Mesh) -> Option<Self> {
+        let def = m.material_definition.to_ascii_lowercase();
+        let one = |name: &str, d: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(d);
+        if def == "groundfog" {
+            // (défauts du shader du jeu ; la nappe du jeu n'a pas `DepthImpact`)
+            let mut k = [[0.0; 4]; 10];
+            k[0] = [one("DepthImpact", 0.2), one("ScrollU", 0.025), one("ScrollV", 0.025), one("Scale", 2.0)];
+            k[1] = [one("DetailScale", 4.0), one("PeakAlphaFromTexture", 0.65).max(1e-3), one("AlphaContrast", 1.0), 0.0];
+            return Some(Self { color: [1.0, 1.0, 1.0, 0.0], k, additive_glow: false, ground_fog: true });
+        }
         if !m.is_forcefield() {
             return None;
         }
-        let def = m.material_definition.to_ascii_lowercase();
-        let one = |name: &str, d: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(d);
         if def == "additiveglow" {
             let rgb = |name: &str| std::array::from_fn::<f32, 3, _>(|i| m.param(name).and_then(|v| v.get(i).copied()).unwrap_or(1.0));
             let mut k = [[0.0; 4]; 10];
@@ -2887,7 +2904,7 @@ impl ForceField {
             let [r, g, b] = rgb("Background");
             k[6] = [r, g, b, one("BackgroundBoost", 1.0)];
             k[7][0] = one("BackgroundAlpha", 0.0);
-            return Some(Self { color: [1.0; 4], k, additive_glow: true });
+            return Some(Self { color: [1.0; 4], k, additive_glow: true, ground_fog: false });
         }
         // (entier : seuls ses bits comptent)
         let additive = m.param("ForceFieldAdditive").and_then(|v| v.first()).is_none_or(|v| v.to_bits() != 0);
@@ -2900,7 +2917,7 @@ impl ForceField {
             [one("ColorMapScrollX", 0.0), one("ColorMapScrollY", 0.0), def.ends_with("_planar") as u8 as f32, 0.0],
         ]);
         k[4] = [one("DistortionSpeedU", -0.075), one("DistortionSpeedV", 0.3), one("DistortionScaleU", 0.04), one("DistortionScaleV", 0.04)];
-        Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, additive_glow: false })
+        Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, additive_glow: false, ground_fog: false })
     }
 }
 
@@ -3698,7 +3715,8 @@ impl Renderer {
                 // paramètres du matériau
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    // (aussi lu par les vertex shaders : nappe de brouillard relevée d'un mètre)
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
                     ty: wgpu::BindingType::Buffer {
                         ty: wgpu::BufferBindingType::Uniform,
                         has_dynamic_offset: false,
@@ -5202,9 +5220,9 @@ impl Renderer {
         // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
         if let Some(ff) = &mesh.ff {
             params[4..8].copy_from_slice(&ff.color);
-            params[15] = flag(ff.additive_glow);
+            params[15] = if ff.ground_fog { 3.0 } else { flag(ff.additive_glow) };
             params[16..56].copy_from_slice(ff.k.as_flattened());
-            if !ff.additive_glow {
+            if !ff.additive_glow && !ff.ground_fog {
                 params[16 + 11] = on(mesh.diffuse.as_deref().and_then(flat));
                 // bruit de la distorsion à la place du choix `_DS`
                 if let Some(v) = flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE) {
@@ -5382,7 +5400,7 @@ impl Renderer {
                         + if is_water(&m.material_definition) { "|w" } else { "" }
                         + &glow.iter().flatten().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>()
                         + &glow_params(m).map_or(String::new(), |k| format!("|gl{k:?}"))
-                        + &if m.is_forcefield() { format!("|ff{:?}", ForceField::of(m)) } else { String::new() }
+                        + &ForceField::of(m).map_or(String::new(), |f| format!("|ff{f:?}"))
                         + &if self_lit_gain(&m.material_definition) > 0.0 { format!("|sl{}", self_lit_gain(&m.material_definition)) } else { String::new() }
                         + &m.terrain_detail.iter().map(|d| format!("|{}", d.0.to_ascii_lowercase())).collect::<String>()
                         + &if m.terrain_edges != 0 { format!("|e{}", m.terrain_edges) } else { String::new() }
@@ -6835,6 +6853,23 @@ fn shadow_fit(light_dir: Vec3, pts: &[Vec3], size: u32, extra_near: f32) -> Opti
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nappe de brouillard du jeu : réglages de son matériau `GroundFog`, défauts du shader pour ceux
+    /// qu'il n'a pas. `cargo test --release -p planet-studio -- --ignored ground_fog_material`
+    #[test]
+    #[ignore]
+    fn ground_fog_material() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = forgelight::GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let model = game.load_model("Common_Props_Vol_Fog_Lod0.dme").unwrap();
+        let m = &model.meshes[0];
+        assert_eq!(m.material_definition, "GroundFog");
+        let f = ForceField::of(m).unwrap();
+        assert!(f.ground_fog && !f.additive_glow);
+        // (sans `DepthImpact` dans le matériau : 0,2 du shader)
+        assert_eq!(f.k[0], [0.2, 0.025, 0.025, 2.0]);
+        assert_eq!(f.k[1], [4.0, 0.65, 1.0, 0.0]);
+    }
 
     /// La réduction moyenne en lumière linéaire : noir + blanc donne le gris moyen sRGB (188).
     #[test]
