@@ -4,6 +4,7 @@ mod asset_preview;
 mod decor_ui;
 mod export_ui;
 mod help_ui;
+mod impacts_ui;
 mod markers;
 mod shots_ui;
 mod update_ui;
@@ -306,6 +307,8 @@ struct SceneMenu {
     /// sol sous le clic : la place (pieds, orientation face à la caméra), ou pourquoi on ne
     /// peut pas y poser un personnage
     spot: Result<Transform, String>,
+    /// surface du décor sous le clic, pour un impact (ou pourquoi on ne peut pas en poser)
+    impact: Result<impacts_ui::ImpactSpot, String>,
 }
 
 /// Durée et course maximales d'un clic droit qui ouvre le menu (au-delà : visée libre).
@@ -550,6 +553,10 @@ pub struct StudioApp {
     /// décalcomanies du jeu et filtre de la liste
     decal_catalog: Vec<String>,
     decal_filter: String,
+    /// impacts du jeu (`ProjDecal`), le dernier posé, et le compteur de leurs tirages
+    impact_catalog: crate::impacts::Catalog,
+    impact_last: Option<String>,
+    impact_seed: u64,
     gizmo: GizmoMode,
     drag: Option<DragKind>,
     /// pente trop forte sous le curseur pendant qu'on glisse un personnage (degrés)
@@ -896,6 +903,9 @@ impl StudioApp {
             camo_filter: String::new(),
             camo_failed: HashSet::new(),
             decal_catalog: Vec::new(),
+            impact_catalog: Default::default(),
+            impact_last: None,
+            impact_seed: 0,
             decal_filter: String::new(),
             gizmo: GizmoMode::Rotate,
             drag: None,
@@ -1719,6 +1729,7 @@ impl StudioApp {
                     self.mrn_names = gd.index.names_with_ext("mrn");
                     self.camo_catalog = camo::catalog(&gd);
                     self.decal_catalog = decal::catalog(&gd);
+                    self.load_impacts(&gd);
                     self.filter_dirty = true;
                     self.status = trf!(
                         "Jeu chargé : {} fichiers, {} acteurs (.adr), {} modèles (.dme)",
@@ -2852,6 +2863,7 @@ impl StudioApp {
             export_marks: self.export.marks,
             markers: self.markers.clone(),
             work_camera: Some(self.cam),
+            impacts: self.scene.impacts.clone(),
         };
         Ok(serde_json::to_string_pretty(&pf)?)
     }
@@ -3005,6 +3017,7 @@ impl StudioApp {
         }
         self.scene.sun = pf.sun.clone();
         self.scene.ambiance = pf.ambiance_keys.clone();
+        self.scene.impacts = pf.impacts.clone();
         self.scene.next_id = pf.actors.iter().map(|a| a.id + 1).max().unwrap_or(1);
         match pf.decor.clone() {
             Some(d) if self.decor.applied.as_ref() != Some(&d) => {
@@ -3423,7 +3436,11 @@ impl StudioApp {
                 self.end_look(ui.ctx());
                 if let Some(at) = at.filter(|_| click) {
                     let m = Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
-                    self.scene_menu = Some(SceneMenu { pos: at, spot: self.ground_spot(&vp, m, size, view.eye) });
+                    self.scene_menu = Some(SceneMenu {
+                        pos: at,
+                        spot: self.ground_spot(&vp, m, size, view.eye),
+                        impact: self.impact_spot(&vp, m, size),
+                    });
                 }
             }
         }
@@ -3760,9 +3777,9 @@ impl StudioApp {
             if let Some(h) = &hint_en {
                 h.as_str()
             } else if self.shot_view {
-                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
+                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
             } else {
-                "Clic droit : ajouter un soldat ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
+                "Clic droit : ajouter un soldat ou un impact ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
             },
             egui::FontId::proportional(11.5),
             Color32::from_gray(140),
@@ -3867,6 +3884,7 @@ impl StudioApp {
             parts.join(" · ")
         };
         let mut add = None;
+        let mut done = false;
         let area = egui::Area::new(egui::Id::new("scene_menu")).order(egui::Order::Foreground).fixed_pos(menu.pos).show(ctx, |ui| {
             egui::Frame::menu(ui.style()).show(ui, |ui| {
                 ui.set_min_width(190.0);
@@ -3884,6 +3902,7 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
                 );
+                done = self.impact_menu(ui, &menu.impact);
             });
         });
         let r = area.response.rect;
@@ -3893,7 +3912,7 @@ impl StudioApp {
         if let Some(place) = add {
             self.scene_menu = None;
             self.add_soldier_at(Some(place));
-        } else if close {
+        } else if done || close {
             self.scene_menu = None;
         }
     }
@@ -3906,14 +3925,14 @@ impl StudioApp {
         let (frame, key, cam) = (k(Action::FrameSelection), k(Action::SetKey), k(Action::ToggleCamera));
         if self.shot_view {
             format!(
-                "You are driving the shot camera: right click held = look, right click = add a soldier   {wasd} = fly ({down}/{up} = down/up)   \
+                "You are driving the shot camera: right click held = look, right click = add a soldier or an impact   {wasd} = fly ({down}/{up} = down/up)   \
                  wheel = forward   right click + wheel = speed   Alt+click = orbit   {frame} = frame   {key} = camera key   \
                  {cam} = work   {} = photo",
                 k(Action::Photo)
             )
         } else {
             format!(
-                "Right click: add a soldier here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
+                "Right click: add a soldier or an impact here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
                  Alt+click: orbit   Middle click: pan   Drag a character: move it (Ctrl: grid)   {}/{}: gizmo   \
                  {frame}: frame   {}: play   {key}: key   {cam}: shot",
                 k(Action::GizmoRotate),
@@ -6619,6 +6638,7 @@ impl eframe::App for StudioApp {
         }
         self.sync_lighting();
         self.sync_camo_textures();
+        self.sync_impacts();
 
         let now = Instant::now();
         let dt = (now - self.last_tick).as_secs_f32().min(0.25);

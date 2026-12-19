@@ -2,6 +2,7 @@
 
 pub mod adr;
 pub mod dds;
+pub mod decals;
 pub mod dme;
 pub mod fbx;
 pub mod flora;

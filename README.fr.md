@@ -19,6 +19,7 @@ de PlanetSide 2 (moteur Forgelight). Il n'y a rien à extraire à la main : le l
     [liens entre acteurs](#liens-entre-acteurs), [camouflages](#camouflages),
     [décalcomanies](#decalcomanies)
   - Pose et animation : [pose](#pose), [déplacer un personnage](#deplacer-un-personnage),
+    [impacts](#impacts),
     [sol et marche automatique](#sol-et-marche), [copier-coller de pose](#copier-coller-de-pose), [grille au sol](#grille-au-sol),
     [timeline](#timeline), [animations du jeu](#animations-du-jeu),
     [mélange d'animations](#melange-danimations), [animations FBX (Mixamo)](#animations-fbx),
@@ -173,6 +174,17 @@ son empreinte.
   sur le sol en restant sous le curseur, même si un os était sélectionné (`Ctrl` : aimanté aux
   carreaux de la grille, dans son orientation). Un clic simple sélectionne toujours une articulation.
   Un clic droit sur le sol de la vue propose **➕ Ajouter un soldat ici**.
+- <a id="impacts"></a>**Impacts** : le même clic droit, sur n'importe quelle surface du décor (sol,
+  mur, toit, rocher), pose un impact du jeu : impacts de balles selon la matière (béton, métal,
+  bois, verre, terre…), brûlures d'explosion et de grenade, entailles de couteau, traces de chenilles
+  des véhicules (alignées sur la direction du clic), neige soufflée. Les 70 impacts sont rangés par
+  famille avec leur taille ; « Encore » repose le dernier, « ✖ Retirer cet impact » enlève celui
+  qui est sous le curseur, et le menu Décor les compte et les retire tous d'un coup. Chaque impact
+  reçoit une vignette et une rotation au hasard, comme dans le jeu, reste collé au décor, s'annule
+  (Ctrl+Z) et s'enregistre avec le projet. Le rendu reprend le shader `ProjDecal` du jeu :
+  projection dans une boîte, couleur et relief de la planche `DecalSheet`, effacement en bord de
+  boîte, avec la distance et sous un angle rasant (le jeu ne les pose qu'en combat : aucune carte
+  n'en contient).
 - <a id="sol-et-marche"></a>**Sol et marche automatique** (fenêtre « 🗺 Choisir une carte et un
   lieu… ») :
   - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
@@ -717,7 +729,10 @@ rayons du soleil et `--sun-rays 2` les renforce.
 `--particles neige` (ou `auto`, `aucune`, `feuilles`, `sable`, `papillons`) choisit les particules d'ambiance
 (« auto » par défaut, selon le continent du décor), avec `--particles-density 2`, `--particles-size 1.5`,
 `--wind 2` (force du vent) et `--wind-dir 90` (direction, en degrés ; 0 = +X). Elles sont prises à
-l'instant de `--bake-frame` (ou `--time`), à 30 images/s. Sans asset, seul le décor est rendu. `--eye x,y,z`,
+l'instant de `--bake-frame` (ou `--time`), à 30 images/s. `--impact Scorch_Explosion_lg:12,-30` pose
+un impact sur le décor, à la verticale du point (x, z) du studio ; `--impact NOM:x,y,z,dx,dy,dz` le
+pose là où le rayon partant de (x, y, z) dans la direction (dx, dy, dz) touche une surface (option
+répétable). Sans asset, seul le décor est rendu. `--eye x,y,z`,
 `--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
 
 ```bash
@@ -767,12 +782,14 @@ crates/forgelight   bibliothèque de lecture des formats du jeu
   zone.rs           cartes (.zone) : écosystèmes, objets et lumières placés, vue d'ensemble par tuiles
   terrain.rs        terrain (.cnk1 à .cnk5) : quarts, maillage monde, hauteur en un point
   lzham.rs          décompression LZHAM alpha (enveloppe zlib), en Rust pur
+  decals.rs         table des impacts du jeu (EffectDefinition, actif sans nom lu par son hachage)
 crates/flcli        outil en ligne de commande
 crates/studio       l'éditeur (eframe/egui + wgpu)
   render.rs         rendu skinné hors écran, MSAA 1 à 8×
   environment.rs    ambiances : panoramas du jeu, harmoniques sphériques, reflets
   camo.rs           camouflages : catalogue des motifs, réglages par acteur
   decal.rs          décalcomanies : catalogue, réglages par acteur
+  impacts.rs        impacts posés sur le décor (ProjDecal) : catalogue, tirage, données du shader
   skins.rs          skins des soldats : armures et casques du jeu par faction, sexe et classe
   decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
   relief.rs         relief du décor : sol sous un point, marches, murs et pentes

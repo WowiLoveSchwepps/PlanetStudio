@@ -438,6 +438,23 @@ impl Footing {
         None
     }
 
+    /// Première surface que touche le rayon (o, d) jusqu'à `max_t` (terrain, sols, murs ; pas la
+    /// végétation) : le point (y du studio) et la normale, tournée vers l'origine du rayon.
+    pub fn ray_surface(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<(Vec3, Vec3)> {
+        let terrain = self.ray_terrain(o, d, max_t);
+        let lift = Vec3::new(0.0, self.ground, 0.0);
+        let solid = self.relief.solids.as_ref().and_then(|s| s.ray(o + lift, d, terrain.unwrap_or(max_t)));
+        let (t, n) = match (solid, terrain) {
+            (Some(hit), _) => hit,
+            (None, Some(t)) => {
+                let p = o + d * t;
+                (t, self.relief.normal(p.x, p.z).unwrap_or(Vec3::Y))
+            }
+            (None, None) => return None,
+        };
+        Some((o + d * t, if n.dot(d) > 0.0 { -n } else { n }))
+    }
+
     /// Pieds posés là où le rayon de la souris (o, d) touche le sol, jusqu'à `max_t` ; `None`
     /// s'il ne touche rien. Sur un mur ou une contremarche : au sol devant (du côté de la
     /// caméra), au pied du mur ou sur la marche d'en dessous.
@@ -640,5 +657,20 @@ mod tests {
         // vers le mur, à hauteur d'homme : à son pied, devant
         let feet = f.ray_feet(Vec3::new(5.0, 1.0, 0.0), Vec3::X, 100.0).unwrap();
         assert!((feet.x - (8.0 - WALL_GAP)).abs() < 0.01 && feet.y.abs() < 1e-4, "{feet}");
+    }
+
+    /// Le rayon des impacts s'arrête sur le mur lui-même, normale tournée vers le tireur ; sur le
+    /// terrain, normale du terrain.
+    #[test]
+    fn ray_surface_hits_walls() {
+        let f = building();
+        let (p, n) = f.ray_surface(Vec3::new(5.0, 1.0, 0.0), Vec3::X, 100.0).unwrap();
+        assert!(p.distance(Vec3::new(8.0, 1.0, 0.0)) < 1e-3 && n.distance(-Vec3::X) < 1e-3, "{p} {n}");
+        // le même mur vu de l'autre côté
+        let (_, n) = f.ray_surface(Vec3::new(12.0, 1.0, 0.0), -Vec3::X, 100.0).unwrap();
+        assert!(n.distance(Vec3::X) < 1e-3, "{n}");
+        let slope = Footing { relief: Arc::new(plane(0.25, 10.0)), ground: 10.0, max_slope: 35.0 };
+        let (p, n) = slope.ray_surface(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0).unwrap();
+        assert!(p.y.abs() < 1e-3 && n.distance(Vec3::new(-0.25, 1.0, 0.0).normalize()) < 1e-3, "{p} {n}");
     }
 }
