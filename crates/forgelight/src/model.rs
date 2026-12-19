@@ -41,9 +41,20 @@ pub mod slot {
     /// répétitions des motifs de [`DETAIL`] sur le 2e jeu d'UV (paramètre flottant : 40 sur les
     /// tenues et les véhicules, 6 sur un petit objet de décor)
     pub const DETAIL_REPEAT: u32 = -560_293_637i32 as u32;
-    /// couleur superposée (`*_OC.dds`, `grey.dds` = sans effet), répétée sur le 2e jeu d'UV et
-    /// masquée par le canal B de la carte de relief (structures)
+    /// `Overlay2` : couleur superposée (`*_OC.dds`, `grey.dds` = sans effet), lue sur le 3e jeu
+    /// d'UV et masquée par le canal B de la carte de relief (shader `Structure` du jeu) ; son
+    /// alpha règle la rugosité
     pub const OVERLAY: u32 = -1_260_182_040i32 as u32;
+    /// `TilingOverlay` : couleur superposée répétée sur le 2e jeu d'UV, masquée par le canal R
+    /// de la carte de relief (structures) ; son alpha règle la rugosité
+    pub const TILING_OVERLAY: u32 = 339_833_724;
+    /// `StructureBlend` : couche B (couleur `DiffuseB`, `_S` `SpecB`, couleur superposée
+    /// `TilingOverlayB`), posée selon l'orientation de la surface et le masque `BlendMask` (3e jeu
+    /// d'UV). Réglages lus par leur nom (`Mesh::param`) : `TransitionWidth`, `ScaleB`…
+    pub const DIFFUSE_B: u32 = -930_107_671i32 as u32;
+    pub const SPEC_B: u32 = -117_089_512i32 as u32;
+    pub const TILING_OVERLAY_B: u32 = 824_378_915;
+    pub const BLEND_MASK: u32 = -1_662_952_723i32 as u32;
     /// décalcomanie, lue en UV2
     pub const DECAL: u32 = -305_773_271i32 as u32;
     /// camouflage, lu en UV1 et masqué par le canal B de la carte de relief
@@ -154,7 +165,7 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
-    /// champs de force, bandes `Glow`, eau, Auraxium et brouillard au sol : paramètres numériques
+    /// champs de force, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
@@ -171,8 +182,30 @@ impl Mesh {
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
             .chain(self.water_textures())
             .chain(self.aur_lookup())
+            .chain(self.structure_textures())
             .chain(self.glow_textures().into_iter().flatten())
             .chain((self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
+    }
+
+    /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
+    /// `Structure`, `StructureNoOcclusion`, `StructureInstanced`), 2 pour `StructureBlend`
+    /// (`structureblend.efb`, et sa version instanciée), 0 sinon.
+    pub fn structure_kind(&self) -> u8 {
+        match self.material_definition.to_ascii_lowercase().as_str() {
+            "structure" | "structurenoocclusion" | "structureinstanced" => 1,
+            "structureblend" | "structureblendinstanced" => 2,
+            _ => 0,
+        }
+    }
+
+    /// Structures : couleurs superposées et couche B de `StructureBlend` (voir [`slot`]).
+    pub fn structure_textures(&self) -> impl Iterator<Item = &String> {
+        let slots: &[u32] = match self.structure_kind() {
+            1 => &[slot::TILING_OVERLAY],
+            2 => &[slot::TILING_OVERLAY, slot::DIFFUSE_B, slot::SPEC_B, slot::BLEND_MASK],
+            _ => &[],
+        };
+        slots.iter().filter_map(|s| self.slot_texture(*s))
     }
 
     /// Armure Auraxium : sa table de couleur (`AurLookup`), sur les matériaux `Auraxium*`.
@@ -562,6 +595,7 @@ impl Model {
             let def_water = def_name.to_ascii_lowercase().contains("water");
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
             let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
+            let def_structure = def_name.to_ascii_lowercase().starts_with("structure");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -590,10 +624,10 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
-                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur || def_fog).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
-                        .filter(|p| matches!(p.ty, 2 | 3) && matches!(p.data.len(), 4 | 8 | 12 | 16))
+                        .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))
                         .map(|p| (p.name_hash, p.data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect::<Vec<f32>>()))
                         .filter(|(_, v)| v.iter().all(|x| x.is_finite()))
                         .collect()
