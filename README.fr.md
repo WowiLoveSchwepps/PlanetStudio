@@ -920,6 +920,18 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   le multiplie par la distance parcourue le long de l'axe +z de l'acteur (`scene::track_distance`).
   Les variantes `DeRes` (apparition) et `Stealth` (camouflage furtif) de l'effet ne sont pas
   portées.
+- **Rubans des effets** (`TrailParticleEmitter`, décompilé : un vertex shader, 32 variantes de
+  pixel shader) : les rubans des `.fxd` (module 101). Le module porte la variante (u32 +0xa4 :
+  bit 0 fondu contre le décor, 1 fondu près de la caméra, 2 fondu entre deux images, 3 éclairé)
+  et, à la suite, les quatre réels de `g_options` : +0xa8 effacement vu dans l'axe (1 ou 0),
+  +0xac fondu contre le décor en demi-largeurs du ruban, +0xb0 et +0xb4 distances (m) où le ruban
+  est opaque et transparent près de la caméra ; +0xa0 `g_scattering` (0,8 à 1). Couleur et
+  masque sont lus en sRGB et prémultipliés par leur alpha ; non éclairé, le ruban est divisé par
+  mix(point blanc, 1, `Scattering`). Éclairé, sa normale vient de la carte +0x80 (dépliée deux
+  fois, ×2 − 1, comme dans le shader) dans le repère du ruban, et le soleil est enveloppé :
+  ((n·l + s) / (1 + s))^(1 + 3s), plus le ciel. Le gain (`Brightness`) multiplie aussi la
+  lumière reçue. Seuls les effets portés (véhicules, armes, jetpacks, projectiles) emploient ces
+  rubans : le décor des cartes n'en joue aucun.
 - **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
   `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
   `-1295769314`, relief `789998085`, brillance `67211600`, choix du relief de détail (`_DS`)

@@ -47,6 +47,12 @@
 //! vie (tables de n entrées, pointeurs +0x00, +0x08, n en +0x10), segments (+0x18), largeur
 //! (courbe +0x40, × la taille du générateur), gain (+0x50), texture (+0x70), masque (+0x90),
 //! répétition de la texture (+0xb8), durée de la traîne (+0xbc, s ; 0 : depuis la naissance).
+//! Dessiné par le shader `TrailParticleEmitter` du jeu (décompilé), dont il porte les réglages :
+//! variante (u32 +0xa4 : bit 0 fondu contre le décor, 1 fondu près de la caméra, 2 fondu entre
+//! deux images, 3 éclairé par le soleil et le ciel avec la carte de normales +0x80), puis les
+//! quatre réels de `g_options` (+0xa8 effacement vu dans l'axe, +0xac fondu contre le décor en
+//! demi-largeurs, +0xb0, +0xb4 fondu près de la caméra : opaque, transparent, m) ; `Scattering`
+//! (+0xa0, 0,8 à 1, éclairé) ; grille d'images (+0xc0 nombre, +0xc4 colonnes, +0xcc images/s).
 //! Bloc `BRTD` : pas un ruban mais un déclencheur, sans repère utile ni texture : il relance
 //! des blocs (indices, u32, pointeur relatif +0x60, nombre +0x68) par salves, à intervalle tiré
 //! entre +0x80 et +0x84 s (étincelles : 15 à 60 s) ; la salve dure le champ +0x30 du système
@@ -847,6 +853,9 @@ fn system(d: &[u8], r: usize, m: Mat4, tint: [f32; 3], range: f32, burst: Option
             continue;
         };
         let mask_tex = tex_name(d, at, 0x90);
+        // variante du shader `TrailParticleEmitter` ; éclairé : carte de normales
+        let variant = u32a(d, at + 0xa4) & 15;
+        let normal_tex = tex_name(d, at, 0x80).filter(|_| variant & 8 != 0);
         // couleur (RVBA) et opacité sur la vie : tables de n entrées
         let n = u32a(d, at + 0x10) as usize;
         let (tc, ta) = (at + u64a(d, at) as usize, at + u64a(d, at + 8) as usize);
@@ -879,20 +888,35 @@ fn system(d: &[u8], r: usize, m: Mat4, tint: [f32; 3], range: f32, burst: Option
         // durée de la traîne (s) ; 0 : tout le chemin depuis la naissance
         let trail = f32a(d, at + 0xbc);
         let length = if trail.is_finite() && trail > 0.0 { (trail / (life + life_r * 0.5)).min(1.0) } else { 1.0 };
-        // +0x80 : carte de normales (`normal.dds`, plate, partout) ; +0xa0 (réel 0,8 à 1, u32,
-        // réel, fondu contre le décor en +0xac : 1 ou 0,001 comme les sprites) ; +0xc0 grille
-        // d'images (nombre, colonnes, lignes, images/s), peu employée (images non jouées ici)
-        let soft = fin(f32a(d, at + 0xac), 0.0, 100.0);
+        // `g_options` : effacement vu dans l'axe (1 ou 0), fondu contre le décor (demi-largeurs ;
+        // 1, ou 0,001 sans le bit 0), fondu près de la caméra (opaque à +0xb0, transparent à +0xb4)
+        let flat = fin(f32a(d, at + 0xa8), 0.0, 1.0);
+        let soft = if variant & 1 != 0 { fin(f32a(d, at + 0xac), 0.0, 100.0) } else { 0.0 };
+        let (near1, near0) = (fin(f32a(d, at + 0xb0), 0.0, 1e4), fin(f32a(d, at + 0xb4), 0.0, 1e4));
+        let near = variant & 2 != 0 && near1 > near0;
+        let scattering = fin(f32a(d, at + 0xa0), 0.0, 4.0);
+        // grille d'images, jouées à la cadence +0xcc depuis la naissance (sans cadence : une
+        // image au hasard par particule, comme les sprites)
+        let (nf, cols) = (u32a(d, at + 0xc0), u32a(d, at + 0xc4));
+        let (nf, cols) = if (1..=1024).contains(&nf) && (1..=64).contains(&cols) { (nf as f32, cols as f32) } else { (1.0, 1.0) };
+        let fps = fin(f32a(d, at + 0xcc), 0.0, 240.0);
         for s in &sp {
             let mut u = base(s);
             (u.size[2], u.size[3], u.size2[0]) = (wd(0.0), wd(0.5), wd(1.0));
             (u.c0s, u.c0m, u.c0e, u.c0d) = (col(0.0), col(0.25), col(0.5), [0.0, 0.5, 1.0, 0.0]);
             (u.c1s, u.c1m, u.c1e, u.c1d) = (col(0.5), col(0.75), col(1.0), [0.5, 1.0, 1.0, 0.0]);
-            u.light = [bright, 0.0, 1.0, 0.0];
+            u.light = [bright, if normal_tex.is_some() { 1.0 } else { 0.0 }, scattering, 0.0];
             u.kind = [2.0, 0.0, segs, length];
-            u.beam = [0.0, tiling, 0.0, 0.0];
-            u.f_misc[0] = if soft > 0.002 { soft } else { 0.0 };
-            out.particles.push(emitter(color_tex.clone(), None, mask_tex.clone(), 6 * segs as u32, u));
+            u.beam = [0.0, tiling, flat, 0.0];
+            u.f_misc[0] = soft;
+            u.trail = [variant as f32, if near { near0 } else { 0.0 }, if near { near1 } else { 0.0 }, scattering];
+            u.life[2] = nf;
+            u.fx2[2] = if cols > 1.0 { cols } else { 0.0 };
+            if nf > 1.0 {
+                u.frame = if fps > 0.0 { [3.0, 0.0, 0.0, 0.0] } else { [1.0, 0.0, 0.0, 0.0] };
+                u.f_misc[1] = fps;
+            }
+            out.particles.push(emitter(color_tex.clone(), normal_tex.clone(), mask_tex.clone(), 6 * segs as u32, u));
         }
     }
     // module 100 : ruban à table de couleurs compactée (u32 0xAARRGGBB, pointeur +0, nombre +8)
@@ -938,6 +962,8 @@ fn system(d: &[u8], r: usize, m: Mat4, tint: [f32; 3], range: f32, burst: Option
             (u.c1s, u.c1m, u.c1e, u.c1d) = (col(0.5), col(0.75), col(1.0), [0.5, 1.0, 1.0, 0.0]);
             u.light = [bright, 0.0, 1.0, 0.0];
             u.kind = [2.0, 0.0, 16.0, 1.0];
+            // réglages du shader `TrailParticleEmitter` non lus : `Scattering` 1 (couleur telle quelle)
+            u.trail = [0.0, 0.0, 0.0, 1.0];
             let path = (s.speed.0 + 0.5 * s.speed.1).max(0.0) * (life + 0.5 * life_r);
             let tiling = if u32a(d, at + 0x44) == 3 && rep_len > 1e-3 && path > 0.0 { (path / rep_len).clamp(0.05, 64.0) } else { 1.0 };
             u.beam = [0.0, tiling, 0.0, 0.0];
@@ -1240,6 +1266,18 @@ mod tests {
         if let Some(f) = read("Impact_OrbitalStrike") {
             assert!(f.particles.iter().any(|p| (p.u.f_wind[3] - 0.1).abs() < 1e-4));
             assert!(f.particles.iter().any(|p| (p.u.f_wacc[1] + 15.0).abs() < 1e-3));
+        }
+        // rubans (`TrailParticleEmitter`) : vrilles de la réparation lourde : fondu contre le décor
+        // et près de la caméra (de 0,1 à 2 m) ; fumée de la grenade : éclairée, carte de normales ;
+        // vrilles vertes : effacement vu dans l'axe, `Scattering` 0,8
+        if let Some(f) = read("P2P_HeavyRepair01") {
+            assert!(f.particles.iter().filter(|p| p.u.kind[0] == 2.0).all(|p| p.u.trail == [3.0, 0.1, 2.0, 1.0] && p.u.f_misc[0] == 1.0));
+        }
+        if let Some(f) = read("Grenade_Frag_Projectile_Trail") {
+            assert!(f.particles.iter().any(|p| p.u.trail[0] == 9.0 && p.u.light[1] == 1.0 && p.bump_tex.is_some()));
+        }
+        if let Some(f) = read("Character_Jetpack_StarsAndStripes_Land_NC") {
+            assert!(f.particles.iter().filter(|p| p.u.kind[0] == 2.0).all(|p| p.u.beam[2] == 1.0 && (p.u.trail[3] - 0.8).abs() < 1e-6 && p.bump_tex.is_none()));
         }
         // traînées Northwind : traînée quadratique 0,02
         if let Some(f) = read("Veh_Quad_Trails_Northwind") {
