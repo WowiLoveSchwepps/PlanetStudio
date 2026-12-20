@@ -7,6 +7,31 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+/// Pas au plus pour suivre un trajet (voir [`track_distance`]).
+const TREAD_STEPS: usize = 8192;
+
+/// Distance parcourue (m) le long de son propre axe +z par une racine animée, de sa première clé
+/// à l'image `frame` (négative en marche arrière, 0 avant la première clé). Le trajet est suivi
+/// par demi-images, l'avant tournant avec lui ; une taille réduit d'autant la distance dans le
+/// repère du modèle (celui où se mesure le défilement des chenilles).
+pub fn track_distance(track: &Track, frame: f32) -> f32 {
+    let (Some(first), Some(last)) = (track.keys.first(), track.keys.last()) else { return 0.0 };
+    let (start, end) = (first.frame as f32, frame.clamp(first.frame as f32, last.frame as f32));
+    if end <= start {
+        return 0.0;
+    }
+    let n = (((end - start) * 2.0).ceil() as usize).clamp(1, TREAD_STEPS);
+    let Some(mut prev) = track.sample(start) else { return 0.0 };
+    let mut d = 0.0;
+    for k in 1..=n {
+        let Some(cur) = track.sample(start + (end - start) * k as f32 / n as f32) else { break };
+        let ahead = prev.rotation.slerp(cur.rotation, 0.5) * Vec3::Z;
+        d += (cur.translation - prev.translation).dot(ahead) / prev.scale.z.abs().max(1e-3);
+        prev = cur;
+    }
+    d
+}
+
 /// Lien d'un acteur à un autre.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Attachment {
@@ -81,6 +106,16 @@ impl Actor {
         self.root_pose = self.anim.root.sample(frame).unwrap_or(self.anim.root_static);
         for (i, b) in self.model.skeleton.bones.iter().enumerate() {
             self.pose[i] = self.anim.bones.get(i).and_then(|t| t.sample(frame)).unwrap_or(b.rest_local);
+        }
+    }
+
+    /// Distance parcourue par l'acteur le long de son axe +z à l'image `frame` (voir
+    /// [`track_distance`]), qui fait défiler ses chenilles (`TankTread`) ; 0 sans chenilles.
+    pub fn tread_distance(&self, frame: f32) -> f32 {
+        if self.model.meshes.iter().any(|m| m.tread != 0.0) {
+            track_distance(&self.anim.root, frame)
+        } else {
+            0.0
         }
     }
 
@@ -730,6 +765,43 @@ mod tests {
     fn key(frame: i32, t: [f32; 3], yaw_deg: f32) -> Key {
         let tr = Transform { translation: Vec3::from(t), rotation: Quat::from_rotation_y(yaw_deg.to_radians()), scale: Vec3::ONE };
         Key::new(frame, &tr, Interp::Smooth)
+    }
+
+    /// Chenilles : la distance compte en marche avant, se soustrait en marche arrière, suit
+    /// l'avant dans un virage et se rapporte à la taille du modèle.
+    #[test]
+    fn track_distance_follows_the_heading() {
+        let fwd = Track { keys: vec![key(0, [0.0, 0.0, 0.0], 0.0), key(30, [0.0, 0.0, 6.0], 0.0)] };
+        assert!(track_distance(&fwd, -5.0).abs() < 1e-4);
+        assert!((track_distance(&fwd, 30.0) - 6.0).abs() < 1e-3);
+        assert!((track_distance(&fwd, 90.0) - 6.0).abs() < 1e-3, "après la dernière clé, il est arrêté");
+        let mid = track_distance(&fwd, 15.0);
+        assert!(mid > 0.5 && mid < 5.5, "{mid}");
+        // tourné vers −z en avançant vers +z : il recule
+        let back = Track { keys: vec![key(0, [0.0, 0.0, 0.0], 180.0), key(30, [0.0, 0.0, 6.0], 180.0)] };
+        assert!((track_distance(&back, 30.0) + 6.0).abs() < 1e-3);
+        // de côté : les chenilles ne bougent pas
+        let side = Track { keys: vec![key(0, [0.0, 0.0, 0.0], 0.0), key(30, [6.0, 0.0, 0.0], 0.0)] };
+        assert!(track_distance(&side, 30.0).abs() < 1e-3);
+        // quart de cercle de rayon 10 m en tournant avec le trajet : un quart de la circonférence
+        let r = 10.0f32;
+        let arc = Track {
+            keys: (0..=8)
+                .map(|k| {
+                    let a = std::f32::consts::FRAC_PI_2 * k as f32 / 8.0;
+                    key(k * 10, [r - r * a.cos(), 0.0, r * a.sin()], a.to_degrees())
+                })
+                .collect(),
+        };
+        let quarter = std::f32::consts::FRAC_PI_2 * r;
+        let d = track_distance(&arc, 80.0);
+        assert!((d - quarter).abs() / quarter < 0.03, "{d} au lieu de {quarter}");
+        // véhicule deux fois plus grand : la moitié dans le repère du modèle
+        let mut big = fwd.clone();
+        for k in &mut big.keys {
+            k.s = [2.0; 3];
+        }
+        assert!((track_distance(&big, 30.0) - 3.0).abs() < 1e-3);
     }
 
     fn yaw(k: &Key) -> f32 {

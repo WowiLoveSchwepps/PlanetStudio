@@ -515,6 +515,8 @@ struct ActorU {
     decal: vec4<f32>,
     // place de l'acteur dans le monde (racine)
     root: mat4x4<f32>,
+    // déplacement : x distance parcourue le long de son axe +z (m, chenilles `TankTread`)
+    motion: vec4<f32>,
 };
 @group(1) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 @group(1) @binding(1) var<uniform> actor: ActorU;
@@ -548,6 +550,8 @@ struct MaterialU {
     eco_blend: array<vec4<f32>, 5>,
     // spéculaire min, max, brillance min, max de chaque écosystème (`specMinMax`)
     eco_spec: array<vec4<f32>, 20>,
+    // chenilles (`TankTread`) : x défilement de u (UV0) par mètre parcouru par l'acteur
+    motion: vec4<f32>,
 };
 @group(2) @binding(5) var<uniform> mat: MaterialU;
 @group(2) @binding(6) var t_decal: texture_2d<f32>;
@@ -733,7 +737,8 @@ fn vs_main(v: VIn) -> VOut {
     var o: VOut;
     o.clip = g.view_proj * wp;
     o.normal = (m * vec4<f32>(v.normal, 0.0)).xyz;
-    o.uv = v.uv;
+    // chenilles : la texture défile avec la distance parcourue (`TankTread.efb` du jeu)
+    o.uv = v.uv + vec2<f32>(mat.motion.x * actor.motion.x, 0.0);
     o.wpos = wp.xyz;
     o.tangent = vec4<f32>((m * vec4<f32>(v.tangent.xyz, 0.0)).xyz, v.tangent.w);
     o.uv1 = v.uv1;
@@ -2911,6 +2916,7 @@ struct ActorUniform {
     camo_sh: [f32; 4],
     decal: [f32; 4],
     root: [[f32; 4]; 4],
+    motion: [f32; 4],
 }
 
 #[repr(C)]
@@ -3014,6 +3020,8 @@ struct GpuMesh {
     /// structures du jeu (`Structure`, `StructureBlend`, `StructureTint`, `StructureSnow`), voir
     /// [`StructureMat`]
     structure: Option<StructureMat>,
+    /// chenilles : défilement de u par mètre parcouru (`forgelight::Mesh::tread`)
+    tread: f32,
 }
 
 /// Matériau d'un shader de structure du jeu (`Structure`, `StructureBlend`, `StructureTint`,
@@ -3483,6 +3491,9 @@ pub struct DrawItem {
     pub highlight: bool,
     pub camo: Camo,
     pub decal: Decal,
+    /// distance parcourue le long de son axe +z (m), pour le défilement des chenilles (voir
+    /// `Actor::tread_distance`)
+    pub tread: f32,
 }
 
 pub struct Target {
@@ -5677,6 +5688,8 @@ impl Renderer {
                 _ => ov = view(&st.overlay2).unwrap_or(&self.default_neutral),
             }
         }
+        // chenilles : défilement par mètre parcouru (`motion`)
+        params.extend([mesh.tread, 0.0, 0.0, 0.0]);
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
             contents: bytemuck::cast_slice(&params),
@@ -5861,6 +5874,7 @@ impl Renderer {
                             .map(|s| m.slot_texture(s).map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase())))
                             .concat()
                         + &format!("|r{}", m.detail_repeat)
+                        + &if m.tread != 0.0 { format!("|tr{}", m.tread) } else { String::new() }
                         + &structure_params(m).map_or(String::new(), |st| format!("|st{st:?}"))
                         + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
                     alpha_test: is_alpha_tested(&m.material_definition),
@@ -5891,6 +5905,7 @@ impl Renderer {
                     aur_lookup: m.aur_lookup().map(|t| t.to_ascii_lowercase()),
                     aur_k: aur_params(m),
                     structure: structure_params(m),
+                    tread: m.tread,
                 }
             })
             .collect();
@@ -6187,7 +6202,7 @@ impl Renderer {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
         // flags.y : le décor reçoit l'ombre des personnages à l'opacité « Ombre au sol »
-        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], camo_hi: [0.0; 4], camo_mid: [0.0; 4], camo_sh: [0.0; 4], decal: [0.0; 4], root: Mat4::IDENTITY.to_cols_array_2d() };
+        let u = ActorUniform { tint: [1.0; 4], flags: [0.0, 1.0, 0.0, 0.0], camo: [0.0; 4], camo_hi: [0.0; 4], camo_mid: [0.0; 4], camo_sh: [0.0; 4], decal: [0.0; 4], root: Mat4::IDENTITY.to_cols_array_2d(), motion: [0.0; 4] };
         let uniform = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("decor"),
             contents: bytemuck::bytes_of(&u),
@@ -6343,6 +6358,7 @@ impl Renderer {
             camo_sh,
             decal,
             root: item.root.to_cols_array_2d(),
+            motion: [item.tread, 0.0, 0.0, 0.0],
         };
         self.queue.write_buffer(&ga.uniform, 0, bytemuck::bytes_of(&u));
     }

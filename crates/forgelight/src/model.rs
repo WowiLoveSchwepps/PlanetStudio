@@ -167,6 +167,9 @@ pub struct Mesh {
     pub detail_repeat: f32,
     /// eau : couleur (paramètre [`slot::WATER_TINT`])
     pub water_tint: Option<[f32; 4]>,
+    /// chenilles (`TankTread`) : défilement de la texture (UV0, en u) par mètre parcouru le long
+    /// de l'axe +z du modèle, voir [`tread_rate`] ; 0 pour les autres matériaux
+    pub tread: f32,
     /// champs de force, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
@@ -403,6 +406,45 @@ fn repair_normals(vertices: &mut [Vertex], indices: &[u32]) {
     }
 }
 
+/// Défilement des chenilles (`TankTread`) : de combien la texture glisse en u (UV0) quand le
+/// véhicule avance d'un mètre le long de l'axe +z du modèle.
+///
+/// Le shader du jeu (`TankTread.efb`) décale u de `dot(UVsPerMeter0..3 × g_MetersPerSecond,
+/// couleur du sommet)` : la couleur (la même sur toute la chenille) choisit les canaux, le moteur
+/// remplit `g_MetersPerSecond` en jeu (le matériau ne donne que (1, 1, 1, 1)) et ce qu'il y met
+/// n'est pas connu : `UVsPerMeter` vaut 0,2 sur le Prowler, le Lightning et le Colossus et 0,75 sur
+/// le Vanguard, alors que leurs chenilles déroulent 0,29, 0,76, 0,44 et 0,35 UV par mètre. Pour
+/// qu'elles ne patinent pas, le taux est mesuré sur le brin du bas (celui qui touche le sol) : le
+/// rapport médian du/dz de ses arêtes, positif quand u croît vers l'avant (+z). Une chenille sans
+/// brin du bas lisible garde la formule du jeu avec `g_MetersPerSecond` à 1.
+pub fn tread_rate(vertices: &[Vertex], indices: &[u32], mat: Option<&crate::dme::DmatMaterial>) -> f32 {
+    let (lo, hi) = vertices.iter().fold((f32::MAX, f32::MIN), |(lo, hi), v| (lo.min(v.position[1]), hi.max(v.position[1])));
+    let band = lo + (hi - lo) * 0.12;
+    let mut r: Vec<f32> = indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .flat_map(|&[a, b, c]| [(a, b), (b, c), (c, a)])
+        .filter_map(|(a, b)| {
+            let (a, b) = (vertices.get(a as usize)?, vertices.get(b as usize)?);
+            let dz = b.position[2] - a.position[2];
+            let du = b.uv[0] - a.uv[0];
+            // arêtes du brin du bas, le long de la chenille, sans la couture de la texture
+            (a.position[1] <= band && b.position[1] <= band && dz.abs() > 0.05 && du.abs() < 0.5).then_some(du / dz)
+        })
+        .collect();
+    if r.len() >= 4 {
+        r.sort_by(f32::total_cmp);
+        return r[r.len() / 2];
+    }
+    let param = |n: &str| {
+        let h = crate::hash::jenkins(n.as_bytes());
+        mat.and_then(|m| m.params.iter().find(|p| p.name_hash == h && p.data.len() == 4)).map_or(0.0, |p| f32::from_le_bytes(p.data[..4].try_into().unwrap()))
+    };
+    let n = vertices.len().max(1) as f32;
+    (0..4).map(|k| param(&format!("UVsPerMeter{k}")) * vertices.iter().map(|v| v.color[k]).sum::<f32>() / n).sum()
+}
+
 /// Poids du balancement dans le vent (`Vertex::color`), réservés aux plantes. Les feuillages
 /// (`Foliage*`) et les troncs (`Trunk*`, dont les ombres passent par `sway_depth.efb` dans le jeu)
 /// le portent dans la couleur des sommets, la même valeur en R, V et B : 0 au pied d'un tronc,
@@ -560,6 +602,8 @@ impl Model {
             }
 
             repair_normals(&mut vertices, &raw.indices);
+            // avant `sway_weights`, qui efface la couleur des sommets dont les chenilles se servent
+            let tread = if def_name.eq_ignore_ascii_case("TankTread") { tread_rate(&vertices, &raw.indices, mat) } else { 0.0 };
             sway_weights(&mut vertices, &def_name);
 
             // indices de palette -> indices d'os globaux, draw call par draw call
@@ -630,6 +674,7 @@ impl Model {
                 water_tint: mat
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
+                tread,
                 params: mat.filter(|_| forcefield || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
@@ -678,6 +723,35 @@ fn palette_indexed(map: &[crate::dme::BoneMapEntry], used: impl Iterator<Item = 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Boucle de chenille : brin du bas (y = 0) où u croît de 0,25 par mètre vers +z, brin du
+    /// haut (y = 1) où il décroît, deux sommets de large.
+    #[test]
+    fn tread_rate_reads_the_bottom_run() {
+        let mut v = Vec::new();
+        let mut idx = Vec::new();
+        for (y, sign) in [(0.0, 1.0), (1.0, -1.0)] {
+            let base = v.len() as u32;
+            for k in 0..=8 {
+                let z = -2.0 + k as f32 * 0.5;
+                for x in [0.0, 0.4] {
+                    let mut p = vert([x, y, z], [0.0, 1.0, 0.0]);
+                    p.uv = [2.0 + sign * 0.25 * z, x];
+                    v.push(p);
+                }
+            }
+            for k in 0..8u32 {
+                let a = base + k * 2;
+                idx.extend([a, a + 1, a + 2, a + 1, a + 3, a + 2]);
+            }
+        }
+        assert!((tread_rate(&v, &idx, None) - 0.25).abs() < 1e-4);
+        // sans brin du bas lisible : la formule du jeu, `g_MetersPerSecond` à 1
+        let flat: Vec<Vertex> = v[..2].iter().map(|p| Vertex { color: [0.0, 0.0, 0.0, 1.0], ..*p }).collect();
+        let param = |n: &str, x: f32| crate::dme::MaterialParam { name_hash: crate::hash::jenkins(n.as_bytes()), class: 0, ty: 3, data: x.to_le_bytes().to_vec() };
+        let mat = crate::dme::DmatMaterial { name_hash: 0, definition_hash: 0, params: vec![param("UVsPerMeter0", 0.2), param("UVsPerMeter3", 0.75)] };
+        assert!((tread_rate(&flat, &[0, 1, 0], Some(&mat)) - 0.75).abs() < 1e-5);
+    }
 
     fn vert(p: [f32; 3], n: [f32; 3]) -> Vertex {
         Vertex { position: p, normal: n, uv: [0.0; 2], joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv1: [0.0; 2], uv2: [0.0; 2], color: [0.0; 4] }
