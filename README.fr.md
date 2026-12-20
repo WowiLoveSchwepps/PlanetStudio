@@ -352,6 +352,10 @@ son empreinte.
     haute qualité du shader du jeu). Les armes Auraxium (`Weapon_*_Auraxium`), avec leurs propres
     réglages, et les garnitures Auraxium des véhicules (`*_Attachment_LitTrim*_Auraxium` : Prowler,
     Sunderer, Galaxy, quad…) ont le même métal. Les nervures du dôme des Biolabs sont en or.
+  - **Chenilles des chars** (matériau `TankTread` : Prowler, Vanguard, Lightning, Colossus) :
+    elles défilent quand le véhicule se déplace d'une clé de position à l'autre, en marche avant
+    comme en marche arrière, sans patiner sur le sol ; un glissement de côté ne les fait pas
+    tourner.
 
   Le relief et les lumières se coupent dans la fenêtre Qualité graphique (et en capture avec
   `--no-relief` et `--no-emissive` ; `--emissive 1.5` règle leur intensité).
@@ -712,6 +716,7 @@ les trois derniers nombres donnant le fond) ; `--background 0.02,0.02,0.05` fixe
 panorama construit. `--camo defaut` (ou `aucun`, ou un nom de texture comme `Woodland_TC`) habille
 tous les personnages, avec `--camo-scale 6` et `--camo-int 0.8`. `--decal defaut` (ou `aucune`,
 ou un nom comme `Decal_AGONcyan_128`) pose une décalcomanie, avec `--decal-opacity 0.8`.
+`--tread 0.5` fait défiler les chenilles des véhicules comme s'ils avaient avancé de 0,5 m.
 `--decor Indar:139,-2376,250` charge le décor d'une carte autour du point (x, z) du jeu, dans un
 rayon de 250 m. `--no-flora` retire la végétation, `--no-terrain` le terrain, `--decor-ground 218.9`
 impose la hauteur du sol
@@ -903,6 +908,18 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     (`FacilityBioLab_Shield2_LOD0.dme`, matériau 0, `AuraxiumRigid`) a pour table `gold.dds`, une
     seule couleur or d'alpha 1 : ses nervures sont en métal doré, brillant, sans émissif.
 
+- **Chenilles des chars** (`TankTread.efb`, décompilé) : un matériau ordinaire (couleur, relief,
+  `_S`) dont la coordonnée u (UV0) glisse de `dot(UVsPerMeter0..3 × g_MetersPerSecond, couleur du
+  sommet)`. La couleur des sommets, la même sur toute la chenille, choisit les canaux : (1, 1, 1, 1)
+  sur le Prowler, (0, 0, 0, 1) sur le Lightning et le Vanguard, (0,71, 0,71, 0,71, 1) sur le
+  Colossus. Le matériau ne donne que `g_MetersPerSecond` = (1, 1, 1, 1) : le moteur y met en jeu
+  une distance (le shader ne lit pas le temps), dans une unité inconnue. `UVsPerMeter` vaut 0,2
+  (0,75 sur le Vanguard) alors que les chenilles déroulent 0,29 (Prowler), 0,76 (Lightning), 0,35
+  (Vanguard) et 0,44 (Colossus) UV par mètre : le studio mesure ce taux sur le brin du bas
+  (`forgelight::model::tread_rate`, du/dz médian de ses arêtes, u croît vers +z sur les quatre) et
+  le multiplie par la distance parcourue le long de l'axe +z de l'acteur (`scene::track_distance`).
+  Les variantes `DeRes` (apparition) et `Stealth` (camouflage furtif) de l'effet ne sont pas
+  portées.
 - **Emplacements de texture** : chaque paramètre de texture du DMAT a un hash, identique au
   `semanticHash` des alias de texture des `.adr`. Sur les matériaux de personnage : couleur
   `-1295769314`, relief `789998085`, brillance `67211600`, choix du relief de détail (`_DS`)

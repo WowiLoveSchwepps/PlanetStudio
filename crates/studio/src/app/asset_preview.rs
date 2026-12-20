@@ -236,6 +236,7 @@ impl StudioApp {
             highlight: false,
             camo: Default::default(),
             decal: Default::default(),
+            tread: 0.0,
         };
         let px = (SIZE * ctx.pixels_per_point()).round() as u32;
         self.renderer.render_preview(&self.rs, px, view.view_proj(1.0), eye, &item);

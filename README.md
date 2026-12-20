@@ -344,6 +344,9 @@ publishes the archive and its checksum.
     high-quality version). Auraxium weapons (`Weapon_*_Auraxium`), with their own settings, and
     the vehicles' Auraxium trims (`*_Attachment_LitTrim*_Auraxium`: Prowler, Sunderer, Galaxy,
     quad…) get the same metal. The ribs of the Biolab domes are gold.
+  - **Tank treads** (`TankTread` material: Prowler, Vanguard, Lightning, Colossus): they roll as
+    the vehicle moves along its position keys, forward or backward, without slipping on the
+    ground; sliding sideways does not turn them.
 
   Relief and lights can be turned off in the Graphics quality window (and in capture mode with
   `--no-relief` and `--no-emissive`; `--emissive 1.5` sets their intensity).
@@ -701,7 +704,8 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   built panorama.
 - Camo and decal: `--camo defaut` (or `aucun`, or a texture name such as `Woodland_TC`) dresses
   every character, with `--camo-scale 6` and `--camo-int 0.8`. `--decal defaut` (or `aucune`, or a
-  name such as `Decal_AGONcyan_128`) applies a decal, with `--decal-opacity 0.8`.
+  name such as `Decal_AGONcyan_128`) applies a decal, with `--decal-opacity 0.8`. `--tread 0.5`
+  rolls the vehicles' treads as if they had moved 0.5 m forward.
 - Scenery: `--decor Indar:139,-2376,250` loads a map's scenery around the game point (x, z),
   within a 250 m radius. `--no-flora` removes vegetation, `--no-terrain` the terrain,
   `--decor-ground 218.9` forces the ground height and `--decor-shadow 300` the shaded area.
@@ -889,6 +893,17 @@ crates/studio       the editor (eframe/egui + wgpu)
     (`FacilityBioLab_Shield2_LOD0.dme`, material 0, `AuraxiumRigid`) has `gold.dds` as its table,
     a single gold color with alpha 1: its ribs are shiny gold metal, with no emissive.
 
+- **Tank treads** (`TankTread.efb`, decompiled): an ordinary material (color, relief, `_S`) whose
+  u coordinate (UV0) shifts by `dot(UVsPerMeter0..3 × g_MetersPerSecond, vertex color)`. The
+  vertex color, the same over the whole tread, picks the channels: (1, 1, 1, 1) on the Prowler,
+  (0, 0, 0, 1) on the Lightning and the Vanguard, (0.71, 0.71, 0.71, 1) on the Colossus. The
+  material only gives `g_MetersPerSecond` = (1, 1, 1, 1): the engine fills it in game with a
+  distance (the shader does not read the time), in a unit that is not known. `UVsPerMeter` is 0.2
+  (0.75 on the Vanguard) while the treads unroll 0.29 (Prowler), 0.76 (Lightning), 0.35
+  (Vanguard) and 0.44 (Colossus) UV per meter: the studio measures that rate on the bottom run
+  (`forgelight::model::tread_rate`, median du/dz of its edges, u grows toward +z on all four)
+  and multiplies it by the distance covered along the actor's +z axis (`scene::track_distance`).
+  The `DeRes` (respawn) and `Stealth` (cloak) variants of the effect are not ported.
 - **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
   `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss
   `67211600`, detail relief choice (`_DS`) `1716414136`, detail patterns `-125639093`, decal

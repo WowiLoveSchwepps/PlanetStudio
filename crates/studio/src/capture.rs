@@ -18,6 +18,7 @@
 //!   [--camo aucun|defaut|TEXTURE] [--camo-scale répétitions] [--camo-int 0..1]
 //!   [--camo-rot degrés] [--camo-opacity 0..1] [--camo-gradient ombre,ton moyen,haute lumière (9 nombres RVB)]
 //!   [--decal aucune|defaut|TEXTURE] [--decal-opacity 0..1]
+//!   [--tread MÈTRES] (chenilles des véhicules : distance parcourue ajoutée à celle des clés)
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
 //!   [--impact NOM:X,Z | NOM:X,Y,Z,DX,DY,DZ ...] (impact du jeu posé sur le décor, repère du studio :
 //!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
@@ -55,6 +56,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut assets = Vec::new();
     let mut poses = Vec::new();
     let mut yaw = 20.0f32;
+    let mut tread = 0.0f32;
     // couches d'animation : (nom, additif, partie du corps)
     let mut layers: Vec<(String, bool, crate::clips::BodyPart)> = Vec::new();
     let mut part = crate::clips::BodyPart::All;
@@ -147,6 +149,7 @@ pub fn run(args: &[String]) -> Result<()> {
             }
             "--pose" => poses.push(it.next().context("--pose OS=rx,ry,rz")?.clone()),
             "--yaw" => yaw = it.next().context("--yaw")?.parse()?,
+            "--tread" => tread = it.next().context("--tread MÈTRES")?.parse()?,
             "--anim" => layers.push((it.next().context("--anim NOM")?.clone(), false, part)),
             "--add" => layers.push((it.next().context("--add NOM")?.clone(), true, part)),
             "--upper" => part = crate::clips::BodyPart::Upper,
@@ -624,7 +627,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let view = ViewParams { eye, target: center, fov_deg: 40.0 };
             let items: Vec<DrawItem> = scene
                 .drawn_actors()
-                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
+                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(f as f32) + tread })
                 .collect();
             let mut lines = Lines::default();
             for i in -40..=40 {
@@ -653,7 +656,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let (w, h) = size_arg.unwrap_or((900, 1000));
     let items: Vec<DrawItem> = scene
         .drawn_actors()
-        .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone() })
+        .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(bake_frame.unwrap_or(anim_time * 30.0)) + tread })
         .collect();
     let mut lines = Lines::default();
     for i in -6..=6 {

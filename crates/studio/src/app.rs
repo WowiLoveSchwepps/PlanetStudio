@@ -3110,6 +3110,7 @@ impl StudioApp {
                 highlight: highlight && self.sel_actor == Some(a.id) && self.sel_bone.is_none(),
                 camo: a.camo.clone(),
                 decal: a.decal.clone(),
+                tread: a.tread_distance(self.frame),
             })
             .collect()
     }

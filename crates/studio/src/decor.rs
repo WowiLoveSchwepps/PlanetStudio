@@ -1057,6 +1057,7 @@ fn terrain_model(name: &str, texture: &str, normal: Option<&str>, mesh: forgelig
             color: None,
             detail_repeat: 1.0,
             water_tint: None,
+            tread: 0.0,
             params: Vec::new(),
         }],
         skeleton: Default::default(),
