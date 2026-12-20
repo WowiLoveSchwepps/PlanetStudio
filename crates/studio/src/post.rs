@@ -6,6 +6,7 @@
 //! 1. occlusion ambiante, à demi-résolution, à partir de la seule profondeur : chaque point
 //!    regarde 12 points de son hémisphère ; ceux qui sont cachés par la géométrie l'assombrissent ;
 //! 2. profondeur de champ (au choix) : flou selon la distance au plan de mise au point ;
+//!    flou de mouvement (au choix), d'après le shader `motionBlur` du jeu ;
 //! 3. bloom : extraction de ce qui dépasse un seuil, réductions successives (13 lectures, à la
 //!    Call of Duty), puis remontée en mélangeant les niveaux (cœur serré, traîne faible) ;
 //! 4. assemblage : couleur × occlusion (adoucie) + bloom, puis étalonnage (exposition, balance
@@ -63,6 +64,20 @@ fn dirt_level(levels: usize) -> usize {
 }
 /// échantillons de la profondeur de champ par pixel
 const DOF_SAMPLES: f32 = 48.0;
+/// Flou de mouvement (shader `motionBlur` du jeu) : longueur au plus, et longueur à partir de
+/// laquelle il remplace entièrement l'image (mélange saturate(longueur / 12)²), en pixels d'une
+/// image de `MOTION_REF_HEIGHT` lignes. Le jeu borne à 48 / max(48 × durée d'une image, 2)
+/// pixels : 24 à 24 images/s et plus.
+const MOTION_MAX_PX: f32 = 24.0;
+const MOTION_FULL_PX: f32 = 12.0;
+const MOTION_REF_HEIGHT: f32 = 1080.0;
+/// lectures du flou de mouvement par pixel, au plus
+const MOTION_TAPS: f32 = 64.0;
+/// Durée de pose du flou de mouvement à la force 1 (s) : une image du jeu à 60 images/s, d'où il
+/// tire ses vitesses (image précédente → image courante)
+pub const MOTION_SHUTTER: f32 = 1.0 / 60.0;
+/// Format des vitesses des acteurs (uv pendant la pose ; alpha : part du pixel couverte)
+pub const VELOCITY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// taille d'une table d'étalonnage du jeu : 16 tranches de 16 × 16 côte à côte
 const LUT_W: u32 = 256;
 const LUT_H: u32 = 16;
@@ -129,6 +144,11 @@ struct PostU {
     // lumière du ciel aux coins de l'image entière (haut gauche, haut droite, bas gauche, bas
     // droite), pour la saleté de l'objectif
     dirt_sky: array<vec4<f32>, 4>,
+    // flou de mouvement : projection au début de la pose (vitesse du décor par sa profondeur)
+    prev_vp: mat4x4<f32>,
+    // x : 1 si la source n'a pas encore son occlusion, y : pixels de rendu par pixel du jeu (image
+    // de 1080 lignes), z : longueur au plus (pixels du jeu), w : nombre de lectures au plus
+    motion: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> pu: PostU;
 "#;
@@ -428,6 +448,95 @@ fn fs_dof_smooth(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         wsum += w;
     }
     return vec4<f32>(sum / wsum, 1.0);
+}
+"#;
+
+/// Flou de mouvement : shader `motionBlur` du jeu (décompilé), vitesses à la manière de son
+/// `motionFixup`. La vitesse d'un pixel (uv pendant la pose) est celle des acteurs, écrite par leur
+/// passe de vitesses (`t_vel`, os du début de la pose), sinon celle du décor, déduite de sa
+/// profondeur reprojetée dans l'image précédente. Le jeu la range en 8 bits, encodée en racine
+/// carrée : ses poids comparent ces racines, comme ici. Le pixel lit 4 points le long de sa vitesse
+/// (−¼, 0, ¼, ½ : plus loin devant que derrière) ; chacun compte selon sa propre vitesse dans la
+/// même direction, moins la moitié de celle du centre, et seulement à la même profondeur (0,5 m
+/// près, ou centre au loin) : un objet rapide ne bave pas sur le fond immobile, le fond ne se
+/// mélange pas à l'objet. Longueur bornée à 24 pixels du jeu ; en dessous de 12, le flou se mêle
+/// à l'image nette (saturate(longueur / 12)²). Ici, les lectures sont plus nombreuses (une tous les
+/// 1,5 pixel de rendu, de 4 à 64) au même endroit de la ligne : 4 lectures espacées de 6 pixels
+/// faisaient un moiré sur les textures fines (tissu des tenues). `DEPTH_TYPE` est remplacé selon
+/// l'anticrénelage.
+const MOTION_SHADER: &str = r#"
+@group(0) @binding(1) var t_src: texture_2d<f32>;
+@group(0) @binding(2) var t_ao: texture_2d<f32>;
+@group(0) @binding(3) var t_depth: DEPTH_TYPE;
+@group(0) @binding(4) var s_lin: sampler;
+@group(0) @binding(5) var t_amb: texture_2d<f32>;
+@group(0) @binding(6) var t_vel: texture_2d<f32>;
+
+fn clamp_pix(p: vec2<i32>) -> vec2<i32> {
+    return clamp(p, vec2<i32>(0), vec2<i32>(pu.size.xy) - 1);
+}
+
+// vitesse (uv pendant la pose) et distance à l'œil (m ; très grande au loin)
+fn motion_at(p: vec2<i32>) -> vec3<f32> {
+    let d = textureLoad(t_depth, p, 0);
+    let uv = (vec2<f32>(p) + 0.5) / pu.size.xy;
+    // point du monde, homogène : le ciel (profondeur 0) est un point à l'infini, que la
+    // reprojection fait tourner avec la caméra
+    let h = pu.inv_view_proj * vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);
+    let prev = pu.prev_vp * h;
+    var cam = vec2<f32>(0.0);
+    if (prev.w > 1e-6) {
+        let ndc = prev.xy / prev.w;
+        cam = uv - vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    }
+    // acteurs : vitesse moyenne des échantillons qu'ils couvrent (alpha : leur part du pixel)
+    let a = textureLoad(t_vel, p, 0);
+    var dist = 1e9;
+    if (d > 0.0) { dist = length(h.xyz / h.w - pu.eye.xyz); }
+    return vec3<f32>(a.xy + (1.0 - a.w) * cam, dist);
+}
+
+// encodage du jeu : racine carrée de la vitesse, signe gardé
+fn enc_speed(v: vec2<f32>) -> vec2<f32> {
+    return sign(v) * sqrt(abs(v));
+}
+
+fn color_lin(pos: vec2<f32>) -> vec3<f32> {
+    let uv = clamp(pos, vec2<f32>(0.5), pu.size.xy - 0.5) / pu.size.xy;
+    let c = textureSampleLevel(t_src, s_lin, uv, 0.0).rgb;
+    if (pu.motion.x < 0.5) { return c; }
+    return occluded(c, textureSampleLevel(t_amb, s_lin, uv, 0.0).rgb, uv);
+}
+
+@fragment
+fn fs_motion(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(fc.xy);
+    let src = color_lin(fc.xy);
+    let m0 = motion_at(p);
+    let v0 = m0.xy;
+    // longueur en pixels du jeu
+    let len = max(abs(v0.x) * pu.size.x, abs(v0.y) * pu.size.y) / pu.motion.y;
+    if (len < 0.5) { return vec4<f32>(src, 1.0); }
+    let clen = min(len, pu.motion.z);
+    // vitesse bornée, en pixels de rendu
+    let v = v0 * (clen / len) * pu.size.xy;
+    let dir = normalize(enc_speed(v0));
+    let speed = dot(enc_speed(v0), dir);
+    // de −¼ à ½ de la vitesse : une lecture tous les 1,5 pixel de rendu
+    let n = clamp(i32(ceil(0.75 * clen * pu.motion.y / 1.5)) + 1, 4, i32(pu.motion.w));
+    var sum = vec3<f32>(0.0);
+    var wsum = 0.0;
+    for (var i = 0; i < n; i++) {
+        let pos = fc.xy + v * (-0.25 + 0.75 * f32(i) / f32(n - 1));
+        let ms = motion_at(clamp_pix(vec2<i32>(floor(pos))));
+        let same = select(0.0, 1.0, abs(ms.z - m0.z) <= 0.5 || m0.z > 1e8);
+        let w = saturate(dot(enc_speed(ms.xy), dir) * same - 0.5 * speed);
+        sum += color_lin(pos) * w;
+        wsum += w;
+    }
+    if (wsum < 1.0 / 1024.0) { return vec4<f32>(src, 1.0); }
+    let k = saturate(clen / MOTION_FULL_PX);
+    return vec4<f32>(mix(src, sum / wsum, k * k), 1.0);
 }
 "#;
 
@@ -862,7 +971,7 @@ const FLARE_TAPS: i32 = 32;
 fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = fc.xy / pu.size.xy;
     var c = textureLoad(t_hdr, vec2<i32>(fc.xy), 0).rgb;
-    // l'occlusion est déjà appliquée par la profondeur de champ
+    // l'occlusion est déjà appliquée par la profondeur de champ ou le flou de mouvement
     if (pu.dof.x < 0.5) { c = occluded(c, textureLoad(t_amb, vec2<i32>(fc.xy), 0).rgb, uv); }
     let bloom = textureSampleLevel(t_bloom, s_lin, uv, 0.0).rgb;
     // Un pixel ne s'éclaire pas de son propre halo : on lui retire la part du halo qui vient de
@@ -1017,6 +1126,9 @@ pub struct PostFx {
     pub focus: f32,
     /// flou de l'arrière-plan lointain, en % de la hauteur de l'image
     pub blur: f32,
+    /// flou de mouvement (0 = aucun ; 1 = celui du jeu, pose d'une image à 60 images/s ; 2 : pose
+    /// double)
+    pub motion_blur: f32,
 }
 
 impl Default for PostFx {
@@ -1040,6 +1152,7 @@ impl Default for PostFx {
             focus_auto: true,
             focus: 5.0,
             blur: 1.0,
+            motion_blur: 0.0,
         }
     }
 }
@@ -1124,6 +1237,9 @@ pub struct PostSettings {
     /// lumière du ciel (harmoniques sphériques de `environment::sh_basis`, déjà × l'intensité)
     /// et rotation du panorama autour de la verticale (radians), pour la saleté de l'objectif
     pub sky_sh: Option<([[f32; 4]; 9], f32)>,
+    /// flou de mouvement : projection de la caméra au début de la pose (sinon celle de l'image :
+    /// seuls les acteurs bougent)
+    pub prev_vp: Option<Mat4>,
 }
 
 impl Default for PostSettings {
@@ -1148,6 +1264,7 @@ impl Default for PostSettings {
             sun_dir: [0.0, 1.0, 0.0],
             sun_color: [1.0; 3],
             sky_sh: None,
+            prev_vp: None,
         }
     }
 }
@@ -1174,6 +1291,8 @@ struct PostUniform {
     flare_color: [f32; 4],
     sun: [f32; 4],
     dirt_sky: [[f32; 4]; 4],
+    prev_vp: [[f32; 4]; 4],
+    motion: [f32; 4],
 }
 
 /// Pipelines et dispositions du post-traitement (partagés par toutes les cibles).
@@ -1206,6 +1325,9 @@ pub struct Post {
     composite: wgpu::RenderPipeline,
     /// masque des reflets du soleil (mise en page de la profondeur de champ)
     flare_mask: wgpu::RenderPipeline,
+    /// flou de mouvement : mise en page de la profondeur de champ plus les vitesses des acteurs
+    motion_layout: wgpu::BindGroupLayout,
+    motion: wgpu::RenderPipeline,
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
@@ -1364,6 +1486,7 @@ impl Post {
         );
         let (ssao_layout, ssao) = Self::ssao_pipeline(device, samples);
         let (dof_layout, dof, dof_smooth, flare_mask) = Self::dof_pipeline(device, samples);
+        let (motion_layout, motion) = Self::motion_pipeline(device, samples);
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("msaa_resolve"),
             entries: &[
@@ -1426,6 +1549,8 @@ impl Post {
             up,
             composite,
             flare_mask,
+            motion_layout,
+            motion,
         }
     }
 
@@ -1478,6 +1603,29 @@ impl Post {
         (layout, pipeline, smooth, flare_mask)
     }
 
+    /// Flou de mouvement : même dépendance à l'anticrénelage que l'occlusion.
+    fn motion_pipeline(device: &wgpu::Device, samples: u32) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("motion_blur"),
+            entries: &[
+                uniform_entry(0),
+                texture_entry(1, float, false),
+                texture_entry(2, float, false),
+                texture_entry(3, wgpu::TextureSampleType::Depth, samples > 1),
+                sampler_entry(4),
+                texture_entry(5, float, false),
+                texture_entry(6, float, false),
+            ],
+        });
+        let src = format!(
+            "{FULLSCREEN}{POST_UNIFORM}{}{AO_READ}\nconst MOTION_FULL_PX: f32 = {MOTION_FULL_PX:?};\n",
+            MOTION_SHADER.replace("DEPTH_TYPE", Self::depth_type(samples))
+        );
+        let pipeline = fullscreen_pipeline(device, "motion_blur", src, &layout, "fs_motion", HDR_FORMAT, None);
+        (layout, pipeline)
+    }
+
     /// Écrit les deux tables d'étalonnage (RGBA, 256 × 16 chacune) ; `None` : l'identité.
     pub fn set_luts(&self, queue: &wgpu::Queue, luts: Option<(&[u8], &[u8])>) {
         let identity = identity_lut();
@@ -1504,9 +1652,80 @@ impl Post {
         if samples != self.samples {
             (self.ssao_layout, self.ssao) = Self::ssao_pipeline(device, samples);
             (self.dof_layout, self.dof, self.dof_smooth, self.flare_mask) = Self::dof_pipeline(device, samples);
+            (self.motion_layout, self.motion) = Self::motion_pipeline(device, samples);
             self.samples = samples;
         }
     }
+}
+
+/// Liaison d'un niveau de bloom : texels de la source et de la destination ; seuil et genou
+/// (extraction seulement, réécrits à chaque image).
+fn level_bind(
+    device: &wgpu::Device,
+    post: &Post,
+    src: &wgpu::TextureView,
+    (sw, sh): (u32, u32),
+    (dw, dh): (u32, u32),
+) -> (wgpu::BindGroup, wgpu::Buffer) {
+    let u: [f32; 8] = [1.0 / sw as f32, 1.0 / sh as f32, 0.9, 0.5, 1.0 / dw as f32, 1.0 / dh as f32, 0.0, 0.0];
+    let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("bloom_level"),
+        contents: bytemuck::cast_slice(&u),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("bloom_level"),
+        layout: &post.bloom_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+        ],
+    });
+    (bind, buf)
+}
+
+/// Images lues par l'assemblage, hors la scène : bloom, occlusion, niveau de la saleté de
+/// l'objectif, masque des reflets, lumière d'ambiance.
+struct CompositeInputs<'a> {
+    bloom: &'a wgpu::TextureView,
+    ao: &'a wgpu::TextureView,
+    dirt: &'a wgpu::TextureView,
+    flare: &'a wgpu::TextureView,
+    amb: &'a wgpu::TextureView,
+}
+
+fn composite_bind(device: &wgpu::Device, post: &Post, src: &wgpu::TextureView, i: &CompositeInputs) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("composite"),
+        layout: &post.composite_layout,
+        entries: &[
+            wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
+            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(i.bloom) },
+            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(i.ao) },
+            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&post.lut_view) },
+            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(i.dirt) },
+            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(i.flare) },
+            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(i.amb) },
+        ],
+    })
+}
+
+/// Images du flou de mouvement d'une cible, créées à sa première utilisation (une image HDR et
+/// les vitesses des acteurs, multiéchantillonnées avec l'anticrénelage).
+pub struct MotionTargets {
+    /// vitesses des acteurs dessinées avec anticrénelage (absentes sans), résolues dans `vel_view`
+    pub msaa_vel: Option<wgpu::TextureView>,
+    pub vel_view: wgpu::TextureView,
+    /// image floutée
+    view: wgpu::TextureView,
+    /// flou de la scène nette (0) ou floutée par la profondeur de champ (1)
+    binds: [wgpu::BindGroup; 2],
+    prefilter_bind: wgpu::BindGroup,
+    prefilter_buf: wgpu::Buffer,
+    composite_bind: wgpu::BindGroup,
 }
 
 /// Images intermédiaires d'une cible.
@@ -1545,6 +1764,8 @@ pub struct PostTargets {
     /// images finales intermédiaires (avant FXAA et netteté), et leur liaison en lecture
     ldr_views: [wgpu::TextureView; 2],
     ldr_binds: [wgpu::BindGroup; 2],
+    /// flou de mouvement (créé au besoin, voir [`Self::motion`])
+    motion: std::sync::OnceLock<MotionTargets>,
     width: u32,
     height: u32,
 }
@@ -1586,25 +1807,7 @@ impl PostTargets {
             h = (h / 2).max(1);
             bloom.push((tex(w, h, HDR_FORMAT, "bloom"), w, h));
         }
-        // texels de la source et de la destination ; seuil et genou (extraction seulement)
-        let level_bind = |src: &wgpu::TextureView, (sw, sh): (u32, u32), (dw, dh): (u32, u32)| {
-            let u: [f32; 8] = [1.0 / sw as f32, 1.0 / sh as f32, 0.9, 0.5, 1.0 / dw as f32, 1.0 / dh as f32, 0.0, 0.0];
-            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("bloom_level"),
-                contents: bytemuck::cast_slice(&u),
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            });
-            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bloom_level"),
-                layout: &post.bloom_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&post.sampler) },
-                ],
-            });
-            (bind, buf)
-        };
+        let level_bind = |src: &wgpu::TextureView, s: (u32, u32), d: (u32, u32)| level_bind(device, post, src, s, d);
         let first = bloom.first().map(|b| (b.1, b.2)).unwrap_or((1, 1));
         let (pb0, pf0) = level_bind(&hdr_view, (width, height), first);
         let (pb1, pf1) = level_bind(&dof_view, (width, height), first);
@@ -1638,24 +1841,8 @@ impl PostTargets {
         let flare_bind = dof_bind_for(&hdr_view);
         let bloom_view = bloom.first().map(|b| &b.0).unwrap_or(&hdr_view);
         let dirt_view = bloom.get(dirt_level(bloom.len())).map(|b| &b.0).unwrap_or(&hdr_view);
-        let composite_bind = |src: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("composite"),
-                layout: &post.composite_layout,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&ao_view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&post.sampler) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&post.lut_view) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(dirt_view) },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&flare_view) },
-                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&amb_view) },
-                ],
-            })
-        };
-        let composite_binds = [composite_bind(&hdr_view), composite_bind(&dof_view)];
+        let inputs = CompositeInputs { bloom: bloom_view, ao: &ao_view, dirt: dirt_view, flare: &flare_view, amb: &amb_view };
+        let composite_binds = [composite_bind(device, post, &hdr_view, &inputs), composite_bind(device, post, &dof_view, &inputs)];
         let resolve_bind = msaa.zip(msaa_amb).map(|(ms, ms_amb)| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("msaa_resolve"),
@@ -1702,9 +1889,64 @@ impl PostTargets {
             resolve_bind,
             ldr_views,
             ldr_binds,
+            motion: Default::default(),
             width,
             height,
         }
+    }
+
+    /// Images du flou de mouvement, créées au premier appel. `depth` : la profondeur de la cible,
+    /// `samples` : son anticrénelage.
+    pub fn motion(&self, device: &wgpu::Device, post: &Post, depth: &wgpu::TextureView, samples: u32) -> &MotionTargets {
+        self.motion.get_or_init(|| {
+            let (width, height) = (self.width, self.height);
+            let texture = |samples: u32, format, usage, label| {
+                device
+                    .create_texture(&wgpu::TextureDescriptor {
+                        label: Some(label),
+                        size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                        mip_level_count: 1,
+                        sample_count: samples,
+                        dimension: wgpu::TextureDimension::D2,
+                        format,
+                        usage,
+                        view_formats: &[],
+                    })
+                    .create_view(&Default::default())
+            };
+            let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+            let msaa_vel = (samples > 1)
+                .then(|| texture(samples, VELOCITY_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT, "vitesses_msaa"));
+            let vel_view = texture(1, VELOCITY_FORMAT, sampled, "vitesses");
+            let view = texture(1, HDR_FORMAT, sampled, "flou_de_mouvement");
+            let bind = |src: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("motion_blur"),
+                    layout: &post.motion_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.ao_view) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(depth) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&self.amb_view) },
+                        wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&vel_view) },
+                    ],
+                })
+            };
+            let binds = [bind(&self.hdr_view), bind(&self.dof_view)];
+            let first = self.bloom.first().map(|b| (b.1, b.2)).unwrap_or((1, 1));
+            let (prefilter_bind, prefilter_buf) = level_bind(device, post, &view, (width, height), first);
+            let inputs = CompositeInputs {
+                bloom: self.bloom.first().map(|b| &b.0).unwrap_or(&self.hdr_view),
+                ao: &self.ao_view,
+                dirt: self.bloom.get(dirt_level(self.bloom.len())).map(|b| &b.0).unwrap_or(&self.hdr_view),
+                flare: &self.flare_view,
+                amb: &self.amb_view,
+            };
+            let composite_bind = composite_bind(device, post, &view, &inputs);
+            MotionTargets { msaa_vel, vel_view, view, binds, prefilter_bind, prefilter_buf, composite_bind }
+        })
     }
 
     fn ssao_bind(device: &wgpu::Device, post: &Post, depth: &wgpu::TextureView, guide: &wgpu::TextureView) -> wgpu::BindGroup {
@@ -1756,6 +1998,11 @@ impl PostTargets {
         // tuiles n'en a qu'une partie à chaque fois (sans reflets). Une seule tuile couvre l'image.
         let flare_on = fx.sun_flare > 0.0 && frame[2] <= self.width as f32 && frame[3] <= self.height as f32;
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
+        // flou de mouvement : ses images sont créées par le rendu avant (passe des vitesses)
+        let strength = fx.motion_blur.clamp(0.0, 2.0);
+        let motion = (strength > 0.0).then(|| self.motion.get()).flatten();
+        // pixels de rendu par pixel du jeu
+        let game_px = frame[3] / MOTION_REF_HEIGHT;
         let u = PostUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
@@ -1777,7 +2024,8 @@ impl PostTargets {
             ],
             grade2: [wb[0], wb[1], wb[2], fx.vignette.clamp(0.0, 1.0)],
             grade3: [fx.grain.clamp(0.0, 1.0), settings.grain_cell.max(1.0), settings.seed.max(0.0).floor(), sharpen],
-            dof: [if dof_on { 1.0 } else { 0.0 }, settings.focus.max(0.05), coc, DOF_SAMPLES],
+            // x : occlusion déjà appliquée avant l'assemblage
+            dof: [flag(dof_on || motion.is_some()), settings.focus.max(0.05), coc, DOF_SAMPLES],
             full_vp: settings.ao_guide.map_or(Mat4::IDENTITY, |g| g.0).to_cols_array_2d(),
             full_inv: settings.ao_guide.map_or(Mat4::IDENTITY, |g| g.0.inverse()).to_cols_array_2d(),
             guide: match settings.ao_guide {
@@ -1808,6 +2056,8 @@ impl PostTargets {
                 [d.x, d.y, d.z, 0.0]
             },
             dirt_sky: dirt_sky_corners(settings, view_proj, eye, frame, [self.width as f32, self.height as f32]),
+            prev_vp: settings.prev_vp.unwrap_or(view_proj).to_cols_array_2d(),
+            motion: [flag(!dof_on), game_px.max(1e-3), MOTION_MAX_PX * strength, MOTION_TAPS],
         };
         queue.write_buffer(&post.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -1873,13 +2123,24 @@ impl PostTargets {
         } else {
             0
         };
+        // flou de mouvement : la suite lit l'image floutée
+        let (prefilter_bind, prefilter_buf, composite_bind) = match motion {
+            Some(m) => {
+                let mut p = pass(enc, &m.view, black, "motion_blur");
+                p.set_pipeline(&post.motion);
+                p.set_bind_group(0, &m.binds[src], &[]);
+                p.draw(0..3, 0..1);
+                (&m.prefilter_bind, &m.prefilter_buf, &m.composite_bind)
+            }
+            None => (&self.prefilter_binds[src], &self.prefilter_bufs[src], &self.composite_binds[src]),
+        };
         if bloom_on {
             // seuil et genou de l'extraction (octets 8 à 16 du tampon du premier niveau)
-            queue.write_buffer(&self.prefilter_bufs[src], 8, bytemuck::cast_slice(&[thr, knee]));
+            queue.write_buffer(prefilter_buf, 8, bytemuck::cast_slice(&[thr, knee]));
             {
                 let mut p = pass(enc, &self.bloom[0].0, black, "bloom_prefilter");
                 p.set_pipeline(&post.prefilter);
-                p.set_bind_group(0, &self.prefilter_binds[src], &[]);
+                p.set_bind_group(0, prefilter_bind, &[]);
                 p.draw(0..3, 0..1);
             }
             for (i, bind) in self.down_binds.iter().enumerate() {
@@ -1915,7 +2176,7 @@ impl PostTargets {
             let dst = if stages.is_empty() { out } else { &self.ldr_views[0] };
             let mut p = pass(enc, dst, black, "composite");
             p.set_pipeline(&post.composite);
-            p.set_bind_group(0, &self.composite_binds[src], &[]);
+            p.set_bind_group(0, composite_bind, &[]);
             p.draw(0..3, 0..1);
         }
         let n = stages.len();

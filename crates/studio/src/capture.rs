@@ -100,6 +100,9 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut impact_args: Vec<String> = Vec::new();
     let mut eye_arg: Option<Vec3> = None;
     let mut target_arg: Option<Vec3> = None;
+    // flou de mouvement : caméra au début de la pose (sinon immobile)
+    let mut prev_eye: Option<Vec3> = None;
+    let mut prev_target: Option<Vec3> = None;
     let mut fov = 40.0f32;
     let mut size_arg: Option<(u32, u32)> = None;
     let mut particles = crate::particles::Particles::default();
@@ -141,6 +144,8 @@ pub fn run(args: &[String]) -> Result<()> {
             "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
             "--eye" => eye_arg = Some(Vec3::from_slice(&floats(it.next().context("--eye X,Y,Z")?, 3)?)),
             "--target" => target_arg = Some(Vec3::from_slice(&floats(it.next().context("--target X,Y,Z")?, 3)?)),
+            "--prev-eye" => prev_eye = Some(Vec3::from_slice(&floats(it.next().context("--prev-eye X,Y,Z")?, 3)?)),
+            "--prev-target" => prev_target = Some(Vec3::from_slice(&floats(it.next().context("--prev-target X,Y,Z")?, 3)?)),
             "--fov" => fov = it.next().context("--fov DEGRÉS")?.parse()?,
             "--size" => {
                 let s = it.next().context("--size LxH")?;
@@ -211,6 +216,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     fx.focus = v.parse()?;
                 }
             }
+            "--motion-blur" => fx.motion_blur = it.next().context("--motion-blur 0..2")?.parse()?,
             "--dof-blur" => fx.blur = it.next().context("--dof-blur % de la hauteur")?.parse()?,
             "--texture-sharpness" => quality.texture_sharpness = it.next().context("--texture-sharpness 0..1")?.parse()?,
             "--no-bicubic" => quality.texture_hq = false,
@@ -627,7 +633,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let view = ViewParams { eye, target: center, fov_deg: 40.0 };
             let items: Vec<DrawItem> = scene
                 .drawn_actors()
-                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(f as f32) + tread })
+                .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(f as f32) + tread, prev_skin: Vec::new() })
                 .collect();
             let mut lines = Lines::default();
             for i in -40..=40 {
@@ -654,9 +660,26 @@ pub fn run(args: &[String]) -> Result<()> {
     let eye = eye_arg.unwrap_or(center + Vec3::new(y.sin(), 0.15, y.cos()) * size * 1.3 / zoom.max(0.1));
     let view = ViewParams { eye, target: target_arg.unwrap_or(center), fov_deg: fov };
     let (w, h) = size_arg.unwrap_or((900, 1000));
+    // flou de mouvement : os au début de la pose (animation à 30 images/s)
+    let frame = bake_frame.unwrap_or(anim_time * 30.0);
+    let mut prev = if fx.motion_blur > 0.0 && (!layers.is_empty() || dance.is_some()) {
+        scene.skins_at(frame - 30.0 * crate::post::MOTION_SHUTTER * fx.motion_blur.clamp(0.0, 2.0))
+    } else {
+        Default::default()
+    };
     let items: Vec<DrawItem> = scene
         .drawn_actors()
-        .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(bake_frame.unwrap_or(anim_time * 30.0)) + tread })
+        .map(|a| DrawItem {
+            id: a.id,
+            asset: a.asset.clone(),
+            skin: a.skin_matrices(),
+            root: a.root_world,
+            highlight: false,
+            camo: a.camo.clone(),
+            decal: a.decal.clone(),
+            tread: a.tread_distance(frame) + tread,
+            prev_skin: prev.remove(&a.id).unwrap_or_default(),
+        })
         .collect();
     let mut lines = Lines::default();
     for i in -6..=6 {
@@ -666,6 +689,10 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     renderer.post_settings.focus = focus(&view);
     follow_flora(&mut ground_flora, &mut renderer, eye);
+    if prev_eye.is_some() || prev_target.is_some() {
+        let pv = ViewParams { eye: prev_eye.unwrap_or(view.eye), target: prev_target.unwrap_or(view.target), fov_deg: fov };
+        renderer.post_settings.prev_vp = Some(pv.view_proj(w as f32 / h as f32));
+    }
     let t0 = std::time::Instant::now();
     let rgba = renderer.render_image(view.view_proj(w as f32 / h as f32), eye, &items, &lines, w, h, ss);
     println!("rendu {w}×{h} (suréchantillonné {ss}×) en {:.2}s", t0.elapsed().as_secs_f32());

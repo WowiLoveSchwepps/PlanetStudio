@@ -447,6 +447,18 @@ impl Scene {
         self.update_world();
     }
 
+    /// Matrices de skinning des acteurs à l'image `frame` (flou de mouvement : os au début de la
+    /// pose), sans toucher à leur pose courante, retouches non posées en clé comprises.
+    pub fn skins_at(&mut self, frame: f32) -> HashMap<u64, Vec<Mat4>> {
+        let saved: Vec<_> = self.actors.iter().map(|a| (a.pose.clone(), a.root_pose, a.world.clone(), a.root_world)).collect();
+        self.evaluate(frame);
+        let skins = self.actors.iter().map(|a| (a.id, a.skin_matrices())).collect();
+        for (a, (pose, root_pose, world, root_world)) in self.actors.iter_mut().zip(saved) {
+            (a.pose, a.root_pose, a.world, a.root_world) = (pose, root_pose, world, root_world);
+        }
+        skins
+    }
+
     /// Recalcule les matrices monde à partir des poses locales courantes.
     pub fn update_world(&mut self) {
         for i in self.order() {

@@ -322,6 +322,10 @@ publishes the archive and its checksum.
     of a video), lens dirt, sun flare and sharpness;
   - depth of field: focus on the camera's target (it follows the animated camera) or at a given
     distance, and background blur as a % of the image height (same result at any export size);
+  - motion blur, from the game's shader: the scenery blurs with the camera's motion, characters
+    and vehicles with their own (a subject the camera follows stays sharp). At 1, the length of
+    one game frame at 60 fps. Shot view, photos and videos; in the work view, only animated
+    actors;
   - three ready-made looks: **Neutral** (the image as rendered), **Cinema** and **Game (live)**.
     The last one uses the game's tone mapping and color grading by hour, plus +0.5 EV, matched on
     captures of Indar from the live server (desert, canyons, savanna at sunset). Contrast,
@@ -1263,7 +1267,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   circles. The studio reads 32 points over the same range with the same triangle, at the noise's
   mean shift: the continuous limit of the same filter. The zoom (`g_flareZoom`) and the color
   are set by the game's engine, whose values are unknown: both are settings here. Off in photos
-  of several tiles (the reads cross the whole image). circle of confusion radius = blur × |1 − focus distance / distance| (thin
+  of several tiles (the reads cross the whole image).
+- **Depth of field**: circle of confusion radius = blur × |1 − focus distance / distance| (thin
   lens), capped at 1.5 times the blur at infinity. Each pixel averages 48 points of a randomly
   rotated spiral within its own circle; a point whose circle does not reach the pixel does not
   contribute (a sharp character does not bleed onto the background). A pixel's circle is the
@@ -1272,6 +1277,20 @@ crates/studio       the editor (eframe/egui + wgpu)
   neighbors, over half the gap between points (16 reads): no more checkerboard grain on small
   background lights, and a sharp neighbor does not get in. Limitation: a blurred foreground does
   not spill over a sharp subject behind it. Occlusion is applied before the blur.
+- **Motion blur** (`motionBlur` and `motionFixup` shaders, decompiled): as in the game, the
+  scenery gets its velocity from the camera (its depth reprojected by the camera at the start of
+  the exposure; the sky, a point at infinity, only follows its rotation). Actors write their own
+  in a separate pass: each vertex placed with the frame's bones and with those at the start of the
+  exposure (the timeline evaluated earlier, without touching edits not yet keyed), under both
+  cameras; tested against the scene's depth, multisampled then resolved. The blur follows the
+  game's: reads from −¼ to ½ of the velocity (further ahead than behind), each weighted by its
+  velocity in the same direction minus half the pixel's, in square roots like the game's 8-bit
+  encoding, and only at the same depth (0.5 m); length capped at 24 pixels of a 1080-line image,
+  mixed with the sharp image below 12 (saturate(length / 12)²). A fast object therefore does not
+  smear over the still background. The game reads 4 points; here one read every 1.5 pixels (4 to
+  64): 4 spaced points made a moiré on the fabric of outfits. The exposure lasts one game frame
+  at 60 fps × the strength (0 to 2). The game's `fogblur`, a radial blur of its fog and sun-shaft
+  map, has no equivalent: the studio's sun shafts are computed per pixel, with no map to blur.
 - **Post-processing**: the scene is drawn in HDR (`Rgba16Float`), then:
   - half-resolution ambient occlusion, the game's (`ambientOcclusion` and
     `ambientOcclusionUpsample` shaders, decompiled), from depth alone (read back from the
@@ -1284,6 +1303,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   - bloom: extraction above a threshold of 1 (with a progressive knee), 6 downsamples ("dual
     Kawase" filter), upsampling by adding the levels;
   - depth of field (optional);
+  - motion blur (optional);
   - composite: color × occlusion + bloom, color grading, into the final sRGB image (occlusion fades
     out on what goes above 1 to 2.5: neons, LEDs, bright highlights);
   - FXAA then sharpening (optional).

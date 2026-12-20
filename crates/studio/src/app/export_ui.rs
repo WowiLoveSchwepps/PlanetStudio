@@ -1366,7 +1366,9 @@ impl StudioApp {
             return;
         }
         self.follow_flora(Some(view.eye));
-        let items = self.draw_items(false);
+        let mut items = self.draw_items(false);
+        let aspect = w as f32 / h as f32;
+        self.motion_start(&mut items, self.frame, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
         self.set_focus(&view);
         let lines = if grid { self.ground_grid() } else { Lines::default() };
         let rgba = self.renderer.render_image(view.view_proj(w as f32 / h as f32), view.eye, &items, &lines, w, h, 1);
@@ -2205,7 +2207,9 @@ impl StudioApp {
         let view = self.real_shot(f);
         self.set_focus(&view);
         self.follow_flora(Some(view.eye));
-        let items = self.draw_items(false);
+        let mut items = self.draw_items(false);
+        let aspect = w as f32 / h as f32;
+        self.motion_start(&mut items, f, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
         let lines = if self.export.grid { self.ground_grid() } else { Lines::default() };
         let s = self.export.supersample.max(1);
         let rgba = self.renderer.render_image(view.view_proj(w as f32 / h as f32), view.eye, &items, &lines, w, h, s);
@@ -2273,7 +2277,9 @@ impl StudioApp {
             q.apply(&mut self.renderer, self.lighting.shadows);
             let s = q.export_supersample();
             self.follow_flora(Some(view.eye));
-            let items = self.draw_items(false);
+            let mut items = self.draw_items(false);
+            let aspect = w as f32 / h as f32;
+            self.motion_start(&mut items, self.frame, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
             self.set_focus(&view);
             let lines = if i.grid { self.ground_grid() } else { Lines::default() };
             let rgba = self.renderer.render_image(view.view_proj(w as f32 / h as f32), view.eye, &items, &lines, w, h, s);
