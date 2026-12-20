@@ -156,6 +156,12 @@ pub struct EmitterU {
     /// y `DepthBias` (sprite avancé vers la caméra de demi-taille × DepthBias), z `BlackPoint`
     /// (fondu par érosion de l'alpha), w 1 pour une particule `.xml`
     pub xml: [f32; 4],
+    /// ruban d'un `.fxd` (shader `TrailParticleEmitter` du jeu) : x variante (bit 0 fondu contre
+    /// le décor, 1 fondu près de la caméra, 2 fondu entre deux images, 3 éclairé), y, z : fondu
+    /// près de la caméra, de transparent à opaque (m), w `Scattering` (éclairé : enveloppe de la
+    /// lumière du soleil ; sinon part de la couleur prise telle quelle plutôt que divisée par le
+    /// point blanc)
+    pub trail: [f32; 4],
 }
 
 #[derive(Clone, Debug)]

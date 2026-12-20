@@ -904,6 +904,18 @@ crates/studio       the editor (eframe/egui + wgpu)
   (`forgelight::model::tread_rate`, median du/dz of its edges, u grows toward +z on all four)
   and multiplies it by the distance covered along the actor's +z axis (`scene::track_distance`).
   The `DeRes` (respawn) and `Stealth` (cloak) variants of the effect are not ported.
+- **Effect ribbons** (`TrailParticleEmitter`, decompiled: one vertex shader, 32 pixel shader
+  variants): the ribbons of `.fxd` files (module 101). The module holds the variant (u32 +0xa4:
+  bit 0 fade against the scenery, 1 fade near the camera, 2 blend between two frames, 3 lit) and,
+  right after, the four floats of `g_options`: +0xa8 fade when seen end-on (1 or 0), +0xac fade
+  against the scenery in ribbon half-widths, +0xb0 and +0xb4 distances (m) where the ribbon is
+  opaque and transparent near the camera; +0xa0 `g_scattering` (0.8 to 1). Color and mask are
+  read as sRGB and premultiplied by their alpha; unlit, the ribbon is divided by
+  mix(white point, 1, `Scattering`). Lit, its normal comes from the +0x80 map (unpacked twice,
+  ×2 − 1, as in the shader) in the ribbon's frame, and the sun is wrapped:
+  ((n·l + s) / (1 + s))^(1 + 3s), plus the sky. The gain (`Brightness`) also scales the light
+  received. Only carried effects (vehicles, weapons, jetpacks, projectiles) use these ribbons:
+  the map scenery plays none.
 - **Texture slots**: each DMAT texture parameter has a hash, identical to the `semanticHash` of the
   `.adr` texture aliases. On character materials: color `-1295769314`, relief `789998085`, gloss
   `67211600`, detail relief choice (`_DS`) `1716414136`, detail patterns `-125639093`, decal

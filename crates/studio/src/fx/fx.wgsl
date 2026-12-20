@@ -75,6 +75,7 @@ struct EmU {
     sp_oy: vec4<f32>,
     f_misc: vec4<f32>,
     xml: vec4<f32>,
+    trail: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> em: EmU;
 @group(1) @binding(1) var t_col: texture_2d<f32>;
@@ -156,6 +157,11 @@ struct FOut {
     @location(4) nrm: vec3<f32>,
     // fondu contre le décor : largeur (m, 0 : aucun)
     @location(5) sw: f32,
+    // ruban d'un `.fxd` : repère (direction du ruban vers sa queue, côté), image suivante
+    // (coordonnées, part dans le mélange)
+    @location(6) tan: vec3<f32>,
+    @location(7) side: vec3<f32>,
+    @location(8) uv3: vec3<f32>,
 };
 
 // tirages propres à une particule pour les forces des `.fxd` : accélération, rotation, phase,
@@ -279,6 +285,15 @@ fn motion(p0: vec3<f32>, v0: vec3<f32>, t: f32, life: f32, orb: vec4<f32>, oa: v
 // pas de temps du jeu pour l'étirement des traînées (`g_secondsDelta`, une image à 60 i/s)
 const STREAK_DT: f32 = 0.0166667;
 
+// coordonnées `uv` (0..1 dans une image) dans l'image `f` d'une grille de `frames` images
+// (colonnes `fx2.z` ; 0 : une colonne)
+fn cell_uv(uv: vec2<f32>, f: f32, frames: f32) -> vec2<f32> {
+    let cols = max(em.fx2.z, 1.0);
+    let rows = max(ceil(frames / cols), 1.0);
+    let fy = floor(f / cols);
+    return (uv + vec2<f32>(f - fy * cols, fy)) / vec2<f32>(cols, rows);
+}
+
 @vertex
 fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> FOut {
     var o: FOut;
@@ -289,6 +304,9 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
     o.uv2 = vec2<f32>(0.0);
     o.nrm = vec3<f32>(0.0, 1.0, 0.0);
     o.sw = em.f_misc.x;
+    o.tan = vec3<f32>(1.0, 0.0, 0.0);
+    o.side = vec3<f32>(0.0, 0.0, 1.0);
+    o.uv3 = vec3<f32>(0.0);
 
     let per = max(u32(em.life.w), 1u);
     let raw = anchors[inst / per];
@@ -465,6 +483,14 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
         // `HideFlatness` : vu dans l'axe, le faisceau s'efface (carré du cosinus, comme le shader)
         let fl = dot(tan, eye);
         kb *= 1.0 - clamp(em.beam.z, 0.0, 1.0) * fl * fl;
+        // ruban d'un `.fxd` (`TrailParticleEmitter`) : fondu contre le décor sur `f_misc.x`
+        // demi-largeurs ; près de la caméra, transparent jusqu'à `trail.y` m, opaque dès `trail.z`
+        if (em.fx2.w > 0.5) {
+            o.sw = em.f_misc.x * h;
+            if (em.trail.z > em.trail.y) {
+                kb *= clamp((cj.w - em.trail.y) / (em.trail.z - em.trail.y), 0.0, 1.0);
+            }
+        }
         var a = col.a * kb;
         // `.fxd` : couleur prémultipliée (alpha nul : purement additive)
         let pmb = em.fx2.w > 0.5;
@@ -475,8 +501,16 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
         if (a <= 0.0002) { return o; }
         let wp = qj + side * ((cq.y * 2.0 - 1.0) * w * 0.5);
         o.clip = g.view_proj * vec4<f32>(wp, 1.0);
-        o.uv = vec2<f32>(sj * em.beam.y + fract(now * em.beam.x), (fr + cq.y) / frames);
+        let ut = vec2<f32>(sj * em.beam.y + fract(now * em.beam.x), cq.y);
+        o.uv = cell_uv(ut, fr, frames);
         o.uv2 = vec2<f32>(sj, cq.y);
+        o.tan = -tan;
+        o.side = side;
+        // `TrailParticleEmitter`, bit 2 : fondu vers l'image suivante
+        if ((u32(em.trail.x) & 4u) != 0u && em.frame.x > 2.5) {
+            let fv = em.frame.y + t * em.f_misc.y;
+            o.uv3 = vec3<f32>(cell_uv(ut, (floor(fv) + 1.0) % frames, frames), fract(fv));
+        }
         o.wpos = qj;
         o.color = vec4<f32>(col.rgb, a);
         if (pmb) { o.color = col; }
@@ -646,9 +680,15 @@ fn erode(ta: f32, va: f32, streak: bool) -> f32 {
     return mix(a, e, clamp(bp, 0.0, 1.0));
 }
 
-// fondu contre le décor (`.fxd` : `Softness`, m ; `.xml` : demi-taille × `Softness`) : la
-// particule s'efface à l'approche de la surface opaque derrière elle (distances à la caméra du
-// pixel de la scène et du fragment)
+// sRGB → linéaire (textures lues telles quelles, que le shader du jeu convertit lui-même)
+fn srgb_decode(c: vec3<f32>) -> vec3<f32> {
+    let k = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(k / 12.92, pow((k + 0.055) / 1.055, vec3<f32>(2.4)), k >= vec3<f32>(0.04045));
+}
+
+// fondu contre le décor (`.fxd` : `Softness`, m ; ruban `.fxd` : demi-largeur × `g_options.y` ;
+// `.xml` : demi-taille × `Softness`) : la particule s'efface à l'approche de la surface opaque
+// derrière elle (distances à la caméra du pixel de la scène et du fragment)
 fn soft_k(i: FOut) -> f32 {
     let sw = i.sw;
     if (sw <= 0.0) { return 1.0; }
@@ -667,6 +707,7 @@ fn fx_color(i: FOut) -> vec4<f32> {
     let tc = textureSample(t_col, s_rep, i.uv);
     let tb = textureSample(t_bump, s_rep, i.uv);
     let tm = textureSample(t_mask, s_rep, i.uv2);
+    let tc2 = textureSample(t_col, s_rep, i.uv3.xy);
     let kind = i32(em.kind.x + 0.5);
     // `.fxd` : distorsion de chaleur : la carte de normales décale l'image de la scène opaque
     // (lumière directe) derrière la particule, à proportion de son opacité
@@ -695,10 +736,29 @@ fn fx_color(i: FOut) -> vec4<f32> {
         return fx_out(vec4<f32>(rgb * a * (1.0 - ft.a), 0.0));
     }
     if (kind == 2 && em.fx2.w > 0.5) {
-        // faisceau d'un `.fxd` : texture × masque × couleur prémultipliée × 2^(`Brightness` − 8)
-        let cov = tc.a * tm.a;
-        let rgb = tc.rgb * tm.rgb * i.color.rgb * cov * exp2(em.light.x - 8.0) * FX_UNIT;
-        let a = clamp(cov * i.color.a, 0.0, 1.0);
+        // ruban d'un `.fxd`, shader `TrailParticleEmitter` du jeu : texture (fondue vers l'image
+        // suivante) × masque, tous deux en sRGB et prémultipliés par leur alpha, × couleur
+        // prémultipliée × 2^(`Brightness` − 8)
+        let pc = mix(vec4<f32>(tc.rgb * tc.a, tc.a), vec4<f32>(tc2.rgb * tc2.a, tc2.a), clamp(i.uv3.z, 0.0, 1.0));
+        let pt = pc * vec4<f32>(srgb_decode(tm.rgb) * tm.a, tm.a);
+        var rgb = pt.rgb * i.color.rgb * exp2(em.light.x - 8.0);
+        let a = clamp(pt.a * i.color.a, 0.0, 1.0);
+        // `g_whitePoint` du jeu (comme pour `beamParticle`)
+        let wp = max(g.skyp.y, 1e-3);
+        if (em.light.y > 0.5) {
+            // éclairé (bit 3) : normale de la carte (dépliée deux fois, comme le jeu) dans le
+            // repère du ruban ; soleil (ombres) enveloppé de `Scattering`, plus le ciel
+            let nt = normalize(tb.rgb * 2.0 - 1.0) * 2.0 - 1.0;
+            let tt = normalize(i.tan);
+            let ss = normalize(i.side);
+            let n = normalize(nt.x * tt + nt.y * ss - nt.z * cross(tt, ss));
+            let sc = em.trail.w;
+            let wrap = pow(max(dot(n, normalize(-g.light_dir.xyz)) + sc, 0.0) / (1.0 + sc), 1.0 + 3.0 * sc);
+            rgb = rgb * (g.sun.rgb * fx_shadow(i.wpos, n) * wrap + fx_ambient(n)) / wp;
+        } else {
+            // non éclairé : divisé par mix(point blanc, 1, `Scattering`) (1 : tel quel)
+            rgb = rgb * FX_UNIT / mix(wp, 1.0, clamp(em.trail.w, 0.0, 1.0));
+        }
         let ft = fx_fog(i.wpos);
         return fx_out(vec4<f32>(rgb * (1.0 - ft.a) + ft.rgb * ft.a * a, a) * soft_k(i));
     }
