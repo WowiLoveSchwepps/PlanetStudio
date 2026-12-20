@@ -330,6 +330,10 @@ son empreinte.
   - profondeur de champ : mise au point sur la cible de la caméra (elle suit la caméra animée)
     ou à une distance donnée, et flou de l'arrière-plan en % de la hauteur de l'image (même
     rendu quelle que soit la taille d'export) ;
+  - flou de mouvement, d'après le shader du jeu : le décor se brouille selon le mouvement de la
+    caméra, les personnages et véhicules selon le leur (un sujet que la caméra suit reste net). À
+    1, la durée d'une image du jeu à 60 images/s. Vue « Prise », photos et vidéos ; dans la vue
+    de travail, seuls les acteurs animés ;
   - trois ambiances toutes prêtes : **Neutre** (l'image telle que rendue), **Cinéma** et
     **Jeu (live)**. Cette dernière prend le rendu des tons et l'étalonnage du jeu selon l'heure,
     plus +0,5 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au
@@ -1307,6 +1311,21 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   sur un demi-écart entre points (16 lectures) : plus de grain en damier sur les petites lumières
   du fond, et un voisin net n'y entre pas. Limite : un premier plan
   flou ne déborde pas sur un sujet net derrière lui. L'occlusion est appliquée avant le flou.
+- **Flou de mouvement** (shaders `motionBlur` et `motionFixup`, décompilés) : comme dans le jeu,
+  le décor tire sa vitesse de la caméra (sa profondeur reprojetée par la caméra du début de la
+  pose ; le ciel, point à l'infini, ne suit que sa rotation). Les acteurs écrivent la leur dans
+  une passe à part : chaque sommet placé avec les os de l'image et avec ceux du début de la pose
+  (la timeline évaluée plus tôt, sans toucher aux retouches non posées en clé), sous les deux
+  caméras ; testée contre la profondeur de la scène, multiéchantillonnée puis résolue. Le flou
+  suit celui du jeu : lectures de −¼ à ½ de la vitesse (plus loin devant que derrière), chacune
+  pesée par sa vitesse dans la même direction moins la moitié de celle du pixel, en racines
+  carrées comme l'encodage 8 bits du jeu, et seulement à la même profondeur (0,5 m) ; longueur
+  bornée à 24 pixels d'une image de 1080 lignes, mélangée à l'image nette sous 12
+  (saturate(longueur / 12)²). Un objet rapide ne bave donc pas sur le fond immobile. Le jeu lit 4
+  points ; ici une lecture tous les 1,5 pixel (4 à 64) : 4 points espacés faisaient un moiré sur
+  le tissu des tenues. La pose dure une image du jeu à 60 images/s × la force (0 à 2). Le
+  `fogblur` du jeu, flou radial de sa carte de brouillard et des rayons du soleil, n'a pas
+  d'équivalent : les rayons du studio se calculent pixel par pixel, sans carte à flouter.
 - **Post-traitement** : la scène est dessinée en HDR (`Rgba16Float`), puis :
   - occlusion ambiante à demi-résolution, celle du jeu (shaders `ambientOcclusion` et
     `ambientOcclusionUpsample`, décompilés), à partir de la seule profondeur (relue dans la cible
@@ -1320,6 +1339,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   - bloom : extraction au-dessus d'un seuil de 1 (avec un genou progressif), 6 réductions
     (filtre « dual Kawase »), remontée en additionnant les niveaux ;
   - profondeur de champ (au choix) ;
+  - flou de mouvement (au choix) ;
   - assemblage : couleur × occlusion + bloom, étalonnage, vers l'image finale sRGB (l'occlusion
     s'efface sur ce qui dépasse 1 à 2,5 : néons, LED, reflets vifs) ;
   - FXAA puis netteté (au choix).

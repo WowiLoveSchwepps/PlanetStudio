@@ -3494,6 +3494,8 @@ pub struct DrawItem {
     /// distance parcourue le long de son axe +z (m), pour le défilement des chenilles (voir
     /// `Actor::tread_distance`)
     pub tread: f32,
+    /// os au début de la pose du flou de mouvement (vide : immobile, ceux de `skin`)
+    pub prev_skin: Vec<Mat4>,
 }
 
 pub struct Target {
@@ -3748,6 +3750,8 @@ pub struct Renderer {
     /// cible réutilisée par les exports (`render_image`)
     export_target: Option<Target>,
     post: Post,
+    /// vitesses des acteurs pour le flou de mouvement
+    velocity: crate::velocity::Velocity,
     /// occlusion ambiante et bloom
     pub post_settings: PostSettings,
     /// niveaux de mip ignorés sur les textures (0 = pleine résolution)
@@ -4486,6 +4490,7 @@ impl Renderer {
         });
 
         let post = Post::new(&device, DEFAULT_SAMPLES, COLOR_FORMAT);
+        let velocity = crate::velocity::Velocity::new(&device, &actor_layout, DEFAULT_SAMPLES);
         post.set_luts(&queue, None);
         let px = |rgba: [u8; 4], format| Self::make_texture(&device, &queue, 1, 1, &[rgba.to_vec()], format);
         let mut r = Self {
@@ -4576,6 +4581,7 @@ impl Renderer {
             texture_sharpness: 0.5,
             render_ss: 1.0,
             export_target: None,
+            velocity,
             post,
             post_settings: PostSettings::default(),
             texture_lod: 0.0,
@@ -5377,6 +5383,7 @@ impl Renderer {
         self.glow_pipeline = Self::particle_pipeline(&self.device, &self.glow_shader, &self.glow_layout, samples, ["vs_glow", "fs_glow"]);
         self.fx.set_samples(&self.device, &self.globals_layout, samples);
         self.post.set_samples(&self.device, samples);
+        self.velocity.set_samples(&self.device, samples);
         self.samples = samples;
     }
 
@@ -6399,6 +6406,7 @@ impl Renderer {
         self.decor_visible = false;
         self.render_ss = 1.0;
         self.post_settings.fx.dof = false;
+        self.post_settings.fx.motion_blur = 0.0;
         self.post_settings.fx.grain = 0.0;
         self.post_settings.fx.vignette = 0.0;
         self.post_settings.fx.lens_dirt = 0.0;
@@ -6462,8 +6470,12 @@ impl Renderer {
         items: &[DrawItem],
         lines: &Lines,
     ) {
+        let motion_on = self.post_settings.fx.motion_blur > 0.0;
         for it in items {
             self.update_actor(it);
+            if motion_on {
+                self.velocity.update(&self.device, &self.queue, it.id, &it.skin, &it.prev_skin);
+            }
             // matériaux manquants (nouveau modèle, nouveau camouflage, ou texture arrivée depuis)
             let Some(model) = self.models.get(&it.asset) else { continue };
             let created: Vec<(String, wgpu::BindGroup)> = model
@@ -7093,6 +7105,41 @@ impl Renderer {
                 }
             }
         }
+        // flou de mouvement : vitesses des acteurs (voir `velocity.rs`), contre la profondeur de la
+        // scène ; le décor, sans elles, prend celle de la caméra
+        if motion_on {
+            let m = target.post.motion(&self.device, &self.post, &target.depth, target.samples);
+            self.velocity.set_camera(&self.queue, view_proj, self.post_settings.prev_vp.unwrap_or(view_proj));
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("vitesses"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: m.msaa_vel.as_ref().unwrap_or(&m.vel_view),
+                    resolve_target: m.msaa_vel.as_ref().map(|_| &m.vel_view),
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_pipeline(self.velocity.pipeline_ref());
+            for it in items {
+                let (Some(model), Some(ga), Some(vb)) = (self.models.get(&it.asset), self.actors.get(&it.id), self.velocity.bind(it.id))
+                else {
+                    continue;
+                };
+                pass.set_bind_group(0, vb, &[]);
+                pass.set_bind_group(1, &ga.bind, &[]);
+                for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
+                    pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                    pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..m.index_count, 0, 0..1);
+                }
+            }
+        }
         // occlusion ambiante, profondeur de champ, bloom, étalonnage, puis image finale ; le grain
         // change à chaque image de la timeline
         let mut ps = self.post_settings;
@@ -7211,6 +7258,7 @@ impl Renderer {
             self.post_settings.fx.lens_dirt = 0.0;
             self.post_settings.fx.sun_flare = 0.0;
             self.post_settings.fx.dof = false;
+            self.post_settings.fx.motion_blur = 0.0;
             self.render(Some(&g), view_proj, eye, items, lines);
             self.post_settings = keep;
             self.post_settings.ao_guide = Some((view_proj, [g.width, g.height]));
@@ -7219,14 +7267,17 @@ impl Renderer {
         let mut target = target;
         target.post.set_ao_guide(&self.device, &self.post, &target.depth, guide.as_ref().map(|g| &g.depth));
         let mut out = vec![0u8; (width * height * 4) as usize];
+        // caméra au début de la pose du flou de mouvement, vue de chaque tuile comme l'image
+        let prev_vp = self.post_settings.prev_vp;
         for ty in 0..ny {
             for tx in 0..nx {
                 // tuile : cœur [x0, x0 + cw) de l'image suréchantillonnée, marge comprise
                 let (x0, y0) = (tx * cw, ty * ch);
                 let (rx, ry) = (x0 as f32 - margin as f32, y0 as f32 - margin as f32);
                 self.post_settings.frame = Some([rx, ry, fw as f32, fh as f32]);
-                let vp = tile_projection(fw as f32, fh as f32, rx, ry, tw as f32, th as f32) * view_proj;
-                self.render(Some(&target), vp, eye, items, lines);
+                let proj = tile_projection(fw as f32, fh as f32, rx, ry, tw as f32, th as f32);
+                self.post_settings.prev_vp = prev_vp.map(|p| proj * p);
+                self.render(Some(&target), proj * view_proj, eye, items, lines);
                 let tile = self.read_target(&target);
                 // cœur de la tuile dans l'image (la dernière rangée et la dernière colonne débordent)
                 let (kw, kh) = (cw.min(fw - x0), ch.min(fh - y0));

@@ -37,6 +37,7 @@ mod shots;
 mod particles;
 mod skins;
 mod sky;
+mod velocity;
 mod video;
 mod walk;
 mod wake;

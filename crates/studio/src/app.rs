@@ -3111,8 +3111,32 @@ impl StudioApp {
                 camo: a.camo.clone(),
                 decal: a.decal.clone(),
                 tread: a.tread_distance(self.frame),
+                prev_skin: Vec::new(),
             })
             .collect()
+    }
+
+    /// Flou de mouvement : début de la pose avant l'image `frame` (images de la timeline), ou
+    /// `None` sans flou. Pose d'une image du jeu à 60 images/s à la force 1.
+    fn shutter_start(&self, frame: f32) -> Option<f32> {
+        let s = self.post_fx.motion_blur.clamp(0.0, 2.0);
+        (s > 0.0).then_some(frame - self.fps * crate::post::MOTION_SHUTTER * s)
+    }
+
+    /// Flou de mouvement d'une image : os des acteurs au début de la pose dans `items`, et caméra
+    /// d'alors (`prev_view`, appelée avec ce début ; `None` : la caméra ne bouge pas). Pendant
+    /// qu'on déplace un acteur à la main, sa pose n'est pas encore en clé : pas d'os précédents.
+    fn motion_start(&mut self, items: &mut [DrawItem], frame: f32, prev_view: impl FnOnce(&Self, f32) -> Option<Mat4>) {
+        self.renderer.post_settings.prev_vp = None;
+        let Some(f0) = self.shutter_start(frame) else { return };
+        self.renderer.post_settings.prev_vp = prev_view(self, f0);
+        if self.drag.is_some() {
+            return;
+        }
+        let mut prev = self.scene.skins_at(f0);
+        for it in items.iter_mut() {
+            it.prev_skin = prev.remove(&it.id).unwrap_or_default();
+        }
     }
 
     fn gizmo_radius(&self, pivot: Vec3, view: &ViewParams) -> f32 {
@@ -3677,7 +3701,16 @@ impl StudioApp {
             let shot_eye = self.shot_params(self.frame).eye;
             self.follow_flora(Some(shot_eye));
             let lines = self.build_lines(&view);
-            let items = self.draw_items(true);
+            let mut items = self.draw_items(true);
+            // vue « Prise » : la caméra de prise au début de la pose, au même champ élargi
+            let (shot, widen) = (self.shot_view, if aspect < shot_aspect { shot_aspect / aspect } else { 1.0 });
+            self.motion_start(&mut items, self.frame, |a, f0| {
+                shot.then(|| {
+                    let mut pv = a.shot_params(f0);
+                    pv.fov_deg = ((pv.fov_deg.to_radians() * 0.5).tan() * widen).atan().to_degrees() * 2.0;
+                    pv.view_proj(aspect)
+                })
+            });
             self.set_focus(&view);
             self.renderer.render_ss = scale;
             self.renderer.render(None, vp, view.eye, &items, &lines);
@@ -3695,7 +3728,8 @@ impl StudioApp {
                 if self.show_grid {
                     grid_lines(&mut ml, 20, self.grid_rotation(), self.grid_origin);
                 }
-                let items = self.draw_items(false);
+                let mut items = self.draw_items(false);
+                self.motion_start(&mut items, self.frame, |a, f0| Some(a.shot_params(f0).view_proj(shot_aspect)));
                 let target = self.renderer.monitor.take();
                 self.set_focus(&sv);
                 self.renderer.render(target.as_ref(), sv.view_proj(shot_aspect), sv.eye, &items, &ml);
@@ -6479,7 +6513,7 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
             .clicked()
         {
             // garde la profondeur de champ en cours
-            *fx = PostFx { dof: fx.dof, focus_auto: fx.focus_auto, focus: fx.focus, blur: fx.blur, ..PostFx::cinema() };
+            *fx = PostFx { dof: fx.dof, focus_auto: fx.focus_auto, focus: fx.focus, blur: fx.blur, motion_blur: fx.motion_blur, ..PostFx::cinema() };
         }
         if ui
             .selectable_label(*fx == PostFx::game(), tr!("Jeu (live)", "Game (live)"))
@@ -6489,7 +6523,7 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
             )
             .clicked()
         {
-            *fx = PostFx { dof: fx.dof, focus_auto: fx.focus_auto, focus: fx.focus, blur: fx.blur, ..PostFx::game() };
+            *fx = PostFx { dof: fx.dof, focus_auto: fx.focus_auto, focus: fx.focus, blur: fx.blur, motion_blur: fx.motion_blur, ..PostFx::game() };
         }
     });
     ui.separator();
@@ -6598,6 +6632,19 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
         ui.label(tr!("Flou du fond", "Background blur"));
         ui.add_enabled(fx.dof, egui::Slider::new(&mut fx.blur, 0.1..=3.0).suffix(" %"))
             .on_hover_text(tr!("Flou de l'arrière-plan lointain, en % de la hauteur de l'image ; le premier plan peut l'être davantage", "Blur of the far background, in % of the image height; the foreground can be blurrier"));
+        ui.end_row();
+
+        ui.label(egui::RichText::new(tr!("Flou de mouvement", "Motion blur")).strong());
+        ui.add(egui::Slider::new(&mut fx.motion_blur, 0.0..=2.0)).on_hover_text(tr!(
+            "D'après le shader du jeu : le décor se brouille selon le mouvement de la caméra, les \
+             personnages et véhicules selon le leur (un sujet que la caméra suit reste net). À 1, \
+             la durée d'une image du jeu à 60 images/s ; 0 : aucun. Vue « Prise », photos et vidéos ; \
+             dans la vue de travail, seuls les acteurs animés",
+            "From the game's shader: the scenery blurs with the camera's motion, characters and \
+             vehicles with their own (a subject the camera follows stays sharp). At 1, the length \
+             of one game frame at 60 fps; 0: off. Shot view, photos and videos; in the work view, \
+             only animated actors"
+        ));
         ui.end_row();
     });
 }
