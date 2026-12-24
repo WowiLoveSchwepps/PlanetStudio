@@ -99,6 +99,8 @@ pub(super) struct VideoSettings {
     pub range: RangeMode,
     pub custom: (i32, i32),
     pub grid: bool,
+    /// joindre les bruits des tirs
+    pub sound: bool,
 }
 
 impl Default for VideoSettings {
@@ -121,6 +123,7 @@ impl Default for VideoSettings {
             range: RangeMode::Full,
             custom: (0, 120),
             grid: false,
+            sound: true,
         }
     }
 }
@@ -1183,6 +1186,11 @@ impl StudioApp {
             ui.checkbox(&mut v.grid, tr!("Afficher la grille au sol", "Show the ground grid"));
             if v.format == VideoFormat::Gif {
                 ui.checkbox(&mut v.gif_loop, tr!("Lire en boucle", "Loop"));
+            } else {
+                ui.checkbox(&mut v.sound, tr!("Son des tirs", "Gunfire sound")).on_hover_text(tr!(
+                    "Les tirs, entendus depuis la caméra de prise. Dans la vidéo (AAC), ou dans un fichier .wav à côté d'une séquence d'images.\nSans tir dans la plage exportée, il n'y a pas de piste son.",
+                    "Gunfire, as heard from the shot camera. In the video (AAC), or in a .wav file next to an image sequence.\nWith no shots in the exported range, there is no audio track."
+                ));
             }
         });
 
@@ -2096,7 +2104,8 @@ impl StudioApp {
             Job::Video { path, .. } | Job::Ffmpeg { path, .. } | Job::Gif { path, .. } => path.clone(),
             Job::Sequence { dir, .. } => dir.clone(),
         };
-        match Exporter::start(job) {
+        let track = if v.sound && v.format != VideoFormat::Gif { self.soundtrack(a as f32, count as f64 * step, rate) } else { None };
+        match Exporter::start(job, track) {
             Ok(ex) => self.export.exporter = Some(ex),
             Err(e) => {
                 self.export.message = trf!("Erreur : {e:#}", "Error: {e:#}");
@@ -2175,7 +2184,9 @@ impl StudioApp {
             if self.export.exporter.as_ref().is_some_and(|e| e.is_finished()) {
                 let ex = self.export.exporter.take().unwrap();
                 let secs = self.export.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
+                let note = ex.progress.clone();
                 let r = ex.finish();
+                let note = note.note.lock().ok().and_then(|mut n| n.take()).map(|n| format!("  ·  ⚠ {n}")).unwrap_or_default();
                 if r.is_ok() && self.export.two_pass && self.export.stage == 3 {
                     if let Some(t) = self.export.stage_at {
                         self.learn_pass_speed(2, t.elapsed().as_secs_f32());
@@ -2186,7 +2197,7 @@ impl StudioApp {
                     (Ok(p), Some(VideoFormat::Sequence)) => {
                         trf!("✔ {} images écrites en {secs:.0} s dans {}", "✔ {} images written in {secs:.0} s to {}", self.export.count, p.display())
                     }
-                    (Ok(p), _) => trf!("✔ Écrit en {secs:.0} s : {}", "✔ Written in {secs:.0} s: {}", p.display()),
+                    (Ok(p), _) => trf!("✔ Écrit en {secs:.0} s : {}", "✔ Written in {secs:.0} s: {}", p.display()) + &note,
                     (Err(e), _) => trf!("Erreur d'écriture : {e:#}", "Error while writing: {e:#}"),
                 };
                 self.status = self.export.message.clone();

@@ -75,6 +75,24 @@ struct Config {
     /// personnages posés sur le relief du décor
     #[serde(default)]
     ground: GroundSettings,
+    /// son de la lecture
+    #[serde(default)]
+    sound: SoundSettings,
+}
+
+/// Son de la lecture dans la vue.
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+struct SoundSettings {
+    /// de 0 à 1
+    volume: f32,
+    mute: bool,
+}
+
+impl Default for SoundSettings {
+    fn default() -> Self {
+        Self { volume: 0.7, mute: false }
+    }
 }
 
 /// Personnages posés sur le relief du décor (glisser à la souris, marche des animations).
@@ -3104,8 +3122,7 @@ impl StudioApp {
         if let Some(r) = &self.cam_rec {
             return r.out;
         }
-        let (eye, target, fov_deg) = self.scene.camera.pose(frame);
-        ViewParams { eye, target, fov_deg }
+        self.scene.camera.view_at(frame)
     }
 
     /// La caméra de prise est modifiée à la main : l'aperçu de la caméra prédéfinie
@@ -5517,6 +5534,7 @@ impl StudioApp {
                 "Rejoue en boucle de Début à Fin, ou entre l'entrée et la sortie si elles sont posées.",
                 "Loops from Start to End, or between the in and out marks if they are set."
             ));
+            self.volume_ui(ui);
             ui.separator();
             let mut f = self.cur_frame();
             if ui.add(crate::calc::drag(&mut f).prefix(tr!("Image ", "Frame ")).range(self.start..=self.end)).changed() {
@@ -6842,6 +6860,7 @@ impl eframe::App for StudioApp {
         self.prepare_gunfire();
         self.scene.evaluate(self.frame);
         self.apply_gunfire(self.frame);
+        self.sound_tick();
         self.apply_preview(ctx);
 
         // Image sans aucune entrée (ex. déplacement de la fenêtre, animation d'un widget) : si la

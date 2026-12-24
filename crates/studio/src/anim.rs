@@ -231,6 +231,12 @@ impl CamTrack {
             Err(_) => false,
         }
     }
+    /// Vue de la caméra de prise à une image.
+    pub fn view_at(&self, frame: f32) -> crate::camera::ViewParams {
+        let (eye, target, fov_deg) = self.pose(frame);
+        crate::camera::ViewParams { eye, target, fov_deg }
+    }
+
     /// Position, cible et champ de la caméra de prise à une image (clés, sinon pose fixe).
     pub fn pose(&self, frame: f32) -> (Vec3, Vec3, f32) {
         self.sample(frame)

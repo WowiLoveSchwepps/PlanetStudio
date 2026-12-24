@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod i18n;
+mod aac;
 mod anim;
 mod app;
 mod calc;
@@ -28,6 +29,7 @@ mod impacts;
 mod update;
 mod keymap;
 mod loader;
+mod player;
 mod post;
 mod quality;
 mod relief;
@@ -37,6 +39,7 @@ mod scene;
 mod shots;
 mod particles;
 mod skins;
+mod sound;
 mod sky;
 mod travel;
 mod velocity;

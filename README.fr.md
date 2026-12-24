@@ -204,6 +204,11 @@ son empreinte.
     chevauchent, seule la dernière partie fait bouger le corps.
   - Les trous de balles dans le décor suivent la timeline : ils ne s'ajoutent pas aux impacts posés
     à la main.
+  - **Son** : les tirs s'entendent pendant la lecture et dans les vidéos, avec les sons du jeu,
+    depuis la caméra affichée (la caméra de prise dans un export) : plus faibles avec la distance,
+    remplacés au loin par leur version lointaine, à gauche ou à droite selon la direction. Une arme
+    automatique joue le son que le jeu a fait pour sa cadence, puis sa fin de rafale. Le bouton
+    « 🔊 » à côté de « Boucle » règle ou coupe la lecture, sans effet sur les exports.
 - <a id="sol-et-marche"></a>**Sol et marche automatique** (fenêtre « 🗺 Choisir une carte et un
   lieu… ») :
   - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
@@ -666,6 +671,10 @@ son empreinte.
   - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
     nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
     prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.
+  - **Son des tirs** (section Options, coché par défaut) : piste AAC stéréo à 192 kbit/s dans les MP4,
+    encodée par Windows (ou par ffmpeg s'il encode la vidéo) ; fichier `.wav` à côté d'une séquence
+    d'images. Un GIF n'a pas de son, et une plage sans tir donne une vidéo sans piste son. Si
+    l'encodeur AAC de Windows manque (éditions « N »), le son est écrit dans un `.wav` à côté.
   - En Rust, sans ffmpeg : H.264 par OpenH264 (compilé depuis ses sources, profil High), AV1 par
     rav1e, multiplexage MP4 écrit à la main. Le VBR 2 passes met les images de côté dans un fichier
     temporaire à côté de la vidéo (effacé à la fin) : une passe d'analyse mesure la complexité de
@@ -790,6 +799,7 @@ flcli eco <dossier_jeu> Indar 15              # où pousse l’herbe verte (éco
 flcli teinte <dossier_jeu> Amerish -16 12     # normales des sommets d'un chunk, couleur moyenne de ses quarts
 flcli zone <dossier_jeu> Indar @2342,-2079,8  # acteurs ayant une instance à moins de 8 m du point
 flcli png <dossier_jeu> snow_strip.dds neige.png  # décode une texture en PNG
+flcli sons <dossier_jeu> WPN_Carbine_TR sons\     # décode des sons du jeu (.fsb) en WAV
 flcli versions <dossier_jeu> sky_amerish.xml copies   # chaque copie d'un asset dans les archives
 flcli audit <dossier_jeu> Hossin              # acteurs, textures, effets et matériaux du décor
 flcli materiau <dossier_jeu> GroundFog        # modèles ayant un matériau de cette définition
@@ -817,6 +827,7 @@ crates/forgelight   bibliothèque de lecture des formats du jeu
   dme.rs            modèles DMOD v4 et matériaux DMAT (taille d'index : le bit de poids fort est un drapeau)
   materials.rs      materials_3.xml (dispositions des sommets)
   model.rs          décodage des sommets, poids et os
+  fsb.rs            sons du jeu (.fsb) : FMOD FSB5, IMA ADPCM
   skeleton.rs       noms des os, hiérarchie, poses
   adr.rs            acteurs (.adr)
   morpheme.rs       réseaux Morpheme (.mrn) : squelette, tables, clips NSA
@@ -835,6 +846,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   decal.rs          décalcomanies : catalogue, réglages par acteur
   impacts.rs        impacts posés sur le décor (ProjDecal) : catalogue, tirage, données du shader
   gunfire.rs        tirs : armes, effets et cadences du jeu, trajectoires, recul
+  sound.rs          sons : événements du jeu, distance et direction, mélange
+  player.rs         lecture du son dans la vue, calée sur la timeline
+  aac.rs            piste son des MP4 : encodeur AAC de Windows (Media Foundation)
   skins.rs          skins des soldats : armures et casques du jeu par faction, sexe et classe
   decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
   relief.rs         relief du décor : sol sous un point, marches, murs et pentes
@@ -889,6 +903,12 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   (positions sur 11:11:10 bits, rotations sur 3×16 bits). La pose de liaison du
   squelette Morpheme correspond à celle des `.dme` à 0,06° près.
 
+- **FSB5 (sons)** : un son par fichier. Les armes d'infanterie, les pas et les explosions sont en IMA
+  ADPCM (blocs de 36 octets par canal pour 64 échantillons), comparé à ffmpeg sur 150 fichiers ; les
+  sons en Vorbis (moteurs) ne sont pas lus. Ce qu'un tir joue vient d'une table sans nom
+  (`0018C90AB0F51B6B`, `<Definitions>` avec `SubDef_Default`) : 3 446 événements avec leurs fichiers,
+  volume, hauteur, retard, fondu selon la distance et cadence. `rolloffScale` est compris comme la
+  distance en deçà de laquelle le son garde son plein volume : une interprétation.
 - **FBX (Mixamo)** : FBX binaire 7.x (champs d'en-tête sur 64 bits à partir de 7500, tableaux
   zlib). On évalue chaque nœud `Model` comme le SDK FBX : T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹
   · Soff · Sp · S · Sp⁻¹, avec les angles d'Euler dans l'ordre `RotationOrder`. Les pré-rotations ne
@@ -1451,6 +1471,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
   `_DS`) et l'affichage du
   panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
+- Son : seuls les tirs s'entendent (ni impacts, ni pas, ni véhicules, ni ambiance). Aucune table du
+  jeu ne relie une arme à son bruit : il est déduit de sa famille, de son empire et de sa cadence, et
+  peut donc être celui d'une arme voisine. Pas d'écho ni d'obstacle entre le tireur et la caméra.
 - Tirs : le client ne dit pas quels effets utilise une arme, ils sont donc déduits de son nom. La
   vitesse des balles et la dispersion sont des valeurs du studio, et la lumière du flash est plus
   forte que celle du jeu, qui ne se verrait pas. La matière du sol est devinée selon la carte. « Se

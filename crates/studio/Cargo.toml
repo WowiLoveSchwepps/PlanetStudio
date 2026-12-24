@@ -34,3 +34,6 @@ openh264-sys2 = "0.9"
 sha2 = "0.10"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 rfd = "0.15"
+# son : sortie audio, et encodeur AAC de Windows
+cpal = "0.18"
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }

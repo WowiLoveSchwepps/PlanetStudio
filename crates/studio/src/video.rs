@@ -1,4 +1,5 @@
-//! Export vidéo MP4 : H.264 (OpenH264) ou AV1 (rav1e), multiplexage MP4 (ISO BMFF) en Rust.
+//! Export vidéo MP4 : H.264 (OpenH264) ou AV1 (rav1e), et son AAC (voir [`crate::aac`]) ;
+//! multiplexage MP4 (ISO BMFF) en Rust.
 //!
 //! Débit : CBR, VBR 1 passe, VBR 2 passes ou CRF (qualité constante). Les fréquences d'images
 //! sont des fractions exactes (23,976 = 24000/1001).
@@ -761,8 +762,70 @@ impl Buf {
     }
 }
 
-/// Écrit un fichier MP4 contenant une piste vidéo (AV1 ou H.264).
-pub fn write_mp4(path: &Path, w: u32, h: u32, rate: FrameRate, enc: &Encoded) -> Result<()> {
+/// Trames AAC par morceau (une demi-seconde) : le son est écrit entre les images, pour qu'un
+/// lecteur n'ait pas à sauter d'un bout à l'autre du fichier.
+const AUDIO_CHUNK: usize = 24;
+
+/// Piste son d'un MP4 ; `offsets` : place de chaque morceau, `timescale` et `duration` : ceux du film.
+fn audio_trak(a: &crate::aac::Track, offsets: &[u64], timescale: u32) -> Vec<u8> {
+    use crate::aac::FRAME;
+    let n = a.frames.len() as u32;
+    // descripteurs MPEG-4 : flux (3), décodeur (4), sa configuration (5), synchronisation (6)
+    let descriptor = |tag: u8, body: &[u8]| [&[tag, body.len() as u8], body].concat();
+    let mut decoder = Buf::new();
+    decoder.u8(0x40).u8(0x15).bytes(&[0, 0x18, 0]).u32(a.bitrate).u32(a.bitrate).bytes(&descriptor(5, &a.config));
+    let mut es = Buf::new();
+    es.u16(2).u8(0).bytes(&descriptor(4, &decoder.0)).bytes(&descriptor(6, &[2]));
+    let mut entry = Buf::new();
+    entry.bytes(&[0; 6]).u16(1).u32(0).u32(0).u16(a.channels).u16(16).u32(0).u32(a.rate << 16);
+    entry.bytes(&full_box(b"esds", 0, 0, &descriptor(3, &es.0)));
+    let stsd = full_box(b"stsd", 0, 0, &Buf::new().u32(1).bytes(&mp4_box(b"mp4a", &entry.0)).0);
+    let stts = full_box(b"stts", 0, 0, &Buf::new().u32(1).u32(n).u32(FRAME).0);
+    // le dernier morceau peut être plus court
+    let last = (a.frames.len() - 1) % AUDIO_CHUNK + 1;
+    let mut runs = vec![(1u32, AUDIO_CHUNK as u32)];
+    if last != AUDIO_CHUNK {
+        if offsets.len() == 1 {
+            runs.clear();
+        }
+        runs.push((offsets.len() as u32, last as u32));
+    }
+    let mut stsc_b = Buf::new();
+    stsc_b.u32(runs.len() as u32);
+    for (first, count) in runs {
+        stsc_b.u32(first).u32(count).u32(1);
+    }
+    let stsc = full_box(b"stsc", 0, 0, &stsc_b.0);
+    let mut stsz_b = Buf::new();
+    stsz_b.u32(0).u32(n);
+    for f in &a.frames {
+        stsz_b.u32(f.len() as u32);
+    }
+    let stsz = full_box(b"stsz", 0, 0, &stsz_b.0);
+    let mut co64_b = Buf::new();
+    co64_b.u32(offsets.len() as u32);
+    for o in offsets {
+        co64_b.u64(*o);
+    }
+    let co64 = full_box(b"co64", 0, 0, &co64_b.0);
+    let stbl = mp4_box(b"stbl", &[stsd, stts, stsc, stsz, co64].concat());
+    let smhd = full_box(b"smhd", 0, 0, &Buf::new().u32(0).0);
+    let dref = full_box(b"dref", 0, 0, &Buf::new().u32(1).bytes(&full_box(b"url ", 0, 1, &[])).0);
+    let minf = mp4_box(b"minf", &[smhd, mp4_box(b"dinf", &dref), stbl].concat());
+    let mdhd = full_box(b"mdhd", 1, 0, &Buf::new().u64(0).u64(0).u32(a.rate).u64(n as u64 * FRAME as u64).u16(0x55c4).u16(0).0);
+    let hdlr = full_box(b"hdlr", 0, 0, &Buf::new().u32(0).bytes(b"soun").u32(0).u32(0).u32(0).bytes(b"PlanetStudio\0").0);
+    let mdia = mp4_box(b"mdia", &[mdhd, hdlr, minf].concat());
+    // durée dans l'unité du film ; le retard de l'encodeur est sauté
+    let duration = a.samples * timescale as u64 / a.rate as u64;
+    let elst = full_box(b"elst", 1, 0, &Buf::new().u32(1).u64(duration).u64(a.delay as u64).u16(1).u16(0).0);
+    let mut tkhd_b = Buf::new();
+    tkhd_b.u64(0).u64(0).u32(2).u32(0).u64(duration).u32(0).u32(0).u16(0).u16(0).u16(0x0100).u16(0).matrix().u32(0).u32(0);
+    let tkhd = full_box(b"tkhd", 1, 3, &tkhd_b.0);
+    mp4_box(b"trak", &[tkhd, mp4_box(b"edts", &elst), mdia].concat())
+}
+
+/// Écrit un fichier MP4 contenant une piste vidéo (AV1 ou H.264), et une piste son s'il y en a une.
+pub fn write_mp4(path: &Path, w: u32, h: u32, rate: FrameRate, enc: &Encoded, audio: Option<&crate::aac::Track>) -> Result<()> {
     let samples = &enc.samples;
     let (timescale, delta) = rate.timescale();
     let n = samples.len() as u32;
@@ -776,14 +839,35 @@ pub fn write_mp4(path: &Path, w: u32, h: u32, rate: FrameRate, enc: &Encoded) ->
         b"ftyp",
         &Buf::new().bytes(b"isom").u32(0x200).bytes(b"isom").bytes(b"iso2").bytes(codec_brand).bytes(b"mp41").0,
     );
-    let mdat_payload: usize = samples.iter().map(|s| s.0.len()).sum();
     // mdat en 64 bits : en-tête de 16 octets
     let mdat_start = ftyp.len() as u64;
     let mut offsets = Vec::with_capacity(samples.len());
     let mut off = mdat_start + 16;
-    for s in samples {
+    let mut chunks = audio.map(|a| a.frames.chunks(AUDIO_CHUNK).enumerate().peekable());
+    let mut audio_offsets = Vec::new();
+    // les données dans l'ordre du fichier
+    let mut data: Vec<&[u8]> = Vec::with_capacity(samples.len());
+    for (i, s) in samples.iter().enumerate() {
+        let time = i as f64 * delta as f64 / timescale as f64;
+        while let Some((_, c)) = chunks.as_mut().and_then(|c| {
+            c.next_if(|(k, _)| (k * AUDIO_CHUNK) as f64 * crate::aac::FRAME as f64 / audio.map_or(1, |a| a.rate) as f64 <= time)
+        }) {
+            audio_offsets.push(off);
+            for f in c {
+                data.push(f);
+                off += f.len() as u64;
+            }
+        }
         offsets.push(off);
+        data.push(&s.0);
         off += s.0.len() as u64;
+    }
+    for (_, c) in chunks.into_iter().flatten() {
+        audio_offsets.push(off);
+        for f in c {
+            data.push(f);
+            off += f.len() as u64;
+        }
     }
 
     // --- stbl
@@ -839,17 +923,18 @@ pub fn write_mp4(path: &Path, w: u32, h: u32, rate: FrameRate, enc: &Encoded) ->
     for _ in 0..6 {
         mvhd_b.u32(0);
     }
-    mvhd_b.u32(2);
+    mvhd_b.u32(if audio.is_some() { 3 } else { 2 });
     let mvhd = full_box(b"mvhd", 1, 0, &mvhd_b.0);
-    let moov = mp4_box(b"moov", &[mvhd, trak].concat());
+    let sound = audio.map(|a| audio_trak(a, &audio_offsets, timescale)).unwrap_or_default();
+    let moov = mp4_box(b"moov", &[mvhd, trak, sound].concat());
 
     let mut f = std::io::BufWriter::new(std::fs::File::create(path).with_context(|| trf!("création de {}", "creating {}", path.display()))?);
     f.write_all(&ftyp)?;
     f.write_all(&1u32.to_be_bytes())?;
     f.write_all(b"mdat")?;
-    f.write_all(&((mdat_payload as u64) + 16).to_be_bytes())?;
-    for s in samples {
-        f.write_all(&s.0)?;
+    f.write_all(&(off - mdat_start).to_be_bytes())?;
+    for d in data {
+        f.write_all(d)?;
     }
     f.write_all(&moov)?;
     f.flush()?;

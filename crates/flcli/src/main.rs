@@ -30,6 +30,7 @@ Commandes :
   eco <jeu> <Nom> <numéro>          tuiles où un écosystème domine (position x, z du jeu)
   teinte <jeu> <Nom> <a> <b> [niv.] normales des sommets d'un chunk, couleur moyenne de ses quarts
   blocs <jeu> <fichier.cnkN>        décompresse un chunk dans <fichier.cnkN>.bin (dossier courant)
+  sons <jeu> <filtre> <dossier>     décode en WAV les sons (.fsb) dont le nom contient <filtre>
   magic <jeu>                       signatures des assets dont le nom est inconnu
   shaders <jeu> <dossier> [filtre]  extrait les shaders DX11 du jeu (.dxbc), désassemblés par fxc (.asm)
   couleurs <jeu> <modele>...        canaux de la couleur des sommets (balancement des plantes)
@@ -853,6 +854,27 @@ fn main() -> Result<()> {
             let n = (img.width * img.height * 4) as usize;
             enc.write_header()?.write_image_data(&img.mips[0][..n])?;
             println!("{out} : {}×{} px", img.width, img.height);
+        }
+        "sons" => {
+            // sons <jeu> <filtre> <dossier> : décode en WAV les .fsb dont le nom contient le filtre
+            let (Some(filter), Some(dir)) = (args.get(2), args.get(3)) else { bail!("{USAGE}") };
+            std::fs::create_dir_all(dir)?;
+            let filter = filter.to_ascii_lowercase();
+            let mut names = gd.index.names_with_ext("fsb");
+            names.retain(|n| n.to_ascii_lowercase().contains(&filter));
+            names.sort();
+            let mut n = 0;
+            for name in &names {
+                match gd.read(name).and_then(|d| forgelight::fsb::decode(&d)) {
+                    Ok(s) => {
+                        let stem = name.rsplit_once('.').map_or(name.as_str(), |x| x.0);
+                        std::fs::write(PathBuf::from(dir).join(format!("{stem}.wav")), s.wav())?;
+                        n += 1;
+                    }
+                    Err(e) => eprintln!("{name} : {e:#}"),
+                }
+            }
+            eprintln!("{n} son(s) décodé(s) sur {}", names.len());
         }
         "magic" => {
             // magic <jeu> [signature dossier [nombre]] : compte les assets sans nom par signature (4
