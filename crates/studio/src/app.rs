@@ -7137,6 +7137,15 @@ impl eframe::App for StudioApp {
                         }
                     }
                 });
+                // lien direct dans la barre, en plus de l'entrée du menu Aide
+                if !DISCORD_URL.is_empty()
+                    && ui
+                        .button(tr!("💬 Rejoindre le Discord", "💬 Join Discord"))
+                        .on_hover_text(tr!("Questions, idées, partage de tes animations", "Questions, ideas, sharing your animations"))
+                        .clicked()
+                {
+                    ctx.open_url(egui::OpenUrl::new_tab(DISCORD_URL));
+                }
                 ui.separator();
                 ui.label(tr!("Gizmo :", "Gizmo:"));
                 let km = &self.config.keymap;
