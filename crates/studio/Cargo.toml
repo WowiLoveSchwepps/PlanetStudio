@@ -3,6 +3,7 @@ name = "planet-studio"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 publish = false
 description = "Studio d'animation pour les modèles de PlanetSide 2 (style Source Filmmaker)"
 

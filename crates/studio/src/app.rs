@@ -129,7 +129,12 @@ impl Config {
 /// Dossier du jeu (contenant `Resources/Assets`) ou directement le dossier des archives `.pack2`.
 /// Le dossier est toujours choisi par l'utilisateur : aucune recherche automatique sur le disque.
 fn is_game_dir(p: &std::path::Path) -> bool {
-    p.join("Resources").join("Assets").join("data_x64_0.pack2").exists() || p.join("data_x64_0.pack2").exists()
+    let assets = p.join("Resources").join("Assets");
+    assets.join("data_x64_0.pack2").exists()
+        || p.join("data_x64_0.pack2").exists()
+        // client d'août 2014 (archives .pack)
+        || assets.join("Assets_000.pack").exists()
+        || p.join("Assets_000.pack").exists()
 }
 
 /// Guide d'installation de la version 2019 de PlanetSide 2 (section du README).
@@ -998,8 +1003,8 @@ impl StudioApp {
         }
         if !is_game_dir(&root) {
             self.game_error = Some(trf!(
-                "Fichiers du jeu introuvables dans ce dossier.\nIl doit contenir Resources\\Assets\\data_x64_0.pack2 :\n{}",
-                "Game files not found in this folder.\nIt must contain Resources\\Assets\\data_x64_0.pack2:\n{}",
+                "Fichiers du jeu introuvables dans ce dossier.\nIl doit contenir Resources\\Assets\\data_x64_0.pack2 (ou Resources\\Assets\\Assets_000.pack pour la version d'août 2014) :\n{}",
+                "Game files not found in this folder.\nIt must contain Resources\\Assets\\data_x64_0.pack2 (or Resources\\Assets\\Assets_000.pack for the August 2014 client):\n{}",
                 root.display()
             ));
             return;
@@ -4080,9 +4085,11 @@ impl StudioApp {
             ui.add_space(6.0);
             ui.label(tr!(
                 "PlanetStudio lit les modèles, textures et animations d'une installation de la \
-                 version 2019 de PlanetSide 2. Il ne modifie jamais les fichiers du jeu.",
+                 version 2019 de PlanetSide 2 (la version d'août 2014 est aussi acceptée). \
+                 Il ne modifie jamais les fichiers du jeu.",
                 "PlanetStudio reads the models, textures and animations of an install of the \
-                 2019 version of PlanetSide 2. It never changes the game files."
+                 2019 version of PlanetSide 2 (the August 2014 client works too). \
+                 It never changes the game files."
             ));
             ui.add_space(4.0);
             ui.label(tr!(

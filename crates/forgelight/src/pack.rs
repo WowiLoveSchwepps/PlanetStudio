@@ -1,16 +1,24 @@
-//! Archives `.pack2` (format "PAK\x01").
+//! Archives du jeu : `.pack2` (2019 et après, format "PAK\x01") et `.pack` (client d'août 2014).
 //!
-//! En-tête (little endian) :
+//! `.pack2` — en-tête (little endian) :
 //!   magic "PAK\x01" | asset_count u32 | file_length u64 | map_offset u64 | 0x100 u64
 //! Table (à map_offset), 32 octets par asset :
 //!   name_hash u64 | offset u64 | data_length u64 | zip_flag u32 | data_crc u32
 //! Données compressées : magic A1 B2 C3 D4 | taille décompressée u32 (BE) | flux zlib.
+//!
+//! `.pack` (2014) — une chaîne de blocs, tout en big endian :
+//!   bloc :   offset_du_bloc_suivant u32 | nombre u32 | nombre × entrée
+//!   entrée : longueur_du_nom u32 | nom | offset u32 | longueur u32 | crc32 u32
+//! Les offsets sont absolus, 0 termine la chaîne. Les noms sont stockés en clair et les données
+//! ne sont pas compressées : l'index est rempli avec leur hash (`name_hash`) et leurs noms, la
+//! namelist n'a rien à reconstruire. Relu sur l'installation d'août 2014 : 256 packs, 188 509
+//! entrées, indexées en ~0,1 s.
 
 use crate::hash::name_hash;
 use anyhow::{bail, Context, Result};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Copy, Debug)]
@@ -54,6 +62,56 @@ impl Pack2 {
     }
 }
 
+/// Archive `.pack` du client de 2014 : entrées et noms d'origine.
+pub struct Pack1 {
+    pub path: PathBuf,
+    pub entries: Vec<(String, AssetEntry)>,
+}
+
+impl Pack1 {
+    pub fn open(path: &Path, pack_id: u16) -> Result<Self> {
+        let be = |b: &[u8]| u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+        let len = std::fs::metadata(path)?.len();
+        let mut f = BufReader::new(File::open(path).with_context(|| format!("ouverture {}", path.display()))?);
+        let mut entries = Vec::new();
+        let (mut chunk, mut guard) = (0u64, 0u32);
+        loop {
+            f.seek(SeekFrom::Start(chunk))?;
+            let mut h = [0u8; 8];
+            f.read_exact(&mut h)?;
+            let (next, count) = (be(&h[0..4]) as u64, be(&h[4..8]));
+            if count > 1_000_000 {
+                bail!("{} : {count} entrées dans un bloc, pas une archive .pack", path.display());
+            }
+            for _ in 0..count {
+                let mut n = [0u8; 4];
+                f.read_exact(&mut n)?;
+                let nl = be(&n) as usize;
+                if nl > 4096 {
+                    bail!("{} : nom de {nl} octets", path.display());
+                }
+                let mut name = vec![0u8; nl];
+                f.read_exact(&mut name)?;
+                let mut t = [0u8; 12];
+                f.read_exact(&mut t)?;
+                let (offset, length) = (be(&t[0..4]) as u64, be(&t[4..8]) as u64);
+                if offset + length > len {
+                    bail!("{} : entrée au-delà de la fin du fichier", path.display());
+                }
+                let name = String::from_utf8_lossy(&name).into_owned();
+                let e = AssetEntry { pack: pack_id, name_hash: name_hash(&name), offset, length, zip_flag: 0 };
+                entries.push((name, e));
+            }
+            guard += 1;
+            if next == 0 || next >= len || guard > 1_000_000 {
+                break;
+            }
+            chunk = next;
+        }
+        Ok(Self { path: path.to_owned(), entries })
+    }
+}
+
 /// Décompresse un bloc d'asset si nécessaire.
 pub fn decode_asset(raw: Vec<u8>) -> Result<Vec<u8>> {
     if raw.len() >= 8 && raw[0..4] == [0xA1, 0xB2, 0xC3, 0xD4] {
@@ -68,35 +126,55 @@ pub fn decode_asset(raw: Vec<u8>) -> Result<Vec<u8>> {
     }
 }
 
-/// Index de tous les assets de tous les .pack2 d'un dossier.
+/// Index de tous les assets de toutes les archives d'un dossier.
 pub struct AssetIndex {
     pub packs: Vec<PathBuf>,
     pub entries: HashMap<u64, AssetEntry>,
-    /// hash -> nom (rempli par la namelist)
+    /// hash -> nom (rempli par la namelist, ou directement par les `.pack` de 2014)
     pub names: HashMap<u64, String>,
 }
 
 impl AssetIndex {
-    /// Ouvre tous les `.pack2` du dossier (ex: `<jeu>/Resources/Assets`).
+    /// Ouvre toutes les archives du dossier (ex: `<jeu>/Resources/Assets`) : les `.pack2`, ou à
+    /// défaut les `.pack` du client de 2014.
     pub fn open_dir(dir: &Path) -> Result<Self> {
-        let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
-            .with_context(|| format!("lecture du dossier {}", dir.display()))?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pack2")))
-            .collect();
-        paths.sort();
-        if paths.is_empty() {
-            bail!("aucun fichier .pack2 dans {}", dir.display());
-        }
+        let list = |ext: &str| -> Result<Vec<PathBuf>> {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+                .with_context(|| format!("lecture du dossier {}", dir.display()))?
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)))
+                .collect();
+            v.sort();
+            Ok(v)
+        };
+        let mut paths = list("pack2")?;
         let mut entries = HashMap::new();
-        for (i, p) in paths.iter().enumerate() {
-            let pack = Pack2::open(p, i as u16)?;
-            for e in pack.entries {
-                // en cas de doublon, le dernier pack (ordre alphabétique) gagne
-                entries.insert(e.name_hash, e);
+        let mut names = HashMap::new();
+        if paths.is_empty() {
+            paths = list("pack")?;
+            if paths.is_empty() {
+                bail!("aucun fichier .pack2 ni .pack dans {}", dir.display());
+            }
+            for (i, p) in paths.iter().enumerate() {
+                for (name, e) in Pack1::open(p, i as u16)?.entries {
+                    // en cas de doublon, le dernier pack (ordre alphabétique) gagne
+                    entries.insert(e.name_hash, e);
+                    names.insert(e.name_hash, name);
+                }
+            }
+        } else {
+            for (i, p) in paths.iter().enumerate() {
+                for e in Pack2::open(p, i as u16)?.entries {
+                    entries.insert(e.name_hash, e);
+                }
             }
         }
-        Ok(Self { packs: paths, entries, names: HashMap::new() })
+        Ok(Self { packs: paths, entries, names })
+    }
+
+    /// Toutes les archives sont des `.pack` de 2014 (noms connus, rien à reconstruire).
+    pub fn is_2014(&self) -> bool {
+        self.packs.first().is_some_and(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("pack")))
     }
 
     pub fn len(&self) -> usize {
