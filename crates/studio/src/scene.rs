@@ -325,6 +325,10 @@ impl Scene {
         let id = self.next_id;
         self.next_id += 1;
         let mut a = Actor::new(id, asset, model);
+        // armures et casques : nom du jeu
+        if let Some(n) = crate::skins::game_name(asset) {
+            a.name = n;
+        }
         // nom unique
         let base = a.name.clone();
         let mut n = 2;

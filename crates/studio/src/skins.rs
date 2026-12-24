@@ -3,8 +3,8 @@
 //! Une pièce d'armure se pose par-dessus le corps de base de la classe (fusion d'os), comme le
 //! casque : `Armor_TR_Male_HeavyAssault_Base` est la combinaison, avec les bottes et les gants, et
 //! `Armor_TR_Male_HeavyAssault_Look001Upgrade02` ou `Armor_TR_Skins_Male_HeavyAssault_PS_AVA`
-//! ajoutent plastrons, épaulières et jambières. Le jeu n'a pas de liste de ces objets (définis côté
-//! serveur) : on les retrouve par leur nom.
+//! ajoutent plastrons, épaulières et jambières. On les retrouve par le nom de leur fichier ; le
+//! nom affiché est celui du jeu quand il en a un (voir [`build_names`]).
 //!
 //! - armures : `Armor_<faction>_<sexe>_<classe>_*` et `Armor_<faction>_Skins_<sexe>_<classe>_*`,
 //!   robots NSO `Armor_Common_Male_Skins_<classe>_*` ;
@@ -19,6 +19,13 @@
 //! `Armor_<faction>_Male_Max_Look001` (robot NSO : `Armor_Common_Male_MAX_Base`), sur lequel se
 //! posent les améliorations `Look001UpgradeNN` et les skins `Armor_<faction>_Skins_Male_MAX_*`. Ils
 //! n'apparaissent que dans les listes de la classe `Max`.
+
+use forgelight::items::ItemName;
+use std::collections::{HashMap, HashSet};
+use std::sync::RwLock;
+
+/// Nom affiché de chaque armure et casque du jeu ouvert (clé : nom de l'acteur en minuscules).
+static NAMES: RwLock<Option<HashMap<String, String>>> = RwLock::new(None);
 
 /// Choix d'une pièce pour le créateur de soldat.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -137,8 +144,7 @@ pub fn armors(names: &[String], faction: &str, sex: &str, class: &str) -> Vec<St
         })
         .cloned()
         .collect();
-    v.sort_by_key(|n| n.to_ascii_lowercase());
-    v.dedup();
+    sort_pieces(&mut v);
     v
 }
 
@@ -161,14 +167,128 @@ pub fn helmets(names: &[String], faction: &str, sex: &str, class: &str) -> Vec<S
         })
         .cloned()
         .collect();
-    v.sort_by_key(|n| n.to_ascii_lowercase());
-    v.dedup();
+    sort_pieces(&mut v);
     v
 }
 
-/// Nom lisible : `Armor_TR_Skins_Male_HeavyAssault_PS_AVA.adr` → `Skin HeavyAssault PS AVA`,
+/// Pièces nommées par le jeu, par ordre alphabétique, puis les autres par nom de fichier.
+fn sort_pieces(v: &mut Vec<String>) {
+    v.sort_by_cached_key(|n| {
+        let name = game_name(n);
+        (name.is_none(), name.unwrap_or_default().to_lowercase(), n.to_ascii_lowercase())
+    });
+    v.dedup();
+}
+
+/// Lit les noms des armures et des casques dans les données du jeu. À appeler une fois la
+/// namelist chargée ; sans les textes du jeu, les noms de fichiers restent affichés.
+pub fn load_names(gd: &forgelight::GameData) {
+    let names = gd.item_names(is_piece_file).map(|items| build_names(&items, &gd.index.names_with_ext("adr")));
+    if let Err(e) = &names {
+        eprintln!("noms des armures et des casques : {e:#}");
+    }
+    *NAMES.write().unwrap() = names.ok();
+}
+
+/// Nom donné par le jeu à une armure ou un casque.
+pub fn game_name(asset: &str) -> Option<String> {
+    NAMES.read().unwrap().as_ref()?.get(&asset.to_ascii_lowercase()).cloned()
+}
+
+/// Nom affiché : celui du jeu, sinon tiré du nom de fichier.
+pub fn display_name(asset: &str) -> String {
+    game_name(asset).unwrap_or_else(|| file_label(asset))
+}
+
+fn is_piece_file(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    l.starts_with("armor_") || l.starts_with("helmet_")
+}
+
+/// Noms affichés des armures et des casques présents dans `actors`.
+///
+/// - Un modèle sert parfois à plusieurs objets : on écarte les noms provisoires, et les éditions
+///   d'Halloween (« Haunted … ») passent après l'objet normal.
+/// - Les armures et casques de classe ont le même nom pour toutes les classes (« Drakon Armor ») :
+///   la classe est ajoutée devant, comme dans la boutique du jeu (« Medic Drakon Armor »).
+/// - Une variante sans objet à elle prend le nom de son modèle d'origine : `…_NoBelt` →
+///   « Medic Composite Armor (NoBelt) ».
+/// - Des noms identiques dans une même liste sont suivis de leur nom de fichier.
+fn build_names(items: &[ItemName], actors: &[String]) -> HashMap<String, String> {
+    let mut by_model: HashMap<String, Vec<&str>> = HashMap::new();
+    for i in items {
+        by_model.entry(stem(&i.model).to_ascii_lowercase()).or_default().push(&i.name);
+    }
+    let official = |file: &str| -> Option<String> {
+        let name = pick_name(by_model.get(&file.to_ascii_lowercase())?)?;
+        // les créations de joueurs (`_PS_`) portent leur nom complet, avec ou sans classe
+        let class = class_label(file).filter(|c| !file.to_ascii_lowercase().contains("_ps_") && !name.contains(c));
+        Some(class.map_or_else(|| name.to_string(), |c| format!("{c} {name}")))
+    };
+    // des objets citent des modèles qui n'existent pas (`Armor_NC_Male_LightAssault`)
+    let files: HashSet<String> = actors.iter().map(|a| stem(a).to_ascii_lowercase()).collect();
+    let named: Vec<(&String, String)> = actors
+        .iter()
+        .filter(|a| is_piece_file(a) && !excluded(a))
+        .filter_map(|a| {
+            let file = stem(a);
+            let variant = || {
+                let (base, suffix) = file
+                    .rsplit_once('_')
+                    .filter(|(b, _)| files.contains(&b.to_ascii_lowercase()))
+                    .or_else(|| ["Lit", "Gold"].into_iter().find_map(|s| Some((file.strip_suffix(s)?, s))))?;
+                Some(format!("{} ({suffix})", official(base)?))
+            };
+            Some((a, official(file).or_else(variant)?))
+        })
+        .collect();
+    // une liste réunit une sorte de pièce, une faction et un sexe (les robots NSO : `Common` et `NSO`)
+    let list = |file: &str| {
+        let l = file.to_ascii_lowercase().replace("_nso_", "_common_").replace("_skins_", "_");
+        l.split('_').take(3).collect::<Vec<_>>().join("_")
+    };
+    let mut count: HashMap<(String, &str), usize> = HashMap::new();
+    for (a, n) in &named {
+        *count.entry((list(a), n)).or_default() += 1;
+    }
+    named
+        .iter()
+        .map(|(a, n)| {
+            let shown = if count[&(list(a), n.as_str())] > 1 { format!("{n} ({})", file_label(a)) } else { n.clone() };
+            (a.to_ascii_lowercase(), shown)
+        })
+        .collect()
+}
+
+/// Le meilleur nom parmi ceux des objets d'un même modèle.
+fn pick_name<'a>(names: &[&'a str]) -> Option<&'a str> {
+    let provisional = |n: &str| {
+        let l = n.to_ascii_lowercase();
+        ["placeholder", "not used", "secret reward", "bundle", "super armor"].iter().any(|w| l.contains(w))
+            || ["test ", "armor upgrade"].iter().any(|w| l.starts_with(w))
+    };
+    let second = |n: &str| n.starts_with("Haunted ") || n.starts_with("Hardlight IV");
+    let mut kept = names.iter().copied().filter(|n| !provisional(n));
+    let first = kept.clone().next();
+    kept.find(|n| !second(n)).or(first)
+}
+
+/// Classe d'une pièce, telle que le jeu l'écrit dans ses noms d'objets.
+fn class_label(file: &str) -> Option<&'static str> {
+    const LABELS: [(&str, &str); 6] = [
+        ("HeavyAssault", "Heavy Assault"),
+        ("LightAssault", "Light Assault"),
+        ("CombatMedic", "Medic"),
+        ("Engineer", "Engineer"),
+        ("Stealth", "Infiltrator"),
+        ("Max", "MAX"),
+    ];
+    file.split('_').find_map(|w| LABELS.iter().find(|(c, _)| class_token(w, c) == Some(true)).map(|(_, l)| *l))
+}
+
+/// Nom tiré du fichier : `Armor_TR_Skins_Male_HeavyAssault_PS_AVA.adr` → `Skin HeavyAssault PS AVA`,
 /// `Helmet_TR_Male_All_Look005Upgrade01.adr` → `Look005Upgrade01`.
-pub fn display_name(name: &str) -> String {
+fn file_label(name: &str) -> String {
     let s = stem(name);
     let words: Vec<&str> = s.split('_').filter(|w| !w.is_empty()).collect();
     let skip = |w: &str| {
@@ -342,6 +462,59 @@ mod tests {
                 "Helmet_NSO_Male_All_7thAnni.adr"
             ]
         );
+    }
+
+    #[test]
+    fn names_from_the_game() {
+        let item = |model: &str, name: &str| ItemName { model: model.into(), name: name.into() };
+        let items = [
+            item("Armor_TR_Male_CombatMedic_Look001.adr", "Armor Upgrade 01"),
+            item("Armor_TR_Male_CombatMedic_Look001.adr", "Drakon Armor"),
+            item("Armor_TR_Male_Max_Look001Upgrade02.adr", "Ogre Armor"),
+            item("Armor_TR_Male_HeavyAssault_Look001Upgrade02.adr", "Composite Armor"),
+            item("Armor_TR_Skins_Male_HeavyAssault_PS_AVA.adr", "AVA Heavy Assault Armor"),
+            item("Armor_TR_Skins_Male_Infiltrator_PS_AVA.adr", "Pathfinder Armor"),
+            item("Helmet_TR_Male_All_Look005.adr", "Haunted Skull"),
+            item("Helmet_TR_Male_All_Look005.adr", "Skull"),
+            item("Helmet_TR_Male_Anni6.adr", "Skull"),
+            item("Helmet_TR_Female_All_Look005.adr", "Skull"),
+            item("Helmet_TR_Male_Max_Look001.adr", "TR-MAX001 Standard Helmet"),
+            item("Helmet_TR_Male_Engineer_Look001.adr", "Name Placeholder"),
+            item("Armor_NC_Male_HeavyAssault.adr", "NC Infiltrator Armor"),
+        ];
+        let mut actors = names();
+        actors.push("Armor_TR_Male_HeavyAssault_Look001Upgrade02.adr".into());
+        let m = build_names(&items, &actors);
+        let get = |n: &str| m.get(&format!("{n}.adr").to_ascii_lowercase()).map(String::as_str);
+        assert_eq!(get("Armor_TR_Male_CombatMedic_Look001"), Some("Medic Drakon Armor"));
+        assert_eq!(get("Armor_TR_Male_Max_Look001Upgrade02"), Some("MAX Ogre Armor"));
+        assert_eq!(get("Armor_TR_Male_HeavyAssault_Look001Upgrade02_Auraxium"), Some("Heavy Assault Composite Armor (Auraxium)"));
+        assert_eq!(get("Armor_TR_Skins_Male_HeavyAssault_PS_AVA"), Some("AVA Heavy Assault Armor"));
+        assert_eq!(get("Armor_TR_Skins_Male_Infiltrator_PS_AVA"), Some("Pathfinder Armor"));
+        // même nom dans la liste des casques TR hommes, mais pas dans celle des femmes
+        assert_eq!(get("Helmet_TR_Male_All_Look005"), Some("Skull (Look005)"));
+        assert_eq!(get("Helmet_TR_Male_Anni6"), Some("Skull (Anni6)"));
+        assert_eq!(get("Helmet_TR_Female_All_Look005"), Some("Skull"));
+        assert_eq!(get("Helmet_TR_Male_Max_Look001"), Some("TR-MAX001 Standard Helmet"));
+        assert_eq!(get("Helmet_TR_Male_Engineer_Look001"), None);
+        assert_eq!(get("Armor_TR_Male_Base"), None);
+        // le modèle d'origine doit exister
+        assert_eq!(get("Armor_NC_Male_HeavyAssault_Look001"), None);
+    }
+
+    /// Noms de toutes les pièces du jeu installé, pour les relire.
+    /// `cargo test --release -- --ignored list_game_names --nocapture`
+    #[test]
+    #[ignore]
+    fn list_game_names() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let mut game = forgelight::GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        game.load_namelist(&forgelight::default_namelist_path(), &Default::default()).unwrap();
+        let actors = game.index.names_with_ext("adr");
+        let m = build_names(&game.item_names(is_piece_file).unwrap(), &actors);
+        for a in actors.iter().filter(|a| is_piece_file(a) && !excluded(a)) {
+            println!("{}\t{}", stem(a), m.get(&a.to_ascii_lowercase()).map_or("", String::as_str));
+        }
     }
 
     #[test]

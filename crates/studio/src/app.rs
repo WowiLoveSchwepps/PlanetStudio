@@ -459,7 +459,8 @@ pub struct StudioApp {
     /// pièce d'armure posée sur le corps de base (skins)
     soldier_armor: SkinChoice,
     soldier_helmet: SkinChoice,
-    skin_filter: String,
+    armor_filter: String,
+    helmet_filter: String,
     /// listes d'armures et de casques pour (faction, sexe, classe)
     skin_lists: Option<((usize, usize, usize), Vec<String>, Vec<String>)>,
     /// mêmes listes pour le soldat sélectionné (inspecteur)
@@ -690,7 +691,11 @@ enum TlBarDrag {
 /// Les fichiers du jeu nomment les robots NSO « Common » (Armor_Common_Male_Skins_*,
 /// Helmet_Common_Male_*) : on ajoute ces mots-clés pour la recherche.
 fn search_text(name: &str) -> String {
-    let l = name.to_ascii_lowercase();
+    let l = match skins::game_name(name) {
+        // armures et casques : cherchables aussi par leur nom dans le jeu
+        Some(g) => format!("{name} {g}").to_ascii_lowercase(),
+        None => name.to_ascii_lowercase(),
+    };
     if (l.starts_with("armor_common_male") || l.starts_with("helmet_common_male")) && l.contains("max") {
         // le MAX NSO s'appelle Defector dans le jeu, « Common_MAX » dans ses fichiers
         format!("{l} nso robot defector")
@@ -765,13 +770,16 @@ fn skin_combo(
             pick_value(ui, choice, SkinChoice::None, n);
         }
         ui.separator();
-        ui.add(egui::TextEdit::singleline(filter).hint_text(tr!("Filtrer (ex : auraxium, PS, look010)…", "Filter (e.g. auraxium, PS, look010)…")));
-        let words: Vec<String> = filter.to_ascii_lowercase().split_whitespace().map(String::from).collect();
-        egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+        ui.add(egui::TextEdit::singleline(filter).hint_text(tr!("Filtrer (ex : drakon, skull, look010)…", "Filter (e.g. drakon, skull, look010)…")));
+        let words: Vec<String> = filter.to_lowercase().split_whitespace().map(String::from).collect();
+        // hauteur fixe : une liste réduite par le filtre ne pourrait plus se ragrandir
+        egui::ScrollArea::vertical().max_height(320.0).auto_shrink([true, false]).show(ui, |ui| {
             for n in list {
-                let l = n.to_ascii_lowercase();
+                let shown = skins::display_name(n);
+                // le filtre porte sur le nom du jeu et sur celui du fichier
+                let l = format!("{shown} {n}").to_lowercase();
                 if words.iter().all(|w| l.contains(w.as_str())) {
-                    let r = pick_value(ui, choice, SkinChoice::Named(n.clone()), skins::display_name(n));
+                    let r = pick_value(ui, choice, SkinChoice::Named(n.clone()), shown);
                     preview.attach(r, n, preview_tex);
                 }
             }
@@ -849,7 +857,8 @@ impl StudioApp {
             soldier_head: 0,
             soldier_armor: SkinChoice::Default,
             soldier_helmet: SkinChoice::Default,
-            skin_filter: String::new(),
+            armor_filter: String::new(),
+            helmet_filter: String::new(),
             skin_lists: None,
             insp_skin_lists: None,
             pending: HashMap::new(),
@@ -1121,10 +1130,10 @@ impl StudioApp {
             ui.label(tr!("Armure", "Armor"));
             let none = if kind.0 == "NSO" { tr!("Aucune (corps nu)", "None (bare body)") } else { tr!("Aucune (tenue de base)", "None (base outfit)") };
             let tex = self.renderer.preview_tex;
-            skin_combo(ui, ("insp_armure", root), &mut armor, &armors, &mut self.skin_filter, None, Some(none), &mut self.asset_preview, tex);
+            skin_combo(ui, ("insp_armure", root), &mut armor, &armors, &mut self.armor_filter, None, Some(none), &mut self.asset_preview, tex);
             ui.end_row();
             ui.label(tr!("Casque", "Helmet"));
-            skin_combo(ui, ("insp_casque", root), &mut helmet, &helmets, &mut self.skin_filter, None, Some(tr!("Aucun casque", "No helmet")), &mut self.asset_preview, tex);
+            skin_combo(ui, ("insp_casque", root), &mut helmet, &helmets, &mut self.helmet_filter, None, Some(tr!("Aucun casque", "No helmet")), &mut self.asset_preview, tex);
             ui.end_row();
         });
         ui.horizontal(|ui| {
@@ -4234,7 +4243,7 @@ impl StudioApp {
                     "skin_armure",
                     &mut self.soldier_armor,
                     &armors,
-                    &mut self.skin_filter,
+                    &mut self.armor_filter,
                     Some(armor_default),
                     armor_none,
                     &mut self.asset_preview,
@@ -4247,8 +4256,8 @@ impl StudioApp {
                     "skin_casque",
                     &mut self.soldier_helmet,
                     &helmets,
-                    &mut self.skin_filter,
-                    Some(tr!("Par défaut (Look001)", "Default (Look001)")),
+                    &mut self.helmet_filter,
+                    Some(tr!("Par défaut (casque standard)", "Default (standard helmet)")),
                     Some(tr!("Aucun casque", "No helmet")),
                     &mut self.asset_preview,
                     tex,
@@ -4318,7 +4327,11 @@ impl StudioApp {
         egui::ScrollArea::vertical().auto_shrink(false).show_rows(ui, row_h, self.filtered.len(), |ui, range| {
             for i in range {
                 let name = &self.filtered[i];
-                let r = ui.selectable_label(false, name);
+                // armures et casques : nom du jeu, puis fichier
+                let r = match skins::game_name(name) {
+                    Some(g) => ui.selectable_label(false, format!("{g}  —  {name}")),
+                    None => ui.selectable_label(false, name),
+                };
                 let r = self.asset_preview.attach(r, name, preview_tex);
                 if r.double_clicked() {
                     add = Some((name.clone(), None));

@@ -65,6 +65,7 @@ impl Loader {
                 total.store(gd.index.len(), Ordering::Relaxed);
                 progress.store(0, Ordering::Relaxed);
                 gd.load_namelist(&forgelight::default_namelist_path(), &progress)?;
+                crate::skins::load_names(&gd);
                 Ok(gd)
             })();
             busy.fetch_sub(1, Ordering::Relaxed);
