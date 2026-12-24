@@ -7,6 +7,7 @@ mod help_ui;
 mod impacts_ui;
 mod markers;
 mod shots_ui;
+mod travel_ui;
 mod update_ui;
 
 use crate::anim::{CamKey, Interp, Key, Track};
@@ -87,11 +88,13 @@ struct GroundSettings {
     walk: bool,
     /// allure de la marche (clips « Male_<allure>_WalkNorth... » du jeu)
     walk_style: String,
+    /// un personnage déplacé trop loin arrive plus tard, à la vitesse d'un sprint
+    limit_speed: bool,
 }
 
 impl Default for GroundSettings {
     fn default() -> Self {
-        Self { follow: true, max_slope: crate::relief::DEFAULT_MAX_SLOPE, walk: true, walk_style: "Rifle".into() }
+        Self { follow: true, max_slope: crate::relief::DEFAULT_MAX_SLOPE, walk: true, walk_style: "Rifle".into(), limit_speed: false }
     }
 }
 
@@ -3240,8 +3243,9 @@ impl StudioApp {
         }
         // déplacements : par où passe chaque personnage
         for (id, t) in &self.travel {
+            let soldier_fps = self.scene.actor(*id).filter(|a| a.is_soldier()).map(|_| self.fps);
             for leg in &t.legs {
-                crate::travel::draw(&mut l, leg, self.frame, view.eye, self.sel_actor == Some(*id));
+                crate::travel::draw(&mut l, leg, self.frame, view.eye, self.sel_actor == Some(*id), soldier_fps);
             }
         }
         // squelettes
@@ -3697,6 +3701,9 @@ impl StudioApp {
             if matches!(self.drag, Some(DragKind::MoveGround { .. })) {
                 self.face_travel();
             }
+            if matches!(self.drag, Some(DragKind::MoveGround { .. } | DragKind::TranslateAxis(_) | DragKind::TranslateFree)) {
+                self.limit_speed();
+            }
             self.drag = None;
             self.ground_blocked = None;
             self.editing = false;
@@ -3876,6 +3883,7 @@ impl StudioApp {
             }
         }
 
+        self.travel_label(ui.ctx(), rect, &vp);
         self.scene_menu_ui(ui.ctx());
 
         // ---- choix de la caméra (au-dessus de la vue, ajouté en dernier pour recevoir les clics)

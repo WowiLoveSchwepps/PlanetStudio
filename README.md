@@ -211,6 +211,11 @@ publishes the archive and its checksum.
     ground from A to B, with chevrons in the direction of travel, a small circle at the start and
     a double circle at the destination. It climbs steps as the character does, fades where it has
     already been and follows B while it is dragged. It never appears in the shot, photos or videos.
+  - **Travel time**: a label at B gives the distance, the time and the average speed. Above the
+    game's sprint (6.5 m/s), the path turns red and the label suggests how long it would take, with
+    buttons to arrive at a walk (2 m/s), a run (4 m/s) or a sprint: the arrival key is delayed, and
+    the character's later keys (bones and attached parts included) shift by the same amount. "Limit
+    the characters' speed" (off by default) does it by itself when a character is dropped too far.
 - <a id="pose-copy-paste"></a>**Pose copy-paste**: `Ctrl+C` copies the pose of the selected
   character, `Ctrl+V` pastes it on another character at the current frame (`Ctrl+Shift+V`:
   mirrored left / right). The same commands are in the Edit menu, in the inspector and in the

@@ -6,6 +6,7 @@
 use crate::anim::{Interp, Track};
 use crate::relief::Footing;
 use crate::render::Lines;
+use crate::scene::Scene;
 use glam::Vec3;
 use std::sync::Arc;
 
@@ -21,6 +22,44 @@ const LIFT: f32 = 0.03;
 const CHEVRON_EVERY: f32 = 1.0;
 const CHEVRON: f32 = 0.14;
 
+/// Vitesse (m/s) des cycles de sprint du jeu : au-delà, un soldat va trop vite.
+pub const SPRINT: f32 = 6.5;
+/// Allures d'un soldat : vitesse (m/s) des cycles du jeu, libellés.
+pub const PACES: [(f32, &str, &str); 3] = [(2.0, "Marche", "Walk"), (4.0, "Course", "Run"), (SPRINT, "Sprint", "Sprint")];
+/// Dépassement toléré : les clés tombent sur des images entières.
+const TOLERANCE: f32 = 1.02;
+
+/// Le chemin d'une clé à la suivante.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Step {
+    pub from: i32,
+    pub to: i32,
+    /// distance parcourue à l'horizontale, virages compris (m)
+    pub length: f32,
+    /// arrivée (pieds)
+    pub end: Vec3,
+}
+
+impl Step {
+    pub fn seconds(&self, fps: f32) -> f32 {
+        (self.to - self.from) as f32 / fps.max(0.1)
+    }
+
+    /// Vitesse moyenne (m/s).
+    pub fn speed(&self, fps: f32) -> f32 {
+        self.length / self.seconds(fps).max(1e-4)
+    }
+
+    /// Assez long pour compter (une animation enregistrée image par image n'a que des petits pas).
+    pub fn is_travel(&self) -> bool {
+        self.length >= MIN_TRAVEL
+    }
+
+    pub fn too_fast(&self, fps: f32) -> bool {
+        self.is_travel() && self.speed(fps) > SPRINT * TOLERANCE
+    }
+}
+
 /// Un trajet d'une traite, d'un arrêt au suivant.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Leg {
@@ -28,6 +67,8 @@ pub struct Leg {
     pub points: Vec<(f32, Vec3)>,
     /// clés traversées sans s'arrêter, entre deux trajets d'au moins [`MIN_TRAVEL`]
     pub via: Vec<Vec3>,
+    /// de clé en clé
+    pub steps: Vec<Step>,
 }
 
 fn horizontal(v: Vec3) -> f32 {
@@ -38,10 +79,11 @@ fn horizontal(v: Vec3) -> f32 {
 /// endroit à l'autre sans parcourir le chemin) aussi.
 pub fn legs(track: &Track, ground: Option<&Footing>) -> Vec<Leg> {
     let mut out = Vec::new();
-    let mut cur = Leg { points: Vec::new(), via: Vec::new() };
+    let empty = || Leg { points: Vec::new(), via: Vec::new(), steps: Vec::new() };
+    let mut cur = empty();
     let mut finish = |leg: &mut Leg| {
-        let leg = std::mem::replace(leg, Leg { points: Vec::new(), via: Vec::new() });
-        let len: f32 = leg.points.windows(2).map(|w| horizontal(w[1].1 - w[0].1)).sum();
+        let leg = std::mem::replace(leg, empty());
+        let len: f32 = leg.steps.iter().map(|s| s.length).sum();
         if len >= MIN_TRAVEL {
             out.push(leg);
         }
@@ -61,7 +103,10 @@ pub fn legs(track: &Track, ground: Option<&Footing>) -> Vec<Leg> {
         prev_len = len;
         let end = b.frame as f32;
         let points = &mut cur.points;
+        let (mut length, mut last) = (0.0, None::<Vec3>);
         let mut push = |f: f32, p: Vec3| {
+            length += last.map_or(0.0, |q| horizontal(p - q));
+            last = Some(p);
             if f >= end || points.last().is_none_or(|(_, q)| q.distance(p) >= SPACING) {
                 points.push((f, p));
             }
@@ -75,9 +120,77 @@ pub fn legs(track: &Track, ground: Option<&Footing>) -> Vec<Leg> {
                 }
             }
         }
+        cur.steps.push(Step { from: a.frame, to: b.frame, length, end: last.unwrap_or(pb) });
     }
     finish(&mut cur);
     out
+}
+
+/// Changement de durée d'un trajet : l'arrivée passe de l'image `old` à l'image `to`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Retime {
+    pub from: i32,
+    pub old: i32,
+    pub to: i32,
+}
+
+impl Retime {
+    /// Nouvelle place d'une image : la même jusqu'au départ, à la même part du trajet pendant,
+    /// décalée d'autant après l'arrivée.
+    pub fn map(&self, f: i32) -> i32 {
+        if f <= self.from {
+            f
+        } else if f >= self.old {
+            f + self.to - self.old
+        } else {
+            let part = (f - self.from) as f32 / (self.old - self.from) as f32;
+            self.from + (part * (self.to - self.from) as f32).round() as i32
+        }
+    }
+
+    fn apply(&self, track: &mut Track) {
+        for k in &mut track.keys {
+            let during = k.frame > self.from && k.frame < self.old;
+            k.frame = self.map(k.frame);
+            if during {
+                k.frame = k.frame.clamp(self.from, self.to - 1);
+            }
+        }
+        // trajet raccourci : deux clés peuvent tomber sur la même image, la première reste
+        track.keys.dedup_by_key(|k| k.frame);
+    }
+}
+
+/// Donne au personnage `id` la vitesse moyenne `speed` (m/s) sur le trajet qui arrive à l'image
+/// `to` : l'arrivée change d'image, et ses clés suivantes (racine, os, pièces et armes attachées)
+/// se décalent d'autant. `None` si aucun trajet n'arrive à cette image.
+pub fn set_pace(scene: &mut Scene, id: u64, to: i32, speed: f32, fps: f32) -> Option<Retime> {
+    // lui et tout ce qu'il porte
+    let mut ids = vec![id];
+    let mut i = 0;
+    while i < ids.len() {
+        let more: Vec<u64> = scene.actors.iter().filter(|a| a.attachment.as_ref().is_some_and(|t| t.parent() == ids[i])).map(|a| a.id).collect();
+        ids.extend(more.into_iter().filter(|m| !ids.contains(m)).collect::<Vec<_>>());
+        i += 1;
+    }
+    let mut done = None::<Retime>;
+    // la courbe entre les clés dépend de leurs images : sa longueur change un peu avec la durée
+    for _ in 0..4 {
+        let old = done.map_or(to, |r| r.to);
+        let legs = legs(&scene.actor(id)?.anim.root, scene.ground.as_ref());
+        let Some(step) = legs.iter().flat_map(|l| &l.steps).find(|s| s.to == old) else { break };
+        let frames = (step.length / speed * fps - 1e-3).ceil().max(1.0) as i32;
+        let r = Retime { from: step.from, old, to: step.from + frames };
+        done = Some(Retime { old: to, ..r });
+        if r.to == old {
+            break;
+        }
+        for a in scene.actors.iter_mut().filter(|a| ids.contains(&a.id)) {
+            r.apply(&mut a.anim.root);
+            a.anim.bones.iter_mut().for_each(|t| r.apply(t));
+        }
+    }
+    done
 }
 
 /// Trajets d'un acteur, recalculés seulement quand ses clés ou le sol changent.
@@ -104,20 +217,25 @@ impl Cached {
 
 /// Dessine un trajet : la ligne (estompée là où il est déjà passé à l'image `frame`), des
 /// chevrons dans le sens de la marche, un petit cercle au départ et aux étapes, un double cercle
-/// à l'arrivée. Derrière le décor, il se devine encore.
-pub fn draw(l: &mut Lines, leg: &Leg, frame: f32, eye: Vec3, selected: bool) {
+/// à l'arrivée. Derrière le décor, il se devine encore. En rouge là où un soldat irait plus vite
+/// qu'un sprint (`soldier_fps` : images par seconde, `None` pour un véhicule).
+pub fn draw(l: &mut Lines, leg: &Leg, frame: f32, eye: Vec3, selected: bool, soldier_fps: Option<f32>) {
     let alpha = if selected { 1.0 } else { 0.5 };
-    let color = |a: f32| [1.0, 0.6, 0.15, a * alpha];
+    let too_fast = |s: Option<&Step>| soldier_fps.zip(s).is_some_and(|(fps, s)| s.too_fast(fps));
+    let color = |a: f32, fast: bool| if fast { [1.0, 0.2, 0.15, a * alpha] } else { [1.0, 0.6, 0.15, a * alpha] };
     let up = Vec3::Y * LIFT;
-    let mut stroke = |a: Vec3, b: Vec3, k: f32| {
-        l.line(a, b, color(k), false);
-        l.line(a, b, color(k * 0.3), true);
+    let mut stroke = |a: Vec3, b: Vec3, k: f32, fast: bool| {
+        l.line(a, b, color(k, fast), false);
+        l.line(a, b, color(k * 0.3, fast), true);
     };
+    let mut steps = leg.steps.iter().peekable();
     let mut next = CHEVRON_EVERY * 0.5;
     let mut done = 0.0;
     for w in leg.points.windows(2) {
         let ((_, a), (f, b)) = (w[0], w[1]);
         let k = if f <= frame { 0.4 } else { 1.0 };
+        while steps.next_if(|s| (s.to as f32) < f).is_some() {}
+        let fast = too_fast(steps.peek().copied());
         let (a, b) = (a + up, b + up);
         let d = b - a;
         let flat = Vec3::new(d.x, 0.0, d.z).normalize_or_zero();
@@ -125,13 +243,13 @@ pub fn draw(l: &mut Lines, leg: &Leg, frame: f32, eye: Vec3, selected: bool) {
         // trois lignes côte à côte : un trait plus épais, d'à peu près la même largeur à l'écran
         let px = eye.distance(a) * 0.0012;
         for s in [-px, 0.0, px] {
-            stroke(a + side * s, b + side * s, k);
+            stroke(a + side * s, b + side * s, k, fast);
         }
         let len = d.length();
         while next <= done + len {
             let tip = a + d * ((next - done) / len);
             for s in [side, -side] {
-                stroke(tip, tip - flat * CHEVRON + s * CHEVRON * 0.7, k);
+                stroke(tip, tip - flat * CHEVRON + s * CHEVRON * 0.7, k, fast);
             }
             next += CHEVRON_EVERY;
         }
@@ -139,10 +257,10 @@ pub fn draw(l: &mut Lines, leg: &Leg, frame: f32, eye: Vec3, selected: bool) {
     }
     let (Some((_, start)), Some((_, end))) = (leg.points.first(), leg.points.last()) else { return };
     for p in leg.via.iter().chain([start]) {
-        l.circle(*p + up, Vec3::Y, 0.12, color(0.9));
+        l.circle(*p + up, Vec3::Y, 0.12, color(0.9, false));
     }
     for r in [0.12, 0.25] {
-        l.circle(*end + up, Vec3::Y, r, color(1.0));
+        l.circle(*end + up, Vec3::Y, r, color(1.0, too_fast(leg.steps.last())));
     }
 }
 
@@ -193,6 +311,76 @@ mod tests {
         let l = legs(&track(&keys), None);
         assert_eq!(l.len(), 1);
         assert!(l[0].via.is_empty());
+    }
+
+    fn model() -> Arc<forgelight::Model> {
+        Arc::new(forgelight::Model {
+            name: String::new(),
+            meshes: Vec::new(),
+            skeleton: Default::default(),
+            bounds_min: Vec3::ZERO,
+            bounds_max: Vec3::ONE,
+            warnings: Vec::new(),
+            equip_slot: None,
+            covered_slots: Vec::new(),
+            effects: Vec::new(),
+        })
+    }
+
+    fn walker(keys: &[(i32, [f32; 3])]) -> (Scene, u64) {
+        let mut scene = Scene::default();
+        let id = scene.add("soldat.adr", model());
+        scene.actor_mut(id).unwrap().anim.root = track(keys);
+        (scene, id)
+    }
+
+    fn frames(t: &Track) -> Vec<i32> {
+        t.keys.iter().map(|k| k.frame).collect()
+    }
+
+    /// 30 m en 2 s : trop rapide ; ramené au sprint, il arrive en 4,6 s et la suite se décale
+    /// d'autant, pas ce qui précède ni les autres personnages.
+    #[test]
+    fn slows_down_to_a_sprint() {
+        let b = [30.0, 0.0, 0.0];
+        let (mut scene, id) = walker(&[(0, [0.0; 3]), (30, [0.0; 3]), (90, b), (120, b)]);
+        let other = scene.add("autre.adr", model());
+        scene.actor_mut(other).unwrap().anim.root = track(&[(0, [0.0; 3]), (100, b)]);
+        // l'arme qu'il porte suit
+        let weapon = scene.add("arme.adr", model());
+        let w = scene.actor_mut(weapon).unwrap();
+        w.attachment = Some(crate::scene::Attachment::BoneMerge { parent: id });
+        w.anim.root = track(&[(90, [0.0; 3])]);
+        // un os : une clé à mi-chemin, une après l'arrivée
+        scene.actor_mut(id).unwrap().anim.bones = vec![track(&[(10, [0.0; 3]), (60, [0.0; 3]), (110, [0.0; 3])])];
+        let step = legs(&scene.actor(id).unwrap().anim.root, None)[0].steps[0];
+        assert!((step.length - 30.0).abs() < 1e-2 && (step.speed(30.0) - 15.0).abs() < 0.01 && step.too_fast(30.0));
+        let r = set_pace(&mut scene, id, 90, SPRINT, 30.0).unwrap();
+        let frames_needed = (30.0f32 / 6.5 * 30.0).ceil() as i32;
+        assert_eq!(r, Retime { from: 30, old: 90, to: 30 + frames_needed });
+        let a = scene.actor(id).unwrap();
+        assert_eq!(frames(&a.anim.root), [0, 30, r.to, r.to + 30]);
+        assert_eq!(frames(&a.anim.bones[0]), [10, r.map(60), r.to + 20]);
+        assert_eq!(r.map(60), 30 + (frames_needed as f32 / 2.0).round() as i32);
+        assert_eq!(frames(&scene.actor(weapon).unwrap().anim.root), [r.to]);
+        assert_eq!(frames(&scene.actor(other).unwrap().anim.root), [0, 100]);
+        assert!(!legs(&a.anim.root, None)[0].steps[0].too_fast(30.0));
+        // rien n'arrive à cette image
+        assert!(set_pace(&mut scene, id, 7, SPRINT, 30.0).is_none());
+    }
+
+    /// Trajet courbe par trois points : chaque tronçon finit sous le sprint malgré la courbe qui
+    /// change avec les images ; raccourcir garde les clés dans l'ordre.
+    #[test]
+    fn curved_path_ends_under_the_limit() {
+        let (mut scene, id) = walker(&[(0, [0.0; 3]), (20, [12.0, 0.0, 9.0]), (40, [20.0, 0.0, -9.0])]);
+        let r = set_pace(&mut scene, id, 20, SPRINT, 30.0).unwrap();
+        set_pace(&mut scene, id, 20 + r.to, SPRINT, 30.0).unwrap();
+        let steps = |s: &Scene| legs(&s.actor(id).unwrap().anim.root, None)[0].steps.clone();
+        assert!(steps(&scene).iter().all(|s| s.speed(30.0) < SPRINT * 1.1), "{:?}", steps(&scene));
+        let mut t = track(&[(0, [0.0; 3]), (1, [0.0; 3]), (2, [0.0; 3]), (9, [0.0; 3]), (10, [0.0; 3]), (15, [0.0; 3])]);
+        Retime { from: 0, old: 10, to: 2 }.apply(&mut t);
+        assert_eq!(frames(&t), [0, 1, 2, 7]);
     }
 
     /// Sur une marche de 25 cm : le tracé suit le sol, comme les pieds, pas la ligne droite.

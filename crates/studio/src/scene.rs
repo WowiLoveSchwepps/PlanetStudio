@@ -101,6 +101,11 @@ impl Actor {
         self.model.skeleton.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
     }
 
+    /// Un personnage (squelette de soldat), pas un véhicule ni un objet.
+    pub fn is_soldier(&self) -> bool {
+        self.bone_index("SPINELOWER").is_some()
+    }
+
     /// Évalue la pose locale à une image.
     pub fn evaluate_local(&mut self, frame: f32) {
         self.root_pose = self.anim.root.sample(frame).unwrap_or(self.anim.root_static);

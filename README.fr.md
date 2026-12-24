@@ -217,6 +217,12 @@ son empreinte.
     cercle au départ et un double cercle à l'arrivée. Il monte les marches comme le personnage,
     s'estompe là où il est déjà passé et suit B pendant qu'on le glisse. Il n'apparaît jamais dans
     la prise, les photos ni les vidéos.
+  - **Durée du trajet** : une étiquette en B donne la distance, la durée et la vitesse moyenne.
+    Au-delà du sprint du jeu (6,5 m/s), le tracé passe au rouge et l'étiquette propose la durée
+    qu'il faudrait, avec des boutons pour arriver en marchant (2 m/s), en courant (4 m/s) ou en
+    sprint : la clé d'arrivée est repoussée, et les clés suivantes du personnage (os et pièces
+    attachées compris) d'autant. « Limiter la vitesse des personnages » (désactivé par défaut) le
+    fait tout seul quand on lâche un personnage trop loin.
 - <a id="copier-coller-de-pose"></a>**Copier-coller de pose** : `Ctrl+C` copie la pose du personnage sélectionné, `Ctrl+V` la colle sur
   un autre personnage à l'image courante (`Ctrl+Maj+V` : en miroir gauche / droite). Les mêmes
   commandes sont dans le menu Édition, dans l'inspecteur et au clic droit sur un personnage de la
