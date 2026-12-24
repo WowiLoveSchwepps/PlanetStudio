@@ -14,6 +14,8 @@
 //! Le bassin (Hips → COG) garde en plus son déplacement, mis à l'échelle de la longueur des
 //! jambes. Le résultat est un `DecodedClip` ordinaire : mélange, masques et cuisson en clés
 //! fonctionnent comme pour les clips du jeu.
+//!
+//! Trois conventions de noms sont reconnues : Mixamo, Unreal et Motifect (voir `src_find`).
 
 use crate::clips::DecodedClip;
 use anyhow::{bail, Result};
@@ -69,11 +71,50 @@ fn short_name(n: &str) -> &str {
     n
 }
 
+/// Squelette des packs Motifect (Spine1, Chest, Neck1, LeftLeg, LeftShin…). Il se reconnaît à son
+/// tibia « LeftShin » : « LeftLeg » y est la cuisse, alors que c'est le tibia chez Mixamo.
+fn is_motifect(anim: &FbxAnimation) -> bool {
+    let has = |n: &str| anim.names.iter().any(|x| short_name(x).eq_ignore_ascii_case(n));
+    has("LeftShin") && has("LeftLeg") && !has("LeftUpLeg")
+}
+
+/// Nom Motifect de l'os Mixamo `canon`.
+fn motifect_name(canon: &str) -> String {
+    let split = |side: &'static str| canon.strip_prefix(side).map(|r| (side, r));
+    let (side, rest) = split("Left").or_else(|| split("Right")).unwrap_or(("", canon));
+    // doigts : l'os 1 est le métacarpien, la première phalange est donc l'os 2 (sauf le pouce,
+    // qui n'en a pas de plus) ; le bout s'appelle « End »
+    if let Some(fk) = rest.strip_prefix("Hand").filter(|s| !s.is_empty()) {
+        let (finger, k) = fk.split_at(fk.len() - 1);
+        return match k.parse::<usize>() {
+            Ok(4) => format!("{side}Hand{finger}End"),
+            Ok(k) if finger != "Thumb" => format!("{side}Hand{finger}{}", k + 1),
+            _ => canon.to_string(),
+        };
+    }
+    let name = match rest {
+        "Spine" => "Spine1",
+        "Spine1" => "Spine2",
+        "Spine2" => "Chest",
+        "Neck" => "Neck1",
+        "HeadTop_End" => "HeadEnd",
+        "UpLeg" => "Leg",
+        "Leg" => "Shin",
+        "Toe_End" => "ToeEnd",
+        r => r,
+    };
+    format!("{side}{name}")
+}
+
 /// Cherche dans le FBX l'os Mixamo `canon` (« LeftForeArm », « RightHandIndex2 »…), sous son nom
-/// Mixamo ou sous son nom dans la convention Unreal (pelvis, spine_01, thigh_l, upperarm_r,
-/// index_01_l…), courante dans les modèles Sketchfab et les exports Blender.
+/// Mixamo, sous son nom Motifect, ou sous son nom dans la convention Unreal (pelvis, spine_01,
+/// thigh_l, upperarm_r, index_01_l…), courante dans les modèles Sketchfab et les exports Blender.
 fn src_find(anim: &FbxAnimation, canon: &str) -> Option<usize> {
     let by = |n: &str| anim.names.iter().position(|x| short_name(x).eq_ignore_ascii_case(n));
+    // avant les noms Mixamo : « LeftLeg » existe dans les deux, pour deux os différents
+    if is_motifect(anim) {
+        return by(&motifect_name(canon));
+    }
     if let Some(i) = by(canon) {
         return Some(i);
     }
@@ -190,13 +231,13 @@ pub fn retarget(anim: &FbxAnimation, sk: &Skeleton, name: &str) -> Result<Decode
     let find = |dst_name: &str| pairs.iter().find(|p| sk.bones[p.dst].name.eq_ignore_ascii_case(dst_name));
     let (Some(hips), Some(lhip), Some(rhip), Some(neck)) = (find("COG"), find("L_HIP"), find("R_HIP"), find("NECK")) else {
         bail!(tr!(
-            "squelette non reconnu : il faut un squelette Mixamo (Hips, Spine, LeftUpLeg, Neck…) ou Unreal (pelvis, thigh_l, neck_01…) et un soldat",
-            "unrecognized skeleton: a Mixamo (Hips, Spine, LeftUpLeg, Neck…) or Unreal (pelvis, thigh_l, neck_01…) skeleton and a soldier are needed"
+            "squelette non reconnu : il faut un squelette Mixamo (Hips, Spine, LeftUpLeg, Neck…), Unreal (pelvis, thigh_l, neck_01…) ou Motifect (Hips, Chest, LeftShin, Neck1…) et un soldat",
+            "unrecognized skeleton: a Mixamo (Hips, Spine, LeftUpLeg, Neck…), Unreal (pelvis, thigh_l, neck_01…) or Motifect (Hips, Chest, LeftShin, Neck1…) skeleton and a soldier are needed"
         ));
     };
     let animated = pairs.iter().filter(|p| !p.end).count();
     if animated < 10 {
-        bail!("{}", trf!("trop peu d'os reconnus ({animated}) : ce FBX n'utilise ni les noms Mixamo ni les noms Unreal", "too few recognized bones ({animated}): this FBX uses neither Mixamo nor Unreal names"));
+        bail!("{}", trf!("trop peu d'os reconnus ({animated}) : ce FBX n'utilise ni les noms Mixamo, ni les noms Unreal, ni les noms Motifect", "too few recognized bones ({animated}): this FBX uses neither Mixamo, Unreal nor Motifect names"));
     }
 
     // ---- repères des deux squelettes au repos
@@ -283,7 +324,15 @@ pub fn retarget(anim: &FbxAnimation, sk: &Skeleton, name: &str) -> Result<Decode
         src_of[p.dst] = Some(p.src);
     }
     let order = sk.eval_order();
-    let hips_rest = src_pos(hips.src);
+    let mut hips_rest = src_pos(hips.src);
+    if is_motifect(anim) {
+        // au repos, le bassin est à l'origine et les pieds sous le sol, alors que l'animation est à
+        // la bonne hauteur : on remonte le repos pour que l'os le plus bas touche le sol
+        let up = src_pos(neck.src) - hips_rest;
+        let axis = if up.y.abs() >= up.z.abs() { Vec3::Y * up.y.signum() } else { Vec3::Z * up.z.signum() };
+        let lowest = anim.rest_world.iter().map(|w| w.w_axis.truncate().dot(axis)).fold(f32::INFINITY, f32::min);
+        hips_rest -= axis * lowest;
+    }
     let cog_rest = dst_pos(hips.dst);
     // os écrits dans le clip : ceux qui sont associés (plus le COG pour la translation)
     let written: Vec<usize> = (0..sk.bones.len()).filter(|&b| src_of[b].is_some()).collect();
@@ -334,4 +383,147 @@ pub fn retarget(anim: &FbxAnimation, sk: &Skeleton, name: &str) -> Result<Decode
         frames,
         trajectory: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forgelight::skeleton::Bone;
+    use forgelight::Transform;
+
+    /// Os d'un personnage simplifié debout, bassin à 1 m : (nom Mixamo, nom Motifect, nom Unreal,
+    /// parent, position en cm). Les métacarpiens n'existent que chez Motifect.
+    type Row = (&'static str, &'static str, &'static str, &'static str, [f32; 3]);
+    fn body() -> Vec<Row> {
+        vec![
+            ("Hips", "Hips", "pelvis", "", [0.0, 100.0, 0.0]),
+            ("Spine", "Spine1", "spine_01", "Hips", [0.0, 105.0, 0.0]),
+            ("Spine1", "Spine2", "spine_02", "Spine", [0.0, 112.0, 0.0]),
+            ("Spine2", "Chest", "spine_03", "Spine1", [0.0, 120.0, 0.0]),
+            ("Neck", "Neck1", "neck_01", "Spine2", [0.0, 146.0, 0.0]),
+            ("Head", "Head", "head", "Neck", [0.0, 160.0, 2.0]),
+            ("LeftShoulder", "LeftShoulder", "clavicle_l", "Spine2", [2.0, 143.0, 4.0]),
+            ("LeftArm", "LeftArm", "upperarm_l", "LeftShoulder", [17.0, 143.0, 0.0]),
+            ("LeftForeArm", "LeftForeArm", "lowerarm_l", "LeftArm", [45.0, 143.0, 0.0]),
+            ("LeftHand", "LeftHand", "hand_l", "LeftForeArm", [72.0, 143.0, 0.0]),
+            ("RightShoulder", "RightShoulder", "clavicle_r", "Spine2", [-2.0, 143.0, 4.0]),
+            ("RightArm", "RightArm", "upperarm_r", "RightShoulder", [-17.0, 143.0, 0.0]),
+            ("RightForeArm", "RightForeArm", "lowerarm_r", "RightArm", [-45.0, 143.0, 0.0]),
+            ("RightHand", "RightHand", "hand_r", "RightForeArm", [-72.0, 143.0, 0.0]),
+            ("LeftUpLeg", "LeftLeg", "thigh_l", "Hips", [10.0, 92.0, 2.0]),
+            ("LeftLeg", "LeftShin", "calf_l", "LeftUpLeg", [10.0, 49.0, 2.0]),
+            ("LeftFoot", "LeftFoot", "foot_l", "LeftLeg", [10.0, 7.0, -2.0]),
+            ("LeftToeBase", "LeftToeBase", "ball_l", "LeftFoot", [10.0, 0.0, 12.0]),
+            ("RightUpLeg", "RightLeg", "thigh_r", "Hips", [-10.0, 92.0, 2.0]),
+            ("RightLeg", "RightShin", "calf_r", "RightUpLeg", [-10.0, 49.0, 2.0]),
+            ("RightFoot", "RightFoot", "foot_r", "RightLeg", [-10.0, 7.0, -2.0]),
+            ("RightToeBase", "RightToeBase", "ball_r", "RightFoot", [-10.0, 0.0, 12.0]),
+        ]
+    }
+
+    /// Deux images : debout, puis bassin baissé et avancé avec la cuisse gauche levée.
+    /// `rest_drop` abaisse la pose de repos (Motifect : bassin à l'origine).
+    fn source(name: fn(&Row) -> &'static str, rest_drop: f32) -> FbxAnimation {
+        let rows = body();
+        let parents: Vec<Option<usize>> = rows.iter().map(|r| rows.iter().position(|p| p.0 == r.3)).collect();
+        let at = |i: usize| Vec3::from(rows[i].4);
+        let pose = |move_hips: Vec3, thigh: Quat| -> Vec<Mat4> {
+            let mut w: Vec<Mat4> = Vec::new();
+            for (i, r) in rows.iter().enumerate() {
+                let m = match parents[i] {
+                    None => Mat4::from_translation(at(i) + move_hips),
+                    Some(p) => {
+                        let rot = if r.0 == "LeftUpLeg" { thigh } else { Quat::IDENTITY };
+                        w[p] * Mat4::from_rotation_translation(rot, at(i) - at(p))
+                    }
+                };
+                w.push(m);
+            }
+            w
+        };
+        let rest_world = pose(Vec3::new(0.0, -rest_drop, 0.0), Quat::IDENTITY);
+        let frames = vec![pose(Vec3::ZERO, Quat::IDENTITY), pose(Vec3::new(0.0, -20.0, 50.0), Quat::from_rotation_x(-0.8))];
+        FbxAnimation {
+            take: "test".into(),
+            names: rows.iter().map(|r| name(r).to_string()).collect(),
+            parents,
+            rest_world,
+            fps: 30.0,
+            frames,
+        }
+    }
+
+    /// Soldat aux mêmes proportions, en mètres.
+    fn soldier() -> Skeleton {
+        let rows = body();
+        let target = |n: &str| BONE_MAP.iter().find(|(a, _)| *a == n).unwrap().1;
+        let bones = rows
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let parent = rows.iter().position(|p| p.0 == r.3);
+                let at = |k: usize| Vec3::from(rows[k].4) * 0.01;
+                let bind_world = Mat4::from_translation(at(i));
+                let local = at(i) - parent.map(at).unwrap_or(Vec3::ZERO);
+                Bone {
+                    name: target(r.0).into(),
+                    hash: i as u32,
+                    parent,
+                    inverse_bind: bind_world.inverse(),
+                    bind_world,
+                    rest_local: Transform { translation: local, ..Transform::IDENTITY },
+                }
+            })
+            .collect();
+        Skeleton { bones }
+    }
+
+    fn same(a: &DecodedClip, b: &DecodedClip) {
+        assert_eq!(a.bone_hashes, b.bone_hashes);
+        assert_eq!(a.frames.len(), b.frames.len());
+        for (fa, fb) in a.frames.iter().zip(&b.frames) {
+            for ((ra, ta), (rb, tb)) in fa.iter().zip(fb) {
+                assert!(ra.dot(*rb).abs() > 0.9999, "{ra} / {rb}");
+                assert!(ta.distance(*tb) < 1e-4, "{ta} / {tb}");
+            }
+        }
+    }
+
+    /// Le même mouvement donne le même clip, quelle que soit la convention de noms.
+    #[test]
+    fn motifect_and_unreal_match_mixamo() {
+        let sk = soldier();
+        let mixamo = retarget(&source(|r| r.0, 0.0), &sk, "m").unwrap();
+        assert_eq!(mixamo.bone_hashes.len(), sk.bones.len());
+        same(&mixamo, &retarget(&source(|r| r.2, 0.0), &sk, "u").unwrap());
+        same(&mixamo, &retarget(&source(|r| r.1, 100.0), &sk, "f").unwrap());
+    }
+
+    /// Repos Motifect avec le bassin à l'origine : le soldat reste au sol, il ne flotte pas.
+    #[test]
+    fn motifect_hips_height() {
+        let clip = retarget(&source(|r| r.1, 100.0), &soldier(), "f").unwrap();
+        let hips = |k: usize| clip.frames[k][0].1;
+        assert!(hips(0).distance(Vec3::new(0.0, 1.0, 0.0)) < 1e-4, "{}", hips(0));
+        assert!(hips(1).distance(Vec3::new(0.0, 0.8, 0.5)) < 1e-4, "{}", hips(1));
+    }
+
+    #[test]
+    fn motifect_names() {
+        for (canon, want) in [
+            ("Hips", "Hips"),
+            ("Spine2", "Chest"),
+            ("LeftUpLeg", "LeftLeg"),
+            ("RightLeg", "RightShin"),
+            ("RightToe_End", "RightToeEnd"),
+            ("LeftHand", "LeftHand"),
+            ("LeftHandThumb1", "LeftHandThumb1"),
+            ("LeftHandThumb4", "LeftHandThumbEnd"),
+            ("LeftHandIndex1", "LeftHandIndex2"),
+            ("RightHandPinky3", "RightHandPinky4"),
+            ("RightHandPinky4", "RightHandPinkyEnd"),
+        ] {
+            assert_eq!(motifect_name(canon), want);
+        }
+    }
 }

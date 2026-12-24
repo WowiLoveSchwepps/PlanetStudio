@@ -255,6 +255,9 @@ publishes the archive and its checksum.
     `thigh_l`, `upperarm_r`, `index_01_l`…, common on Sketchfab) are recognized. If the forearm or
     shin has another name (`upperarm_twist_01_r`, `RightUpLegTwist`), the parent of the hand or
     foot is used. Text (ASCII) FBX files are not read.
+  - [Motifect](https://motifect.io) packs are recognized too: import the files from the
+    `Animations` folder (FBX), not those from the `BVH` folder. Their walks and runs really move
+    forward, there is no in-place version.
 
   ![Mixamo dance transferred onto a TR soldier](docs/anim_fbx_mixamo.png)
 - <a id="group-dances"></a>**Group dances** (at the top of the Animations tab): pick the dance in
@@ -852,6 +855,10 @@ crates/studio       the editor (eframe/egui + wgpu)
   applied, and converted back to local rotations. The FBX frame is aligned with the soldier's from
   the hips and neck. Bone lengths stay the soldier's. Hips drives the COG; PELVIS, the twist bones
   (`SHOULDERROLL`, `FOREARM`) and weapons follow their parent.
+- **Motifect skeleton**: it is recognized by `LeftShin`, because its `LeftLeg` is the thigh (the
+  shin at Mixamo). Its fingers have a metacarpal: the first phalanx is `Index2`, not `Index1`. Its
+  rest pose has the hips at the origin and the feet below the ground: it is raised so that the
+  lowest bone touches the ground, otherwise the soldier would float one meter up.
 - **Material textures**: the role of the channels was deduced from the images (the game's shader,
   `Character.efb`, is not in the archives that are read):
   - `_N` is in DXT5nm format: X in A, Y in G (R copies G, B is a mask). The convention is

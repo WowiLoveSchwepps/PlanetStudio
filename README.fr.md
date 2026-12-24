@@ -260,6 +260,9 @@ son empreinte.
     `upperarm_r`, `index_01_l`…, fréquents sur Sketchfab) sont reconnus. Si l'avant-bras ou le
     tibia porte un autre nom (`upperarm_twist_01_r`, `RightUpLegTwist`), on prend le parent de la
     main ou du pied. Les FBX texte (ASCII) ne sont pas lus.
+  - Les packs [Motifect](https://motifect.io) sont reconnus aussi : importez les fichiers du dossier
+    `Animations` (FBX), pas ceux du dossier `BVH`. Leurs marches et leurs courses avancent
+    vraiment, il n'y a pas de version sur place.
 
   ![Danse Mixamo transférée sur un soldat TR](docs/anim_fbx_mixamo.png)
 - <a id="danses-de-groupe"></a>**Danses de groupe** (en haut de l'onglet Animations) : on choisit la danse dans la liste
@@ -865,6 +868,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   celui du soldat d'après les hanches et le cou. Les longueurs d'os restent celles du soldat. Hips
   pilote le COG ; PELVIS, les os de torsion (`SHOULDERROLL`, `FOREARM`) et les armes suivent leur
   parent.
+- **Squelette Motifect** : il se reconnaît à `LeftShin`, car `LeftLeg` y est la cuisse (le tibia chez
+  Mixamo). Ses doigts ont un métacarpien : la première phalange est `Index2`, pas `Index1`. Son
+  repos a le bassin à l'origine, les pieds sous le sol : on le remonte pour que l'os le plus bas
+  touche le sol, sinon le soldat flotterait à un mètre de haut.
 - **Textures de matériau** : le rôle des canaux a été déduit des images (le shader du jeu,
   `Character.efb`, n'est pas dans les archives lues) :
   - `_N` est au format DXT5nm : X dans A, Y dans G (R copie G, B est un masque). La convention est
