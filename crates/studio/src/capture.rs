@@ -22,6 +22,8 @@
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
 //!   [--impact NOM:X,Z | NOM:X,Y,Z,DX,DY,DZ ...] (impact du jeu posé sur le décor, repère du studio :
 //!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
+//!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0 ;
+//!   l'instant rendu se choisit avec --bake-frame ou --time, les réglages sont ceux du bouton « Tirer »)
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
 //!   [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
 //!   le soleil et l'ambiance suivent aussi l'heure) [--no-fog] [--fog-density facteur]
@@ -98,6 +100,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decor_ground: Option<f32> = None;
     let mut decor_shadow: Option<f32> = None;
     let mut impact_args: Vec<String> = Vec::new();
+    let mut fire_arg: Option<String> = None;
+    let mut fire_decor = None;
     let mut eye_arg: Option<Vec3> = None;
     let mut target_arg: Option<Vec3> = None;
     // flou de mouvement : caméra au début de la pose (sinon immobile)
@@ -141,6 +145,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--wind-dir" => particles.wind_dir = it.next().context("--wind-dir DEGRÉS")?.parse()?,
             "--decor-ground" => decor_ground = Some(it.next().context("--decor-ground HAUTEUR")?.parse()?),
             "--decor-shadow" => decor_shadow = Some(it.next().context("--decor-shadow MÈTRES")?.parse()?),
+            "--fire" => fire_arg = Some(it.next().context("--fire X,Y,Z")?.clone()),
             "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
             "--eye" => eye_arg = Some(Vec3::from_slice(&floats(it.next().context("--eye X,Y,Z")?, 3)?)),
             "--target" => target_arg = Some(Vec3::from_slice(&floats(it.next().context("--target X,Y,Z")?, 3)?)),
@@ -458,6 +463,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if !impact_args.is_empty() {
             place_impacts(&gd, &mut renderer, &data, &impact_args)?;
         }
+        fire_decor = data.relief.clone().map(|r| (r, data.settings.clone()));
         // CIEL_PNG=fichier.png : enregistre l'ambiance tirée du ciel (contrôle visuel)
         if let (Some(e), Some(p)) = (data.sky.as_ref().and_then(|k| k.env.as_ref()), std::env::var_os("CIEL_PNG")) {
             crate::app::write_png(std::path::Path::new(&p), e.width, e.height, &e.preview())?;
@@ -605,6 +611,29 @@ pub fn run(args: &[String]) -> Result<()> {
         scene.evaluate(0.0);
     }
 
+    let arsenal = match &fire_arg {
+        Some(a) => Some(place_shot(&gd, &mut renderer, &mut scene, a, fire_decor.as_ref())?),
+        None => None,
+    };
+    let shoot = |renderer: &mut Renderer, scene: &mut Scene, frame: f32| {
+        let Some((arsenal, catalog)) = &arsenal else { return };
+        let decor = fire_decor.as_ref().map(|(_, s)| (s.zone.as_str(), Vec3::new(s.center[0], s.ground.unwrap_or(0.0), s.center[1])));
+        let fired = crate::gunfire::fire(scene, arsenal, frame, 30.0, decor, catalog);
+        if std::env::var_os("PS2_TIRS").is_some() {
+            println!("tirs, image {frame} : {} lumière(s), {} trou(s)", fired.lights.len(), fired.marks.len());
+            for l in &fired.lights {
+                println!("  lumière {:.2} portée {:.1} couleur {:.2}", l.pos, l.range, l.color);
+            }
+            for m in &fired.marks {
+                println!("  trou {} en {:?}", m.def, m.pos);
+            }
+            let mut files: Vec<_> = fired.effects.iter().map(|(f, a)| format!("{f} ×{}", a.len())).collect();
+            files.sort();
+            println!("  effets : {}", files.join(", "));
+        }
+        renderer.set_shots(fired, catalog);
+    };
+
     if let Some((file, n)) = &video {
         // caméra qui suit le personnage, 720p
         let (w, h) = (1280u32, 720u32);
@@ -626,6 +655,7 @@ pub fn run(args: &[String]) -> Result<()> {
             scene.evaluate(f as f32);
             lighting_for(&mut renderer, &lighting, &sun, &amb, light, f as f32);
             renderer.wakes = crate::wake::build(&scene, f as f32, 30.0, &renderer.water_planes());
+            shoot(&mut renderer, &mut scene, f as f32);
             let (lo, hi) = scene.actor(root).unwrap().bounds_world();
             let center = (lo + hi) * 0.5;
             let y = yaw.to_radians();
@@ -653,6 +683,12 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     // sillage dans l'eau du décor, à l'image rendue
     renderer.wakes = crate::wake::build(&scene, bake_frame.unwrap_or(anim_time * 30.0), 30.0, &renderer.water_planes());
+    if arsenal.is_some() {
+        let at = bake_frame.unwrap_or(anim_time * 30.0);
+        scene.evaluate(at);
+        renderer.particle_time = at / 30.0;
+        shoot(&mut renderer, &mut scene, at);
+    }
     let (lo, hi) = scene.actor(root).unwrap().bounds_world();
     let center = (lo + hi) * 0.5 + Vec3::Y * aim;
     let size = (hi - lo).length().max(0.5);
@@ -724,6 +760,59 @@ fn lighting_for(renderer: &mut Renderer, lighting: &Lighting, sun: &SunTrack, am
 }
 
 /// « 1,2,3 » → n nombres
+/// Tir de `--fire` : la première arme de la scène vise le point donné, à l'image 0.
+fn place_shot(
+    gd: &GameData,
+    renderer: &mut Renderer,
+    scene: &mut Scene,
+    arg: &str,
+    decor: Option<&(Arc<crate::relief::Relief>, crate::decor::DecorSettings)>,
+) -> Result<(crate::gunfire::Arsenal, crate::impacts::Catalog)> {
+    use crate::gunfire::{needs, Arsenal, Burst, Kicks, Weapon};
+    let part: Vec<&str> = arg.split(',').map(str::trim).collect();
+    anyhow::ensure!(part.len() >= 3, "--fire X,Y,Z[,COUPS[,MATIÈRE]]");
+    let v = floats(&part[..3].join(","), 3)?;
+    let (weapon, asset, w) =
+        scene.actors.iter().find_map(|a| Some((a.id, a.asset.clone(), Weapon::of(&a.asset)?))).context("--fire : aucune arme à feu dans la scène")?;
+    let mut target = Vec3::new(v[0], v[1], v[2]);
+    let from = scene.world_at(weapon, 0.0).context("arme")?.w_axis.truncate();
+    let dir = (target - from).normalize_or(Vec3::Z);
+    // sans décor : le sol du studio si le point y est, sinon une surface face au tireur
+    let mut normal = if target.y.abs() < 0.01 { Vec3::Y } else { -dir };
+    if let Some((relief, s)) = decor {
+        let footing = crate::relief::Footing { relief: relief.clone(), ground: s.ground.unwrap_or(0.0), max_slope: 90.0 };
+        (target, normal) = footing.ray_surface(from, dir, 3000.0).context("--fire : aucune surface touchée")?;
+    }
+    let mut b = Burst {
+        id: 1,
+        weapon,
+        frame: 0,
+        shots: part.get(3).map_or(Ok(w.shots), |n| n.parse())?,
+        rate: w.rate,
+        target: target.to_array(),
+        normal: Some(normal.to_array()),
+        material: part.get(4).unwrap_or(&"METAL").to_string(),
+        spread: w.spread,
+        speed: w.speed,
+        tracer: true,
+        recoil: 1.0,
+        seed: 1,
+    };
+    scene.gunfire.push(b.clone());
+    let mut arsenal = Arsenal::load(gd, needs(scene));
+    b.rate = arsenal.rate(&asset, &w);
+    println!("tir : {asset} vers {target:.2} (normale {normal:.2}), {} coup(s), {} coups/min, {} m/s", b.shots, b.rate, b.speed);
+    scene.gunfire = vec![b];
+    renderer.set_shot_effects(&std::mem::take(&mut arsenal.effects));
+    let clips = Kicks::load(&gd.load_network(crate::walk::NETWORK)?);
+    scene.kicks = Some(Kicks { clips: Arc::new(clips), fps: 30.0 });
+    let catalog = crate::impacts::Catalog::load(gd);
+    if let Some(sheet) = crate::impacts::load_sheet(gd, &catalog) {
+        renderer.set_impact_sheet([&sheet[0], &sheet[1], &sheet[2]]);
+    }
+    Ok((arsenal, catalog))
+}
+
 /// Impacts de `--impact` posés sur le décor chargé.
 fn place_impacts(gd: &GameData, renderer: &mut Renderer, data: &crate::decor::DecorData, args: &[String]) -> Result<()> {
     use crate::impacts::{Catalog, Impact};

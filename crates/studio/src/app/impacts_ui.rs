@@ -32,7 +32,7 @@ impl StudioApp {
     }
 
     /// Carte du décor affiché et origine du studio dans le repère du jeu.
-    fn decor_origin(&self) -> Option<(String, Vec3)> {
+    pub(super) fn decor_origin(&self) -> Option<(String, Vec3)> {
         let a = self.decor.applied.as_ref().filter(|_| self.renderer.decor_visible && !self.decor.loading)?;
         Some((a.zone.clone(), Vec3::new(a.center[0], a.ground.unwrap_or(0.0), a.center[1])))
     }

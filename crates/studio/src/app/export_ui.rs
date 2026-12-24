@@ -2202,8 +2202,10 @@ impl StudioApp {
             return;
         };
         let f = (self.export.first + k as f64 * self.export.step) as f32;
+        self.prepare_gunfire_export();
         self.scene.evaluate(f);
         self.apply_lighting_at(f);
+        self.apply_gunfire(f);
         let view = self.real_shot(f);
         self.set_focus(&view);
         self.follow_flora(Some(view.eye));

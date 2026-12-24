@@ -142,6 +142,34 @@ impl DecodedClip {
             .collect()
     }
 
+    /// Remplace une pose par celle du clip, pour les os qu'il anime.
+    pub fn add_pose(&self, sk: &Skeleton, time: f32, pose: &mut [Transform]) {
+        let opts = BlendOptions { mode: BlendMode::Replace, weight: 1.0, mask: None };
+        let new = self.blend_onto(sk, &self.bone_mapping(sk), time, pose, &opts, 1.0);
+        for (p, n) in pose.iter_mut().zip(new) {
+            *p = n.unwrap_or(*p);
+        }
+    }
+
+    /// Ajoute à une pose ce que le clip a bougé depuis sa première image, à la force `w` : un
+    /// recul s'ajoute ainsi à n'importe quelle visée, sans prendre la pose du clip.
+    pub fn add_motion(&self, sk: &Skeleton, mask: Option<&[bool]>, time: f32, pose: &mut [Transform], w: f32) {
+        let mapping = self.bone_mapping(sk);
+        let (from, to) = (self.raw_at(&mapping, 0.0), self.raw_at(&mapping, time));
+        for (b, (a, c)) in from.iter().zip(&to).enumerate() {
+            if mask.is_some_and(|m| !m.get(b).copied().unwrap_or(true)) {
+                continue;
+            }
+            let (Some((qa, pa, _)), Some((qc, pc, _)), Some(p)) = (a, c, pose.get_mut(b)) else { continue };
+            let mut d = qa.inverse() * *qc;
+            if d.w < 0.0 {
+                d = -d;
+            }
+            p.rotation = (p.rotation * Quat::IDENTITY.lerp(d, w)).normalize();
+            p.translation += (*pc - *pa) * w;
+        }
+    }
+
     /// Écrit le clip en clés dans les pistes d'un acteur, à partir de `start`.
     /// Le clip est combiné avec l'animation déjà présente (remplacement pondéré
     /// avec fondus, ou superposition additive). Avec `root_start`, le déplacement

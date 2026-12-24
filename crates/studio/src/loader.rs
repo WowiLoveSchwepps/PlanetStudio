@@ -17,6 +17,8 @@ pub enum Msg {
         asset: String,
         result: Result<(Arc<Model>, Vec<(String, dds::Image)>), String>,
     },
+    /// effets des armes qui tirent
+    Gunfire(crate::gunfire::Arsenal),
     /// décor d'une carte
     Decor { request: u64, result: Result<crate::decor::DecorData, String> },
 }
@@ -84,6 +86,16 @@ impl Loader {
             let result = game.load_network(&name).map(Arc::new).map_err(|e| format!("{e:#}"));
             busy.fetch_sub(1, Ordering::Relaxed);
             let _ = tx.send(Msg::Network { name, result });
+            ctx.request_repaint();
+        });
+    }
+
+    /// Lit les effets des armes qui tirent.
+    pub fn load_gunfire(&self, game: Arc<GameData>, needs: crate::gunfire::Needs) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Gunfire(crate::gunfire::Arsenal::load(&game, needs)));
             ctx.request_repaint();
         });
     }

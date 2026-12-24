@@ -144,6 +144,17 @@ fn seed(p: Vec3) -> f32 {
     (h >> 9) as f32
 }
 
+/// Effet joué une seule fois (tir) : `m` son repère au départ, `age` le temps écoulé depuis (s),
+/// `span` la durée pendant laquelle il émet, `speed` sa vitesse le long de son axe Z (m/s). Le
+/// shader les lit dans la dernière ligne de la matrice, qui ne sert pas (voir `vs_fx`).
+pub fn once(m: Mat4, seed: f32, age: f32, span: f32, speed: f32) -> Anchor {
+    let mut a = anchor(m, seed);
+    a[1][3] = age;
+    a[2][3] = span.max(1e-3);
+    a[3][3] = speed;
+    a
+}
+
 fn anchor(m: Mat4, seed: f32) -> Anchor {
     let mut a = m.to_cols_array_2d();
     a[0][3] = seed;
@@ -151,7 +162,7 @@ fn anchor(m: Mat4, seed: f32) -> Anchor {
 }
 
 /// Définitions des effets du jeu, lues une fois par installation (une à deux secondes).
-fn definitions(game: &GameData) -> Arc<FxDefs> {
+pub fn definitions(game: &GameData) -> Arc<FxDefs> {
     static CACHE: Mutex<Option<(Vec<PathBuf>, Arc<FxDefs>)>> = Mutex::new(None);
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, d)) = c.as_ref().filter(|(packs, _)| *packs == game.index.packs) {
@@ -163,6 +174,20 @@ fn definitions(game: &GameData) -> Arc<FxDefs> {
     }
     *c = Some((game.index.packs.clone(), d.clone()));
     d
+}
+
+/// Lumière d'un effet joué une seule fois, `age` secondes après son départ : elle s'éteint au bout
+/// de sa durée, en fondu sur `easeOutTime`.
+pub fn once_light(l: &LightDef, m: Mat4, age: f32) -> Option<DecorLight> {
+    let mut out = light(l, m)?;
+    if l.duration > 0.0 {
+        let left = l.duration - age;
+        if left <= 0.0 {
+            return None;
+        }
+        out.color *= (left / l.ease_out.max(1e-3)).min(1.0);
+    }
+    Some(out)
 }
 
 /// Lumière d'effet posée par le repère `m` (studio).
@@ -189,6 +214,8 @@ fn fxd_light(l: &fxd::FxdLight, m: Mat4) -> Option<DecorLight> {
         intensity: l.intensity,
         range: l.range,
         spot: l.spot.map(|(inner, outer)| (inner, outer, 1.0)),
+        duration: 0.0,
+        ease_out: 0.0,
     };
     light(&def, m)
 }
@@ -277,6 +304,11 @@ impl Loader<'_> {
     /// Triangles déroulés d'un `.dme` (position, u, normale, v) et sa texture de couleur.
     fn mesh_particle(&self, dme: &str) -> Option<(Vec<[f32; 8]>, String)> {
         let model = self.game.load_dme(dme).inspect_err(|e| eprintln!("particules {dme} : {e:#}")).ok()?;
+        Self::unroll(&model)
+    }
+
+    /// Triangles déroulés d'un modèle et sa texture de couleur.
+    fn unroll(model: &Model) -> Option<(Vec<[f32; 8]>, String)> {
         let mut verts = Vec::new();
         let mut tex = None;
         for mesh in model.meshes.iter().filter(|m| !m.vertices.is_empty()) {
@@ -379,7 +411,7 @@ fn actor_effects(d: &FxDefs, adr: &[u8]) -> defs::Resolved {
         if r.particles.is_empty() && r.fxd.is_empty() && r.lights.is_empty() && r.meshes.is_empty() {
             if !kind.eq_ignore_ascii_case("sound") {
                 let local = Mat4::from_translation(forgelight::fx::composite_offset(&name));
-                out.particles.push(defs::ParticleDef { file: xml::effect_file(&name), bone: None, local });
+                out.particles.push(defs::ParticleDef { file: xml::effect_file(&name), bone: None, local, first_person: false });
             }
             continue;
         }
@@ -459,7 +491,12 @@ pub fn load(game: &GameData, zone: &Zone, s: &DecorSettings) -> Effects {
     let kept: HashSet<String> = out.random.iter().flat_map(|a| a.effects.iter().map(|e| e.0.clone())).collect();
     out.files.retain(|f| !f.anchors.is_empty() || kept.contains(&f.file));
 
-    // textures (couleur en sRGB ; formes, lumières et masques tels quels)
+    load_textures(game, &mut out);
+    out
+}
+
+/// Textures des effets (couleur en sRGB ; formes, lumières et masques tels quels).
+fn load_textures(game: &GameData, out: &mut Effects) {
     let mut names: BTreeMap<(String, bool), ()> = BTreeMap::new();
     for e in out.files.iter().flat_map(|f| &f.emitters) {
         names.insert((e.color_tex.to_ascii_lowercase(), false), ());
@@ -474,6 +511,59 @@ pub fn load(game: &GameData, zone: &Zone, s: &DecorSettings) -> Effects {
             Some((name, data, img))
         })
         .collect();
+}
+
+/// Luminosité des traçantes (2^(x − 8) fois la texture, en luminance du jeu).
+const TRACER_BRIGHTNESS: f32 = 13.0;
+
+/// Traçante : le modèle du jeu (`Bullet_Thin…`), une lueur qui file droit devant elle.
+fn tracer(model: &Model) -> Option<Emitter> {
+    let (mesh_verts, color_tex) = Loader::unroll(model)?;
+    let u = xml::EmitterU {
+        life: [1000.0, 1000.0, 1.0, 1.0],
+        pos: [0.0, 0.0, 0.0, 1.0],
+        rot0: [1.0, 0.0, 0.0, 1.0],
+        rot1: [0.0, 1.0, 0.0, 1.0],
+        rot2: [0.0, 0.0, 1.0, 1.0],
+        // (le shader prend la demi-taille)
+        size: [2.0, 2.0, 1.0, 1.0],
+        size2: [1.0, 0.0, 1.0, 0.0],
+        col_min: [1.0; 4],
+        col_max: [1.0; 4],
+        light: [TRACER_BRIGHTNESS, 0.0, 1.0, 0.0],
+        grow: [1.0, 0.0, 1.0, 2000.0],
+        kind: [3.0, 0.0, 1.0, 1.0],
+        fx4: [0.0, 1.0, 1.0, 0.0],
+        ..Default::default()
+    };
+    let verts = mesh_verts.len() as u32;
+    Some(Emitter { color_tex, bump_tex: None, mask_tex: None, verts, count: 1, visible: 2000.0, mesh: None, mesh_verts, u })
+}
+
+/// Effets joués une seule fois (tirs) : fichiers `.xml` et `.fxd`, et modèles de traçantes
+/// (`.adr`). Les repères où ils jouent changent à chaque image (voir [`gpu::FxRenderer::place`]).
+pub fn load_files<'a>(game: &GameData, files: impl IntoIterator<Item = &'a str>, tracers: impl IntoIterator<Item = &'a str>) -> Effects {
+    let mut l = Loader { game, out: Effects::default(), files: BTreeMap::new(), fxd: HashMap::new(), models: HashMap::new() };
+    let mut tried = HashSet::new();
+    for f in files {
+        if f.to_ascii_lowercase().ends_with(".fxd") {
+            l.fxd(f);
+        } else {
+            l.xml(f, &mut tried);
+        }
+    }
+    for t in tracers {
+        let key = t.to_ascii_lowercase();
+        if l.files.contains_key(&key) {
+            continue;
+        }
+        match game.load_model(t) {
+            Ok(m) => l.add_file(&key, tracer(&m).into_iter().collect()),
+            Err(e) => eprintln!("traçante {t} : {e:#}"),
+        }
+    }
+    let mut out = l.out;
+    load_textures(game, &mut out);
     out
 }
 
@@ -509,6 +599,8 @@ mod tests {
             color: [1.0, 0.0, 0.0],
             intensity: 2.0,
             range: 10.0,
+            duration: 0.0,
+            ease_out: 0.0,
             spot: Some((0.5, 1.0, 1.0)),
         };
         let m = Mat4::from_rotation_translation(glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), Vec3::new(1.0, 2.0, 3.0));

@@ -76,6 +76,7 @@ struct EmU {
     f_misc: vec4<f32>,
     xml: vec4<f32>,
     trail: vec4<f32>,
+    once: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> em: EmU;
 @group(1) @binding(1) var t_col: texture_2d<f32>;
@@ -310,20 +311,43 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
 
     let per = max(u32(em.life.w), 1u);
     let raw = anchors[inst / per];
-    let m = mat4x4<f32>(vec4<f32>(raw[0].xyz, 0.0), raw[1], raw[2], raw[3]);
+    var m = mat4x4<f32>(vec4<f32>(raw[0].xyz, 0.0), vec4<f32>(raw[1].xyz, 0.0), vec4<f32>(raw[2].xyz, 0.0), vec4<f32>(raw[3].xyz, 1.0));
+    // effet joué une seule fois (tir, voir `fx::once`) : `raw[1].w` son âge (s), `raw[2].w` la
+    // durée pendant laquelle il émet (0 : effet du décor, qui boucle), `raw[3].w` sa vitesse le
+    // long de son axe Z (projectile)
+    let single = raw[2].w > 0.0;
+    let now = select(g.quality2.w, raw[1].w, single);
     let k = inst % per;
     let seed = u32(max(raw[0].w, 0.0));
     var s0 = pcg(seed ^ pcg(k * 2654435761u + 1u));
     let life = max(mix(em.life.x, em.life.y, rnd(&s0)), 0.01);
-    let tt = max(g.quality2.w, 0.0) / life + rnd(&s0);
-    let cycle = u32(floor(tt));
-    let age = fract(tt);
-    let t = age * life;
+    let tt = max(now, 0.0) / life + rnd(&s0);
+    var cycle = u32(floor(tt));
+    var age = fract(tt);
+    var t = age * life;
+    if (single) {
+        if (em.once.y > 0.5) {
+            // émission continue pendant la durée de l'effet
+            let span = select(raw[2].w, min(raw[2].w, em.once.z), em.once.z > 0.0);
+            let birth = now - t;
+            if (birth < 0.0 || birth > span) { return o; }
+        } else {
+            // toutes ses particules une seule fois, étalées sur `TimeDistribution` vies
+            t = now - f32(k) / f32(per) * em.once.x * life;
+            if (t < 0.0 || t >= life) { return o; }
+            age = t / life;
+            cycle = 0u;
+        }
+        // projectile : la particule suit l'effet, ou reste où elle est née
+        // (arrivé au but, au bout de `raw[2].w`, il ne va pas plus loin)
+        let far = raw[3].w * min(select(now, now - t, em.once.w > 0.5), raw[2].w);
+        m[3] = vec4<f32>(raw[3].xyz + normalize(raw[2].xyz) * far, 1.0);
+    }
     var s = pcg(s0 ^ (cycle * 2246822519u));
     // `.fxd`, déclencheur `BRTD` : salves de `fx3.z` s relancées tous les `fx3.x` à `fx3.y` s ;
     // seules se voient les particules nées pendant une salve (fenêtre n : début tiré au hasard
     // dans [n·max, n·max + max − min], par objet)
-    if (em.fx3.w > 0.5) {
+    if (em.fx3.w > 0.5 && !single) {
         let birth = g.quality2.w - t;
         let per_b = max(em.fx3.y, 0.01);
         let n = floor(birth / per_b);
@@ -408,7 +432,6 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
     }
 
     // repère de l'objet, puis du monde
-    let now = g.quality2.w;
     let q = (m * vec4<f32>(motion(p, v0, t, life, orb, oa, ob, now, pr), 1.0)).xyz + world_term(t);
     let scale = length(m[0].xyz);
 
@@ -720,6 +743,11 @@ fn fx_color(i: FOut) -> vec4<f32> {
         return vec4<f32>(bg * cov, cov);
     }
     // `.fxd` : particule-maillage, éclairée par le soleil (ombres) et le ciel
+    if (kind == 3 && em.fx4.z > 0.5) {
+        // traçante (`GlowBlend1TextureTint`) : lueur ajoutée à l'image, sans éclairage
+        let ft = fx_fog(i.wpos);
+        return fx_out(vec4<f32>(tc.rgb * tc.a * i.color.rgb * exp2(em.light.x - 8.0) * FX_UNIT * (1.0 - ft.a), 0.0));
+    }
     if (kind == 3) {
         if (tc.a < 0.35) { discard; }
         let n = normalize(i.nrm);

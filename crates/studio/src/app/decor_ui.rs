@@ -695,6 +695,14 @@ impl StudioApp {
                     .on_hover_text(tr!("Allure : l'arme ou l'outil que tient le soldat en marchant", "Stance: the weapon or tool the soldier holds while walking"));
                 });
             });
+            ui.checkbox(&mut self.config.ground.limit_speed, tr!("Limiter la vitesse des personnages", "Limit the characters' speed")).on_hover_text(tr!(
+                "Un personnage déplacé trop loin pour la durée (plus de 6,5 m/s, le sprint du jeu) arrive \
+                 plus tard : sa clé d'arrivée est repoussée, et ses clés suivantes d'autant. Sans cette \
+                 option, le tracé passe au rouge et propose la durée qu'il faudrait.",
+                "A character moved too far for the time available (over 6.5 m/s, the game's sprint) arrives \
+                 later: its arrival key is delayed, and its later keys by the same amount. Without this \
+                 option, the path turns red and suggests the time it would take."
+            ));
             ui.separator();
             ui.horizontal(|ui| {
                 let busy = self.decor.loading;

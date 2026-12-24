@@ -27,6 +27,7 @@ pub enum SubKind {
     Fxd,
     Light,
     Mesh,
+    Decal,
     Other,
 }
 
@@ -37,6 +38,8 @@ pub struct ParticleDef {
     pub bone: Option<String>,
     /// décalage, rotation et échelle de l'effet dans le repère de l'os
     pub local: Mat4,
+    /// réservé à la vue à la première personne du tireur
+    pub first_person: bool,
 }
 
 /// Lumière jouée par un effet.
@@ -50,6 +53,9 @@ pub struct LightDef {
     pub range: f32,
     /// projecteur : angles entiers intérieur et extérieur (rad), exposant de la chute
     pub spot: Option<(f32, f32, f32)>,
+    /// durée (s, 0 : tant que l'effet joue), dont l'extinction (`easeOutTime`)
+    pub duration: f32,
+    pub ease_out: f32,
 }
 
 /// Objet posé par un effet (`MESH` : un acteur `.adr` entier, comme l'enseigne holographique
@@ -68,7 +74,12 @@ pub struct Resolved {
     pub fxd: Vec<ParticleDef>,
     pub lights: Vec<LightDef>,
     pub meshes: Vec<MeshDef>,
+    /// décalcomanies d'impact (noms de la table `ProjDecal`, une au hasard)
+    pub decals: Vec<String>,
 }
+
+/// Condition (`requirementSetId`) des particules que seul le tireur voit, à la première personne.
+const FIRST_PERSON: &str = "5";
 
 #[derive(Default)]
 pub struct FxDefs {
@@ -78,6 +89,9 @@ pub struct FxDefs {
     fxd: HashMap<u32, ParticleDef>,
     lights: HashMap<u32, LightDef>,
     meshes: HashMap<u32, MeshDef>,
+    decals: HashMap<u32, String>,
+    /// effets d'impact d'un projectile (minuscules) : matière touchée → composite
+    impacts: HashMap<String, HashMap<String, u32>>,
     /// modèle (minuscules) → socket (minuscules) → repère du socket
     sockets: HashMap<String, HashMap<String, Mat4>>,
 }
@@ -181,6 +195,7 @@ impl FxDefs {
                             "FX" => SubKind::Fxd,
                             "LIGHT" => SubKind::Light,
                             "MESH" => SubKind::Mesh,
+                            "DECAL" => SubKind::Decal,
                             _ => SubKind::Other,
                         };
                         Some((kind, c.attribute("effectId")?.trim().parse().ok()?))
@@ -191,11 +206,27 @@ impl FxDefs {
                     self.composite_names.insert(name.to_ascii_lowercase(), i);
                 }
             }
+        } else if first.children().any(|c| c.has_tag_name("CompositeEffect") && c.attribute("materialType").is_some()) {
+            for n in defs(root) {
+                let Some(name) = n.attribute("name") else { continue };
+                let by_material = n
+                    .children()
+                    .filter(|c| c.has_tag_name("CompositeEffect"))
+                    .filter_map(|c| Some((c.attribute("materialType")?.to_ascii_uppercase(), id(c)?)))
+                    .collect();
+                self.impacts.insert(name.to_ascii_lowercase(), by_material);
+            }
+        } else if has("frameMin") {
+            for n in defs(root) {
+                if let (Some(i), Some(name)) = (id(n), n.attribute("name")) {
+                    self.decals.insert(i, name.to_string());
+                }
+            }
         } else if has("definitionName") {
             let fxd = has("continuous");
             for n in defs(root) {
                 let (Some(i), Some(file)) = (id(n), n.attribute("definitionName").filter(|s| !s.is_empty())) else { continue };
-                let p = ParticleDef { file: file.to_string(), bone: bone(n), local: local(n) };
+                let p = ParticleDef { file: file.to_string(), bone: bone(n), local: local(n), first_person: n.attribute("requirementSetId") == Some(FIRST_PERSON) };
                 if fxd { self.fxd.insert(i, p) } else { self.particles.insert(i, p) };
             }
         } else if has("actorDefinition") {
@@ -227,6 +258,8 @@ impl FxDefs {
                         intensity: f(n, "intensity"),
                         range: f(n, "falloff"),
                         spot,
+                        duration: f(n, "duration").max(0.0),
+                        ease_out: f(n, "easeOutTime").max(0.0),
                     },
                 );
             }
@@ -250,10 +283,29 @@ impl FxDefs {
                 SubKind::Fxd => r.fxd.extend(self.fxd.get(&sid).cloned()),
                 SubKind::Light => r.lights.extend(self.lights.get(&sid).cloned()),
                 SubKind::Mesh => r.meshes.extend(self.meshes.get(&sid).cloned()),
+                SubKind::Decal => r.decals.extend(self.decals.get(&sid).cloned()),
                 SubKind::Other => {}
             }
         }
         r
+    }
+
+    /// L'effet composite de ce nom existe-t-il ?
+    pub fn has_composite(&self, name: &str) -> bool {
+        self.composite_names.contains_key(&name.to_ascii_lowercase())
+    }
+
+    /// Ce que joue le projectile `name` (`Bullet_Light`…) quand il touche la matière `material`
+    /// (`METAL`, `SNOW`… ; inconnue : celle par défaut).
+    pub fn impact(&self, name: &str, material: &str) -> Resolved {
+        let Some(m) = self.impacts.get(&name.to_ascii_lowercase()) else { return Resolved::default() };
+        let id = m.get(&material.to_ascii_uppercase()).or_else(|| m.get("DEFAULT"));
+        id.map(|&i| self.composite(Some(i), "")).unwrap_or_default()
+    }
+
+    /// Socket `bone` (minuscules) d'un modèle, s'il existe.
+    pub fn find_socket(&self, models: &[&str], bone: &str) -> Option<Mat4> {
+        models.iter().find_map(|m| self.sockets.get(&m.to_ascii_lowercase())?.get(bone)).copied()
     }
 
     /// Effet d'un `.adr` : composite, ou particules directes (`type="particle"`).

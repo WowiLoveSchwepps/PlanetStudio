@@ -101,6 +101,11 @@ impl Actor {
         self.model.skeleton.bones.iter().position(|b| b.name.eq_ignore_ascii_case(name))
     }
 
+    /// Un personnage (squelette de soldat), pas un véhicule ni un objet.
+    pub fn is_soldier(&self) -> bool {
+        self.bone_index("SPINELOWER").is_some()
+    }
+
     /// Évalue la pose locale à une image.
     pub fn evaluate_local(&mut self, frame: f32) {
         self.root_pose = self.anim.root.sample(frame).unwrap_or(self.anim.root_static);
@@ -211,20 +216,30 @@ pub fn ground_between_keys(track: &Track, g: &crate::relief::Footing, frame: f32
     if i == 0 || i >= keys.len() || keys[i - 1].frame as f32 == frame {
         return None;
     }
-    let (a, b) = (&keys[i - 1], &keys[i]);
+    ground_along(track, g, i, frame, |_, _| ())
+}
+
+/// Rejoue la marche de la clé `i - 1` vers la clé `i` jusqu'à l'image `until` (voir
+/// [`ground_between_keys`]) : `visit` reçoit chaque pas (image, pieds), et la hauteur atteinte est
+/// rendue. `None`, sans aucun pas, si l'une des deux clés est en l'air.
+pub fn ground_along(track: &Track, g: &crate::relief::Footing, i: usize, until: f32, mut visit: impl FnMut(f32, Vec3)) -> Option<f32> {
+    let (a, b) = (&track.keys[i - 1], &track.keys[i]);
     if !(key_on_ground(g, a) && key_on_ground(g, b)) {
         return None;
     }
     let mut y = g.ground_y(a.t[0], a.t[2], a.t[1])?;
     let (mut f, mut p) = (a.frame as f32, Vec3::from(a.t));
-    while f < frame {
-        let next = (f + 1.0).min(frame);
+    visit(f, Vec3::new(p.x, y, p.z));
+    while f < until {
+        let next = (f + 1.0).min(until);
         let q = track.sample(next)?.translation;
         // pas de 10 cm au plus : une course rapide ne saute pas de marches
         let n = (Vec3::new(q.x - p.x, 0.0, q.z - p.z).length() / 0.1).ceil().max(1.0) as usize;
         for k in 1..=n {
-            let r = if n == 1 { q } else { track.sample(f + (next - f) * k as f32 / n as f32)?.translation };
+            let at = if k == n { next } else { f + (next - f) * k as f32 / n as f32 };
+            let r = if k == n { q } else { track.sample(at)?.translation };
             y = g.ground_y(r.x, r.z, y).unwrap_or(y);
+            visit(at, Vec3::new(r.x, y, r.z));
         }
         (f, p) = (next, q);
     }
@@ -293,6 +308,10 @@ pub struct Scene {
     pub walking: Option<crate::walk::Walking>,
     /// impacts posés sur le décor (toutes cartes confondues : chacun garde la sienne)
     pub impacts: Vec<crate::impacts::Impact>,
+    /// tirs des armes (voir [`crate::gunfire`])
+    pub gunfire: Vec<crate::gunfire::Burst>,
+    /// animations de recul, jouées au moment des coups (aucune : pas de recul)
+    pub kicks: Option<crate::gunfire::Kicks>,
 }
 
 impl Default for Scene {
@@ -306,6 +325,8 @@ impl Default for Scene {
             ground: None,
             walking: None,
             impacts: Vec::new(),
+            gunfire: Vec::new(),
+            kicks: None,
         }
     }
 }
@@ -342,6 +363,7 @@ impl Scene {
 
     pub fn remove(&mut self, id: u64) {
         self.actors.retain(|a| a.id != id);
+        self.gunfire.retain(|b| b.weapon != id);
         for a in &mut self.actors {
             if a.attachment.as_ref().is_some_and(|t| t.parent() == id) {
                 a.attachment = None;
@@ -435,9 +457,23 @@ impl Scene {
 
     /// Évalue toutes les poses et matrices monde à une image.
     pub fn evaluate(&mut self, frame: f32) {
+        self.evaluate_local(frame, None);
+        self.update_world();
+    }
+
+    /// Poses locales à l'image `frame`, de toute la scène ou des seuls acteurs `only` (indices).
+    fn evaluate_local(&mut self, frame: f32, only: Option<&[usize]>) {
+        let kicks = self.kicks_at(frame);
         let ground = self.ground.as_ref();
-        for a in &mut self.actors {
+        for (i, a) in self.actors.iter_mut().enumerate() {
+            if only.is_some_and(|o| !o.contains(&i)) {
+                continue;
+            }
             a.evaluate_local(frame);
+            for (_, k, name, t, w) in kicks.iter().filter(|x| x.0 == a.id) {
+                let Some(clip) = k.clips.get(name) else { continue };
+                crate::gunfire::Kicks::apply(clip, &a.model.skeleton, &mut a.pose, *t, *w);
+            }
             if a.attachment.is_some() {
                 continue;
             }
@@ -448,7 +484,70 @@ impl Scene {
                 a.walk(w, ground, frame);
             }
         }
-        self.update_world();
+    }
+
+    /// Celui qui tient une pièce ou une arme : le premier personnage en remontant ses attaches.
+    pub fn holder(&self, id: u64) -> Option<u64> {
+        let mut cur = id;
+        for _ in 0..self.actors.len() {
+            let a = self.actor(cur)?;
+            if !matches!(a.attachment, Some(Attachment::BoneMerge { .. })) && a.bone_index("SPINELOWER").is_some() {
+                return Some(cur);
+            }
+            cur = a.attachment.as_ref()?.parent();
+        }
+        None
+    }
+
+    /// Reculs en cours : tireur, animations, nom du clip, temps dans le clip, force.
+    fn kicks_at(&self, frame: f32) -> Vec<(u64, crate::gunfire::Kicks, &'static str, f32, f32)> {
+        let Some(k) = self.kicks.as_ref().filter(|_| !self.gunfire.is_empty()) else { return Vec::new() };
+        let mut out: Vec<(i32, (u64, crate::gunfire::Kicks, &'static str, f32, f32))> = Vec::new();
+        for b in &self.gunfire {
+            let kick = || {
+                let name = crate::gunfire::Weapon::of(&self.actor(b.weapon)?.asset)?.recoil?;
+                let (t, w) = k.at(b, k.clips.get(name)?, frame)?;
+                Some((self.holder(b.weapon)?, k.clone(), name, t, w))
+            };
+            let Some(kick) = kick() else { continue };
+            // un seul recul par tireur : la dernière rafale partie (additionnés, ils le tordraient)
+            match out.iter_mut().find(|(_, o)| o.0 == kick.0) {
+                Some(o) if b.frame >= o.0 => *o = (b.frame, kick),
+                Some(_) => {}
+                None => out.push((b.frame, kick)),
+            }
+        }
+        out.into_iter().map(|(_, kick)| kick).collect()
+    }
+
+    /// Place d'un acteur dans le monde à l'image `frame`, sans toucher à la pose courante : seuls
+    /// lui et ceux qui le portent sont évalués.
+    pub fn world_at(&mut self, id: u64, frame: f32) -> Option<Mat4> {
+        let mut chain = vec![self.index_of(id)?];
+        while let Some(p) = self.actors[*chain.last()?].attachment.as_ref().and_then(|t| self.index_of(t.parent())) {
+            if chain.contains(&p) {
+                break;
+            }
+            chain.push(p);
+        }
+        chain.reverse();
+        let saved: Vec<_> = chain
+            .iter()
+            .map(|&i| {
+                let a = &self.actors[i];
+                (a.pose.clone(), a.root_pose, a.world.clone(), a.root_world)
+            })
+            .collect();
+        self.evaluate_local(frame, Some(&chain));
+        for &i in &chain {
+            self.update_actor_world(i);
+        }
+        let out = self.actors[*chain.last()?].root_world;
+        for (&i, (pose, root_pose, world, root_world)) in chain.iter().zip(saved) {
+            let a = &mut self.actors[i];
+            (a.pose, a.root_pose, a.world, a.root_world) = (pose, root_pose, world, root_world);
+        }
+        Some(out)
     }
 
     /// Matrices de skinning des acteurs à l'image `frame` (flou de mouvement : os au début de la
@@ -466,55 +565,60 @@ impl Scene {
     /// Recalcule les matrices monde à partir des poses locales courantes.
     pub fn update_world(&mut self) {
         for i in self.order() {
-            let attachment = self.actors[i].attachment.clone();
-            let mut root = self.actors[i].root_pose.to_mat4();
-            let mut merged: HashMap<u32, Mat4> = HashMap::new();
-            match &attachment {
-                Some(Attachment::Bone { parent, bone }) => {
-                    if let Some(p) = self.actor(*parent) {
-                        let w = p.bone_index(bone).map(|b| p.world[b]).unwrap_or(p.root_world);
-                        root = w * root;
-                    }
+            self.update_actor_world(i);
+        }
+    }
+
+    /// Matrices monde d'un acteur ; celles de l'acteur qui le porte doivent être à jour.
+    fn update_actor_world(&mut self, i: usize) {
+        let attachment = self.actors[i].attachment.clone();
+        let mut root = self.actors[i].root_pose.to_mat4();
+        let mut merged: HashMap<u32, Mat4> = HashMap::new();
+        match &attachment {
+            Some(Attachment::Bone { parent, bone }) => {
+                if let Some(p) = self.actor(*parent) {
+                    let w = p.bone_index(bone).map(|b| p.world[b]).unwrap_or(p.root_world);
+                    root = w * root;
                 }
-                Some(Attachment::BoneMerge { parent }) => {
-                    if let Some(p) = self.actor(*parent) {
-                        root = p.root_world * root;
-                        // déformation de chaque os du parent (monde × liaison inverse) : un modèle
-                        // dont le squelette a d'autres orientations de liaison (casquettes
-                        // CommissarHat, Look005Upgrade…) suit le même mouvement que le parent
-                        for (b, w) in p.model.skeleton.bones.iter().zip(&p.world) {
-                            merged.insert(b.hash, *w * b.inverse_bind);
-                        }
-                    }
-                }
-                None => {}
             }
-            let a = &mut self.actors[i];
-            a.root_world = root;
-            if merged.is_empty() {
-                let planted = match (&attachment, &self.ground) {
-                    (None, Some(g)) => crate::foot_ik::plant(&a.model.skeleton, &a.pose, root, g),
-                    _ => None,
+            Some(Attachment::BoneMerge { parent }) => {
+                if let Some(p) = self.actor(*parent) {
+                    root = p.root_world * root;
+                    // déformation de chaque os du parent (monde × liaison inverse) : un modèle
+                    // dont le squelette a d'autres orientations de liaison (casquettes
+                    // CommissarHat, Look005Upgrade…) suit le même mouvement que le parent
+                    for (b, w) in p.model.skeleton.bones.iter().zip(&p.world) {
+                        merged.insert(b.hash, *w * b.inverse_bind);
+                    }
+                }
+            }
+            None => {}
+        }
+        let a = &mut self.actors[i];
+        a.root_world = root;
+        if merged.is_empty() {
+            let planted = match (&attachment, &self.ground) {
+                (None, Some(g)) => crate::foot_ik::plant(&a.model.skeleton, &a.pose, root, g),
+                _ => None,
+            };
+            a.world = planted.unwrap_or_else(|| a.model.skeleton.world_matrices(&a.pose, root));
+        } else {
+            // fusion : os de même nom déformés comme ceux du parent, les autres suivent leur hiérarchie
+            let sk = &a.model.skeleton;
+            let mut world = vec![Mat4::IDENTITY; sk.bones.len()];
+            for b in sk.eval_order() {
+                let bone = &sk.bones[b];
+                world[b] = if let Some(d) = merged.get(&bone.hash) {
+                    *d * bone.bind_world
+                } else {
+                    let local = a.pose[b].to_mat4();
+                    match bone.parent {
+                        Some(p) => world[p] * local,
+                        None => root * local,
+                    }
                 };
-                a.world = planted.unwrap_or_else(|| a.model.skeleton.world_matrices(&a.pose, root));
-            } else {
-                // fusion : os de même nom déformés comme ceux du parent, les autres suivent leur hiérarchie
-                let sk = &a.model.skeleton;
-                let mut world = vec![Mat4::IDENTITY; sk.bones.len()];
-                for b in sk.eval_order() {
-                    let bone = &sk.bones[b];
-                    world[b] = if let Some(d) = merged.get(&bone.hash) {
-                        *d * bone.bind_world
-                    } else {
-                        let local = a.pose[b].to_mat4();
-                        match bone.parent {
-                            Some(p) => world[p] * local,
-                            None => root * local,
-                        }
-                    };
-                }
-                a.world = world;
             }
+            a.world = world;
         }
     }
 
@@ -525,6 +629,7 @@ impl Scene {
             sun: self.sun.clone(),
             ambiance: self.ambiance.clone(),
             impacts: self.impacts.clone(),
+            gunfire: self.gunfire.clone(),
         }
     }
 
@@ -549,6 +654,7 @@ impl Scene {
         self.sun = s.sun.clone();
         self.ambiance = s.ambiance.clone();
         self.impacts = s.impacts.clone();
+        self.gunfire = s.gunfire.clone();
     }
 
     /// Remet exactement l'état mémorisé, acteurs entiers compris (visibilité, camouflage...) :
@@ -559,6 +665,7 @@ impl Scene {
         self.sun = s.sun.clone();
         self.ambiance = s.ambiance.clone();
         self.impacts = s.impacts.clone();
+        self.gunfire = s.gunfire.clone();
         self.next_id = self.next_id.max(self.actors.iter().map(|a| a.id + 1).max().unwrap_or(1));
     }
 }
@@ -571,11 +678,12 @@ pub struct Snapshot {
     sun: SunTrack,
     ambiance: AmbTrack,
     impacts: Vec<crate::impacts::Impact>,
+    gunfire: Vec<crate::gunfire::Burst>,
 }
 
 impl PartialEq for Snapshot {
     /// Seul ce qui est annulable compte : liste des acteurs, animation, liens, caméra, éclairage,
-    /// impacts.
+    /// impacts, tirs.
     fn eq(&self, o: &Self) -> bool {
         self.actors.len() == o.actors.len()
             && self
@@ -587,6 +695,7 @@ impl PartialEq for Snapshot {
             && self.sun == o.sun
             && self.ambiance == o.ambiance
             && self.impacts == o.impacts
+            && self.gunfire == o.gunfire
     }
 }
 
@@ -606,6 +715,10 @@ impl History {
             }
         }
         self.redo.clear();
+    }
+    /// Fond la dernière modification dans la précédente : un seul Ctrl+Z pour les deux.
+    pub fn merge_last(&mut self) {
+        self.undo.pop();
     }
     pub fn undo(&mut self, scene: &mut Scene) -> bool {
         if let Some(s) = self.undo.pop() {
@@ -686,6 +799,9 @@ pub struct ProjectFile {
     /// impacts posés sur le décor (absents des anciens projets : aucun)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub impacts: Vec<crate::impacts::Impact>,
+    /// tirs des armes (absents des anciens projets : aucun)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gunfire: Vec<crate::gunfire::Burst>,
 }
 
 #[derive(Serialize, Deserialize)]
