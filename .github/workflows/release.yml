@@ -20,7 +20,7 @@ jobs:
         with:
           fetch-depth: 0 # historique et tags complets, pour le changelog
 
-      - name: Version du tag = version de Cargo.toml
+      - name: Check tag matches Cargo.toml version
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}".TrimStart('v')
@@ -55,15 +55,15 @@ jobs:
       - name: Tests
         run: cargo test --release -p planet-studio
 
-      - name: Compilation
+      - name: Build
         run: cargo build --release -p planet-studio
 
-      - name: Licences des dépendances
+      - name: Dependency licenses
         run: |
           cargo install cargo-about --version 0.9.3 --locked --features cli
           cargo about generate about.hbs --output-file THIRD_PARTY_LICENSES.txt
 
-      - name: Archive et empreinte
+      - name: Archive and checksum
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
@@ -74,7 +74,7 @@ jobs:
           $hash = (Get-FileHash PlanetStudio-windows-x64.zip -Algorithm SHA256).Hash.ToLower()
           "$hash  PlanetStudio-windows-x64.zip" | Out-File -Encoding ascii -NoNewline PlanetStudio-windows-x64.zip.sha256
 
-      - name: Publication
+      - name: Publish release
         env:
           GH_TOKEN: ${{ github.token }}
         shell: pwsh
@@ -85,7 +85,7 @@ jobs:
 
       # Annonce sur Discord (secret WEBHOOK = URL du webhook du salon). Sans le secret, l'étape
       # ne fait rien ; si Discord échoue, la Release reste publiée et le job reste vert.
-      - name: Annonce Discord
+      - name: Discord announcement
         continue-on-error: true
         env:
           WEBHOOK: ${{ secrets.WEBHOOK }}
