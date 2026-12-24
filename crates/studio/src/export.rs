@@ -4,6 +4,7 @@
 //! L'interface envoie des images RGBA (sRGB) par un canal borné et reste réactive.
 
 use crate::ffmpeg;
+use crate::sound::{self, Voice};
 use crate::video::{self, Av1Pass, Codec, FrameRate, H264Rate, RateMode, VideoParams, Yuv};
 use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
@@ -11,7 +12,7 @@ use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
 // ------------------------------------------------------------------ formats
@@ -144,6 +145,20 @@ pub enum Job {
     Sequence { dir: PathBuf, base: String, format: ImageFormat, quality: u8, width: u32, height: u32 },
 }
 
+/// Son d'un export : ses voix (instants comptés depuis la première image) et sa cadence.
+///
+/// Il est mélangé une fois les images reçues : un export arrêté en route a un son de sa longueur.
+pub struct Soundtrack {
+    pub voices: Vec<Voice>,
+    pub rate: FrameRate,
+}
+
+impl Soundtrack {
+    fn mix(self, frames: usize) -> forgelight::fsb::Sound {
+        sound::mix(self.voices, frames as f64 / self.rate.fps())
+    }
+}
+
 /// Avancement du fil d'écriture.
 #[derive(Default)]
 pub struct Progress {
@@ -152,6 +167,8 @@ pub struct Progress {
     /// étape : 0 = encodage en une passe (ou écriture), 1 = réception avant 2 passes,
     /// 2 = première passe, 3 = seconde passe
     pub stage: AtomicUsize,
+    /// à dire à l'utilisateur, l'export réussi (son à côté de la vidéo)
+    pub note: Mutex<Option<String>>,
 }
 
 /// Fil d'écriture d'un export.
@@ -162,7 +179,8 @@ pub struct Exporter {
 }
 
 impl Exporter {
-    pub fn start(job: Job) -> Result<Self> {
+    /// `track` : son à joindre (un GIF n'en a pas).
+    pub fn start(job: Job, track: Option<Soundtrack>) -> Result<Self> {
         if let Job::Video { params, .. } | Job::Ffmpeg { params, .. } = &job {
             params.check()?;
         }
@@ -171,7 +189,7 @@ impl Exporter {
         let p2 = progress.clone();
         let handle = std::thread::Builder::new()
             .name("export".into())
-            .spawn(move || run(job, rx, &p2))
+            .spawn(move || run(job, track, rx, &p2))
             .context("création du fil d'export")?;
         Ok(Self { tx: Some(tx), handle: Some(handle), progress })
     }
@@ -211,7 +229,17 @@ impl Exporter {
     }
 }
 
-fn run(job: Job, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<PathBuf> {
+/// Le son n'a pas pu entrer dans la vidéo : il est écrit à côté, et l'utilisateur prévenu.
+fn sound_beside(path: &Path, pcm: &forgelight::fsb::Sound, why: &anyhow::Error, progress: &Progress) -> Result<()> {
+    let wav = path.with_extension("wav");
+    std::fs::write(&wav, pcm.wav()).with_context(|| trf!("création de {}", "creating {}", wav.display()))?;
+    let name = wav.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    *progress.note.lock().unwrap() =
+        Some(trf!("son non joint à la vidéo ({why:#}) : écrit dans {name}", "sound not added to the video ({why:#}): written to {name}"));
+    Ok(())
+}
+
+fn run(job: Job, track: Option<Soundtrack>, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<PathBuf> {
     match job {
         Job::Video { path, params } => {
             let enc = if params.mode == RateMode::Vbr2 {
@@ -232,12 +260,22 @@ fn run(job: Job, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<PathBuf> 
                     }
                 }
             };
-            video::write_mp4(&path, params.width, params.height, params.rate, &enc)?;
+            let mut audio = None;
+            if let Some(t) = track {
+                let pcm = t.mix(enc.samples.len());
+                match crate::aac::encode(&pcm) {
+                    Ok(a) => audio = Some(a),
+                    Err(e) => sound_beside(&path, &pcm, &e, progress)?,
+                }
+            }
+            video::write_mp4(&path, params.width, params.height, params.rate, &enc, audio.as_ref())?;
             Ok(path)
         }
         Job::Ffmpeg { path, params: p, exe, backend } => {
+            // avec du son : l'image d'abord, le son joint ensuite, une fois sa durée connue
+            let film = if track.is_some() { path.with_extension("image.mp4") } else { path.clone() };
             let encode =
-                |pass, next: &mut dyn FnMut() -> Result<Option<Yuv>>| ffmpeg::encode(&exe, backend, &p, &path, pass, next, &progress.done);
+                |pass, next: &mut dyn FnMut() -> Result<Option<Yuv>>| ffmpeg::encode(&exe, backend, &p, &film, pass, next, &progress.done);
             if p.mode == RateMode::Vbr2 && backend.true_two_pass() {
                 let staged = Staged::receive(&path, &p, rx, progress)?;
                 // statistiques de la 1re passe, à côté de la vidéo, effacées à la fin
@@ -259,6 +297,23 @@ fn run(job: Job, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<PathBuf> 
                 let (w, h) = (p.width, p.height);
                 let mut next = || -> Result<Option<Yuv>> { Ok(rx.recv().ok().map(|rgba| video::rgba_to_yuv(&rgba, w, h))) };
                 encode(ffmpeg::Pass::Single, &mut next)?;
+            }
+            if let Some(t) = track {
+                let pcm = t.mix(progress.done.load(Ordering::Relaxed));
+                let wav = path.with_extension("son.wav");
+                let joined = std::fs::write(&wav, pcm.wav())
+                    .map_err(anyhow::Error::from)
+                    .and_then(|_| ffmpeg::add_sound(&exe, &film, &wav, &path));
+                let _ = std::fs::remove_file(&wav);
+                match joined {
+                    Ok(()) => {
+                        let _ = std::fs::remove_file(&film);
+                    }
+                    Err(e) => {
+                        std::fs::rename(&film, &path)?;
+                        sound_beside(&path, &pcm, &e, progress)?;
+                    }
+                }
             }
             Ok(path)
         }
@@ -289,6 +344,10 @@ fn run(job: Job, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<PathBuf> 
                 write_image(&path, width, height, &rgba, format, quality)?;
                 k += 1;
                 progress.done.fetch_add(1, Ordering::Relaxed);
+            }
+            if let Some(t) = track.filter(|_| k > 0) {
+                let path = dir.join(format!("{base}.wav"));
+                std::fs::write(&path, t.mix(k).wav()).with_context(|| trf!("création de {}", "creating {}", path.display()))?;
             }
             Ok(dir)
         }
@@ -440,7 +499,11 @@ mod tests {
     }
 
     fn run_job(job: Job, imgs: &[Vec<u8>]) -> PathBuf {
-        let mut e = Exporter::start(job).unwrap();
+        run_with(job, None, imgs)
+    }
+
+    fn run_with(job: Job, track: Option<Soundtrack>, imgs: &[Vec<u8>]) -> PathBuf {
+        let mut e = Exporter::start(job, track).unwrap();
         for f in imgs {
             e.push_blocking(f.clone()).unwrap();
         }
@@ -573,6 +636,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Le son des vidéos est à sa place : exporté, relu par ffmpeg, comparé au mélange.
+    #[test]
+    fn films_have_sound() {
+        let (w, h) = (160u32, 90u32);
+        let rate = FrameRate::new(24_000, 1001);
+        // un signal qui ne se ressemble qu'à lui-même, à gauche surtout
+        let sweep: Vec<f32> = (0..30_000).map(|i| i as f32 / 48_000.0).map(|t| (t * (300.0 + 4000.0 * t) * std::f32::consts::TAU).sin() * 0.8).collect();
+        let track = || Soundtrack { voices: vec![Voice::raw(sweep.clone(), 0.5, [1.0, 0.25])], rate };
+        let params = |codec| VideoParams {
+            codec,
+            width: w,
+            height: h,
+            rate,
+            mode: RateMode::Crf,
+            target_bps: 1_000_000,
+            max_bps: 1_500_000,
+            crf: codec.crf_range().2,
+            speed: Speed::Fast,
+        };
+        let ff = ffmpeg::probe();
+        let read = |p: &Path, n: usize| {
+            let Some(ff) = &ff else { return println!("ffmpeg absent : son non relu") };
+            let out = std::process::Command::new(&ff.exe).args(["-v", "error", "-i"]).arg(p).args(["-map", "0:a", "-f", "s16le", "-"]).output().unwrap();
+            assert!(out.status.success() && out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+            let got: Vec<i16> = out.stdout.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect();
+            let want = track().mix(n).samples;
+            let short = (want.len() as i64 - got.len() as i64) / 2;
+            assert!(short.abs() < 1100, "{} : {short} échantillons de différence", p.display());
+            // décalage qui ressemble le plus au mélange
+            let left = |v: &[i16], i: i64| usize::try_from(i * 2).ok().and_then(|i| v.get(i)).copied().unwrap_or(0) as f64;
+            let score = |lag: i64| (20_000..60_000).step_by(3).map(|i| left(&want, i) * left(&got, i + lag)).sum::<f64>();
+            let lag = (-3000..=3000).max_by(|a, b| score(*a).total_cmp(&score(*b))).unwrap();
+            let power = |v: &[i16], c: usize| v.iter().skip(c).step_by(2).map(|s| (*s as f64).powi(2)).sum::<f64>().sqrt();
+            let (l, r) = (power(&got, 0), power(&got, 1));
+            println!("{} : décalage {lag}, volume {:.2}, droite/gauche {:.2}", p.display(), l / power(&want, 0), r / l);
+            assert!(lag.abs() <= 2 && (0.9..1.1).contains(&(l / power(&want, 0))) && (0.2..0.3).contains(&(r / l)));
+        };
+        // 48 images, et 5 seulement : un export arrêté avant le bruit
+        for n in [48usize, 5] {
+            let imgs = frames(w, h, n);
+            for codec in [Codec::H264, Codec::Av1] {
+                let path = out_dir().join(format!("son_{codec:?}_{n}.mp4"));
+                let p = run_with(Job::Video { path, params: params(codec) }, Some(track()), &imgs);
+                if n == 48 && !p.with_extension("wav").exists() {
+                    read(&p, n);
+                }
+                if let Some(ff) = &ff {
+                    let path = out_dir().join(format!("son_ff_{codec:?}_{n}.mp4"));
+                    let job = Job::Ffmpeg { path, params: params(codec), exe: ff.exe.clone(), backend: ffmpeg::Backend::Cpu };
+                    let p = run_with(job, Some(track()), &imgs);
+                    assert!(!p.with_extension("image.mp4").exists() && !p.with_extension("son.wav").exists());
+                    if n == 48 {
+                        read(&p, n);
+                    }
+                }
+            }
+        }
+        // séquence : un .wav à côté, de la durée des images
+        let dir = out_dir().join("son_sequence");
+        std::fs::create_dir_all(&dir).unwrap();
+        let job = Job::Sequence { dir: dir.clone(), base: "s".into(), format: ImageFormat::Bmp, quality: 90, width: w, height: h };
+        run_with(job, Some(track()), &frames(w, h, 24));
+        let wav = std::fs::metadata(dir.join("s.wav")).unwrap().len();
+        assert_eq!(wav, 44 + 4 * (24.0 * 1001.0 / 24_000.0 * 48_000.0f64).round() as u64);
     }
 
     #[test]

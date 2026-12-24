@@ -6,6 +6,7 @@ pub mod decals;
 pub mod dme;
 pub mod fbx;
 pub mod flora;
+pub mod fsb;
 pub mod fx;
 pub mod hash;
 pub mod items;

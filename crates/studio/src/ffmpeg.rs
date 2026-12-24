@@ -376,6 +376,19 @@ pub fn encode(
     Ok(())
 }
 
+/// Copie la vidéo `film` dans `out` en y joignant le son `wav` (AAC).
+pub fn add_sound(exe: &Path, film: &Path, wav: &Path, out: &Path) -> Result<()> {
+    let mut c = command(exe);
+    c.args(["-hide_banner", "-loglevel", "error", "-y", "-i"]).arg(film).arg("-i").arg(wav);
+    c.args(["-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart"]).arg(out);
+    let done = c.stdin(Stdio::null()).output().with_context(|| trf!("lancement de ffmpeg ({})", "starting ffmpeg ({})", exe.display()))?;
+    if !done.status.success() {
+        let log = String::from_utf8_lossy(&done.stderr);
+        bail!("ffmpeg : {}", log.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("?").trim());
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------ téléchargement
 
 /// Version de ffmpeg que le studio propose de télécharger : build « essentials » de

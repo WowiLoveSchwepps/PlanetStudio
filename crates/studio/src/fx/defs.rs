@@ -8,7 +8,8 @@
 //! - particules `.xml` (`definitionName`) et `.fxd` (`definitionName` + `continuous`) : fichier,
 //!   os (`boneName`), décalage, cap / tangage, échelle ;
 //! - lumières (`gelName`) : couleur, intensité, portée (`falloff`), cônes (degrés), exposant
-//!   (`power`), type (`lightType` 1 : projecteur), ombre.
+//!   (`power`), type (`lightType` 1 : projecteur), ombre ;
+//! - sons (`SubDef_Default`) : voir [`crate::sound`].
 //!
 //! Les os des effets sont des sockets d'`ActorSockets.xml` (par modèle : décalage en m, cap /
 //! tangage / roulis en degrés). Les zones de chaque carte (`<Carte>Areas.xml`) posent aussi des
@@ -28,6 +29,7 @@ pub enum SubKind {
     Light,
     Mesh,
     Decal,
+    Sound,
     Other,
 }
 
@@ -76,6 +78,8 @@ pub struct Resolved {
     pub meshes: Vec<MeshDef>,
     /// décalcomanies d'impact (noms de la table `ProjDecal`, une au hasard)
     pub decals: Vec<String>,
+    /// événements sonores (voir [`crate::sound::Events`])
+    pub sounds: Vec<u32>,
 }
 
 /// Condition (`requirementSetId`) des particules que seul le tireur voit, à la première personne.
@@ -90,6 +94,7 @@ pub struct FxDefs {
     lights: HashMap<u32, LightDef>,
     meshes: HashMap<u32, MeshDef>,
     decals: HashMap<u32, String>,
+    pub sounds: crate::sound::Events,
     /// effets d'impact d'un projectile (minuscules) : matière touchée → composite
     impacts: HashMap<String, HashMap<String, u32>>,
     /// modèle (minuscules) → socket (minuscules) → repère du socket
@@ -196,6 +201,7 @@ impl FxDefs {
                             "LIGHT" => SubKind::Light,
                             "MESH" => SubKind::Mesh,
                             "DECAL" => SubKind::Decal,
+                            "SOUND" => SubKind::Sound,
                             _ => SubKind::Other,
                         };
                         Some((kind, c.attribute("effectId")?.trim().parse().ok()?))
@@ -216,6 +222,8 @@ impl FxDefs {
                     .collect();
                 self.impacts.insert(name.to_ascii_lowercase(), by_material);
             }
+        } else if crate::sound::Events::is_table(first) {
+            self.sounds.add_table(root);
         } else if has("frameMin") {
             for n in defs(root) {
                 if let (Some(i), Some(name)) = (id(n), n.attribute("name")) {
@@ -284,6 +292,7 @@ impl FxDefs {
                 SubKind::Light => r.lights.extend(self.lights.get(&sid).cloned()),
                 SubKind::Mesh => r.meshes.extend(self.meshes.get(&sid).cloned()),
                 SubKind::Decal => r.decals.extend(self.decals.get(&sid).cloned()),
+                SubKind::Sound => r.sounds.push(sid),
                 SubKind::Other => {}
             }
         }

@@ -649,7 +649,18 @@ pub fn run(args: &[String]) -> Result<()> {
             crf: 20,
             speed: Speed::Medium,
         };
-        let mut enc = crate::export::Exporter::start(crate::export::Job::Video { path: file.into(), params })?;
+        // le son est entendu d'une caméra fixe : celle de la première image
+        let mut track = None;
+        if let Some((a, _)) = &arsenal {
+            scene.evaluate(0.0);
+            let (lo, hi) = scene.actor(root).unwrap().bounds_world();
+            let (c, y) = ((lo + hi) * 0.5, yaw.to_radians());
+            let ear = crate::sound::Ear::of(&ViewParams { eye: c + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5, target: c, fov_deg: 40.0 });
+            let voices = crate::gunfire::sounds_between(&mut scene, a, 0.0, *n as f32 + 1.0, 30.0, |_, _| ear);
+            println!("son : {} voix", voices.len());
+            track = Some(crate::export::Soundtrack { voices, rate: params.rate });
+        }
+        let mut enc = crate::export::Exporter::start(crate::export::Job::Video { path: file.into(), params }, track)?;
         let t0 = std::time::Instant::now();
         for f in 0..=*n {
             scene.evaluate(f as f32);

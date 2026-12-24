@@ -10,7 +10,7 @@
 //! la table des impacts par matière), la place du canon et de la fenêtre d'éjection
 //! (`ActorSockets.xml`), les modèles des traçantes, la cadence des armes automatiques, et les
 //! animations de tir. Le lien entre une arme et ses effets n'est dans aucune table lisible : il est
-//! déduit du nom de l'arme ([`Weapon::of`]). Les vitesses des projectiles et les dispersions sont
+//! déduit du nom de l'arme ([`Weapon::of`]), comme son bruit ([`Weapon::sound`]). Les vitesses des projectiles et les dispersions sont
 //! des valeurs de ce module, réglables tir par tir.
 
 use crate::clips::{BodyPart, DecodedClip};
@@ -20,6 +20,7 @@ use crate::fx::{self, Anchor, Effects};
 use crate::impacts::{Catalog, Impact};
 use crate::render::DecorLight;
 use crate::scene::Scene;
+use crate::sound::{Clip, Clips, Ear, Events, Voice};
 use forgelight::{GameData, Skeleton, Transform};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -156,6 +157,9 @@ pub struct Weapon {
     pub speed: f32,
     /// animation de tir du soldat (réseau `ThirdPerson.mrn`)
     pub recoil: Option<&'static str>,
+    /// événements sonores, du plus précis au plus général. Ceux des armes automatiques portent
+    /// leur cadence (`WPN_Carbine_NC_Mid_100ms`) : `*` prend la plus proche, `=` la même
+    pub sounds: Vec<String>,
 }
 
 // Tir debout de chaque famille d'armes. Les autres fusils (SMG, mitrailleuses, Lasher…) n'ont que
@@ -181,6 +185,31 @@ pub fn recoil_clips() -> impl Iterator<Item = &'static str> {
 impl Weapon {
     /// Arme à feu d'après le nom du modèle ; `None` pour le reste (couteaux, mines, outils…).
     pub fn of(asset: &str) -> Option<Weapon> {
+        let w = Weapon::looks(asset)?;
+        Some(Weapon { sounds: sounds(&asset.to_ascii_lowercase()), ..w })
+    }
+
+    /// Événement sonore du tir ; `ms` : temps entre deux coups de l'arme dans le jeu.
+    pub fn sound(&self, events: &Events, ms: f32) -> Option<u32> {
+        self.sounds.iter().find_map(|s| match s.split_once(['*', '=']) {
+            None => events.find(s),
+            Some((start, end)) => {
+                let (start, end) = (start.to_ascii_lowercase(), end.to_ascii_lowercase());
+                let exact = s.contains('=');
+                let found = events.names().filter_map(|(n, id)| {
+                    let kind = n.strip_prefix(&start)?.strip_suffix(&end)?;
+                    let digits = kind.trim_start_matches(|c: char| !c.is_ascii_digit());
+                    let off = (digits.parse::<f32>().ok()? - ms).abs();
+                    // à cadence égale : la version moyenne, puis la légère, puis la lourde
+                    let rank = ["mid_", "lt_", "hvy_"].iter().position(|k| kind.starts_with(k)).unwrap_or(3);
+                    (!exact || off < 0.5).then_some((off, rank, n, id))
+                });
+                found.min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2))).map(|f| f.3)
+            }
+        })
+    }
+
+    fn looks(asset: &str) -> Option<Weapon> {
         let low = asset.to_ascii_lowercase();
         let name = low.strip_prefix("weapon_")?.trim_end_matches(".adr");
         let has = |s: &str| name.contains(s);
@@ -236,6 +265,7 @@ impl Weapon {
             spread: 0.4,
             speed,
             recoil: Some(RIFLE),
+            sounds: Vec::new(),
         };
         let single = |w: Weapon| Weapon { auto: false, shots: 1, spread: 0.0, ..w };
         let rocket = |muzzle: Vec<String>, flight: Vec<String>, impact: &'static str, speed: f32| Weapon {
@@ -323,6 +353,77 @@ impl Weapon {
     }
 }
 
+/// Événements sonores du tir d'une arme (voir [`Weapon::sounds`]) ; `asset` en minuscules.
+fn sounds(asset: &str) -> Vec<String> {
+    let name = asset.trim_start_matches("weapon_").trim_end_matches(".adr");
+    let has = |s: &str| name.contains(s);
+    let part = |f: &str| name.split('_').any(|p| p == f);
+    // les robots NSO ont leurs armes (« NSX » dans les sons)
+    let nso = part("nso") || part("nsx");
+    let f = ["TR", "NC", "VS"].into_iter().find(|f| part(&f.to_ascii_lowercase())).unwrap_or("NS");
+    let common = f == "NS";
+    let v = |names: &[&str]| names.iter().map(|n| n.replace("{f}", f)).collect::<Vec<_>>();
+    let max = has("max") || ["hacksaw", "mutilator", "onslaught", "mercy", "blueshift"].iter().any(|s| has(s));
+    if max {
+        return if has("rocketlauncher") || has("antivehicle") {
+            v(&["WPN_RocketLauncher_{f}_Shoot", "WPN_RocketLauncher_TR_Shoot"])
+        } else if has("grenadelauncher") {
+            v(&["WPN_Grenade_Launcher_Max"])
+        } else if has("flakcannon") {
+            v(&["WPN_MAX_AA_Burster_Shoot"])
+        } else if f == "VS" {
+            v(&["WPN_MAX_VS_AI_Shoot"])
+        } else {
+            v(&["WPN_MAX_50Cal_{f}_Shoot", "WPN_MAX_50Cal_TR_Shoot"])
+        };
+    }
+    if has("pistolshotgun") {
+        v(&["WPN_Pistol_Shotgun_{f}_Shoot"])
+    } else if has("pistolbeamerheavy") {
+        v(&["WPN_Pistol_VS_Hvy_Shoot"])
+    } else if has("jackhammer") {
+        v(&["WPN_Shotgun_NC_Jackhammer_Shoot"])
+    } else if has("shotgunpump") {
+        v(&["WPN_Pump_Shot_{f}_Shoot", "WPN_Shotgun_{f}_Shoot"])
+    } else if has("shotgun") {
+        v(&["WPN_Shotgun_{f}_Shoot"])
+    } else if has("lasher") {
+        v(&["WPN_Lasher_VS_Shoot"])
+    } else if has("chaingun") {
+        v(&["WPN_Chaingun_TR_Shoot_OS"])
+    } else if has("assaultrifle") || has("hybridrifle") || has("snowball") {
+        match (nso, common) {
+            (true, _) => v(&["WPN_AssaultRifle_NSX_Yumi_Shoot"]),
+            (_, true) => v(&["WPN_AssaultRifle_NS_Shoot"]),
+            _ => v(&["WPN_AR_02_{f}_=ms", "WPN_AssaultRifle_{f}_*ms"]),
+        }
+    } else if has("carbine") {
+        if nso { v(&["WPN_Carbine_NSX_*ms"]) } else { v(&["WPN_Carbine_{f}_*ms"]) }
+    } else if has("lmg") {
+        if nso { v(&["WPN_LMG_NSX_*ms"]) } else { v(&["WPN_LMG_{f}_*ms"]) }
+    } else if has("smg") {
+        if nso { v(&["WPN_SMG_NSX_*ms"]) } else { v(&["WPN_SMG_{f}_*ms"]) }
+    } else if has("battlerifle") && (nso || common) {
+        v(&["WPN_Battle_Rifle_NSO1_160ms"])
+    } else if has("scoutrifle") || has("battlerifle") {
+        v(&["WPN_ScoutRifle_{f}_Shoot", "WPN_Scout_Rifle_NSX_Tomoe_80ms"])
+    } else if has("sniper") || has("railgun") {
+        if nso { v(&["WPN_SniperRifle_NSO_Shoot"]) } else { v(&["WPN_SniperRifle_{f}_Shoot"]) }
+    } else if has("rocketrifle") {
+        v(&["WPN_Rocklet_Rifle_Shoot"])
+    } else if has("rocketlauncher") || has("rpg") {
+        v(&["WPN_RocketLauncher_{f}_Shoot", "WPN_RocketLauncher_NS_Swarm_Shoot"])
+    } else if has("crossbow") {
+        v(&["WPN_Crossbow_NS"])
+    } else if has("revolver") {
+        v(&["WPN_Revolver_1_NS_Shoot"])
+    } else if has("pistolauto") || has("autopistol") {
+        v(&["WPN_Pistol_Auto_{f}_*ms", "WPN_Pistol_Auto_NS_*ms"])
+    } else {
+        v(&["WPN_Pistol_{f}_Shoot", "WPN_Pistol_TR_Shoot"])
+    }
+}
+
 /// Ce que demande une scène : ses armes qui tirent et les matières touchées.
 pub type Needs = BTreeSet<(String, String)>;
 
@@ -349,6 +450,8 @@ pub struct Kit {
     /// modèle de la traçante et longueur (m) de sa traînée, derrière la balle
     tracer: Option<(String, f32)>,
     impacts: HashMap<String, Resolved>,
+    /// bruit d'un coup, et de la fin d'une rafale
+    sound: Option<(u32, Option<u32>)>,
     pellets: u32,
     /// durées (s) : au canon, en vol, à l'impact (au-delà il n'en reste rien, sinon le trou)
     flash_life: f32,
@@ -365,6 +468,7 @@ pub struct Arsenal {
     pub rates: HashMap<String, f32>,
     /// à envoyer au rendu ([`crate::render::Renderer::set_shot_effects`])
     pub effects: Effects,
+    clips: Clips,
     defs: Option<Arc<FxDefs>>,
 }
 
@@ -408,7 +512,10 @@ impl Arsenal {
         let mut kits: HashMap<String, Kit> = HashMap::new();
         for (asset, material) in &needs {
             let Some(w) = Weapon::of(asset) else { continue };
-            let kit = kits.entry(asset.clone()).or_insert_with(|| Kit::new(game, &defs, asset, &w));
+            let kit = kits.entry(asset.clone()).or_insert_with(|| {
+                let ms = 60_000.0 / rates.get(asset).copied().unwrap_or(w.rate).max(1.0);
+                Kit::new(game, &defs, asset, &w, ms)
+            });
             kit.impacts.entry(material.clone()).or_insert_with(|| defs.impact(w.impact, material));
         }
         let mut files = BTreeSet::new();
@@ -435,7 +542,20 @@ impl Arsenal {
             k.flight_life = lasts(&k.flight, 0.0, &lives);
             k.impact_life = k.impacts.values().map(|r| lasts(r, SPAN, &lives)).fold(0.0, f32::max);
         }
-        Arsenal { needs, kits, rates, effects, defs: Some(defs) }
+        let heard = kits.values().filter_map(|k| k.sound).flat_map(|(shot, tail)| [Some(shot), tail]).flatten();
+        let clips = heard
+            .flat_map(|id| defs.sounds.files(id))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter_map(|f| match game.read(f).and_then(|d| forgelight::fsb::decode(&d)) {
+                Ok(s) => Some((f.to_string(), Arc::new(Clip::from(s)))),
+                Err(e) => {
+                    eprintln!("tirs : son {f} : {e:#}");
+                    None
+                }
+            })
+            .collect();
+        Arsenal { needs, kits, rates, effects, clips, defs: Some(defs) }
     }
 
     /// Les définitions du jeu sont-elles lues ?
@@ -465,7 +585,7 @@ fn socket_names(asset: &str) -> Vec<String> {
 }
 
 impl Kit {
-    fn new(game: &GameData, d: &FxDefs, asset: &str, w: &Weapon) -> Kit {
+    fn new(game: &GameData, d: &FxDefs, asset: &str, w: &Weapon, ms: f32) -> Kit {
         let first = |names: &[String]| names.iter().find(|n| d.has_composite(n)).map(|n| d.composite(None, n)).unwrap_or_default();
         let mut models = socket_names(asset);
         if let Ok(adr) = game.read(asset) {
@@ -492,6 +612,7 @@ impl Kit {
             flight: first(&w.flight),
             tracer: w.tracer.as_ref().map(|t| (t.to_ascii_lowercase(), 0.0)),
             impacts: HashMap::new(),
+            sound: w.sound(&d.sounds, ms).map(|id| d.sounds.shot_and_tail(id)),
             pellets: w.pellets.max(1),
             models,
             flash_life: 0.0,
@@ -672,6 +793,48 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
     out
 }
 
+/// Durée (s) au-delà de laquelle un bruit de tir est fini.
+const RING: f32 = 8.0;
+
+/// Bruits des tirs commencés de l'image `from` à l'image `to` (exclue), instants comptés depuis
+/// l'image 0. `ear` : la caméra qui écoute, à une image donnée. Aux bornes d'une lecture ou d'un
+/// export, ceux d'avant résonnent encore : voir [`ringing`].
+pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, fps: f32, ear: impl Fn(&Scene, f32) -> Ear) -> Vec<Voice> {
+    let mut out = Vec::new();
+    let Some(defs) = &arsenal.defs else { return out };
+    let fps = fps.max(1.0);
+    for b in scene.gunfire.clone() {
+        if b.frame as f32 >= to || b.last_frame(fps) < from {
+            continue;
+        }
+        let Some(actor) = scene.actor(b.weapon).filter(|a| a.visible) else { continue };
+        let Some(kit) = arsenal.kits.get(&actor.asset.to_ascii_lowercase()) else { continue };
+        let Some((shot, tail)) = kit.sound else { continue };
+        let shots = b.shots.clamp(1, MAX_SHOTS);
+        for k in 0..shots {
+            let at = b.shot_frame(k, fps);
+            if at < from || at >= to {
+                continue;
+            }
+            let Some(gun) = scene.world_at(b.weapon, at) else { continue };
+            let pos = (gun * kit.muzzle).w_axis.truncate();
+            let ear = ear(scene, at);
+            let secs = at as f64 / fps as f64;
+            let seed = (b.seed as u64) << 32 | (k as u64) << 1;
+            defs.sounds.play(&arsenal.clips, shot, secs, pos, &ear, seed, &mut out);
+            if let Some(tail) = tail.filter(|_| k + 1 == shots) {
+                defs.sounds.play(&arsenal.clips, tail, secs, pos, &ear, seed | 1, &mut out);
+            }
+        }
+    }
+    out
+}
+
+/// Image d'où prendre les bruits qui résonnent encore à l'image `frame`.
+pub fn ringing(frame: f32, fps: f32) -> f32 {
+    frame - RING * fps.max(1.0)
+}
+
 /// Animations de tir du soldat, jouées par la scène au moment des coups.
 #[derive(Clone)]
 pub struct Kicks {
@@ -787,6 +950,66 @@ mod tests {
         for no in ["Weapon_TR_Knife001.adr", "Weapon_Common_MineBoomer.adr", "Weapon_NSO_Attachment_ForwardGrip01.adr", "Armor_TR_Male.adr"] {
             assert!(w(no).is_none(), "{no}");
         }
+    }
+
+    #[test]
+    fn sounds_follow_the_fire_rate() {
+        let table = |names: &[&str]| {
+            let defs: String = names.iter().enumerate().map(|(i, n)| format!("<EffectDefinition name=\"{n}\" id=\"{i}\"><SubDef_Default/></EffectDefinition>")).collect();
+            let xml = format!("<Definitions>{defs}</Definitions>");
+            let mut e = Events::default();
+            e.add_table(roxmltree::Document::parse(&xml).unwrap().root_element());
+            e
+        };
+        let names = [
+            "WPN_AssaultRifle_NC_Hvy_100ms",
+            "WPN_AssaultRifle_NC_Mid_100ms",
+            "WPN_AssaultRifle_NC_Hvy_120ms",
+            "WPN_AR_02_NC_Hvy_128ms",
+            "WPN_Pistol_TR_Shoot",
+        ];
+        let e = table(&names);
+        let pick = |asset: &str, ms: f32| Weapon::of(asset).unwrap().sound(&e, ms).map(|i| names[i as usize]);
+        let ar = "Weapon_NC_AssaultRifle001.adr";
+        assert_eq!(pick(ar, 98.0), Some("WPN_AssaultRifle_NC_Mid_100ms"));
+        assert_eq!(pick(ar, 126.0), Some("WPN_AssaultRifle_NC_Hvy_120ms"));
+        assert_eq!(pick(ar, 128.0), Some("WPN_AR_02_NC_Hvy_128ms"));
+        assert_eq!(pick("Weapon_Common_Pistol001.adr", 200.0), Some("WPN_Pistol_TR_Shoot"));
+        assert_eq!(pick("Weapon_VS_LMG004.adr", 80.0), None);
+    }
+
+    /// Toutes les armes du jeu ont un bruit, et ses fichiers se lisent (jeu installé).
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn every_weapon_is_heard() {
+        let mut game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        game.load_namelist(&forgelight::default_namelist_path(), &Default::default()).unwrap();
+        let defs = fx::definitions(&game);
+        let text = |h: u64| String::from_utf8_lossy(&game.index.read_hash(h).unwrap()).into_owned();
+        let rates = refire(&text(ITEMS_HASH), &text(WEAPONS_HASH));
+        let mut names = game.index.names_with_ext("adr");
+        names.sort();
+        let (mut mute, mut files) = (Vec::new(), BTreeSet::new());
+        for n in names {
+            let Some(w) = Weapon::of(&n) else { continue };
+            let known = rates.get(&n.to_ascii_lowercase()).copied();
+            let ms = 60_000.0 / known.unwrap_or(w.rate);
+            match w.sound(&defs.sounds, ms) {
+                Some(id) => {
+                    let f = defs.sounds.files(id);
+                    println!("{n} | {ms:.0} ms{} | {} | {} fichiers", if known.is_some() { "" } else { " ?" }, defs.sounds.name(id).unwrap(), f.len());
+                    if f.is_empty() {
+                        mute.push(n);
+                    }
+                    files.extend(f.into_iter().map(str::to_string));
+                }
+                None => mute.push(n),
+            }
+        }
+        let broken: Vec<_> = files.iter().filter(|f| !game.read(f).and_then(|d| forgelight::fsb::decode(&d)).is_ok()).collect();
+        println!("{} fichiers, illisibles : {broken:?}", files.len());
+        assert!(files.len() > 100 && broken.is_empty());
+        assert!(mute.is_empty(), "muettes : {mute:?}");
     }
 
     #[test]

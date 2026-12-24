@@ -5,6 +5,7 @@ use super::StudioApp;
 use crate::anim::Interp;
 use crate::gunfire::{self, Arsenal, Burst, Needs, Weapon, MATERIALS};
 use crate::scene::Actor;
+use crate::sound::Ear;
 use eframe::egui::{self, Color32, RichText};
 use glam::{Mat4, Quat, Vec2, Vec3};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ pub(super) struct GunfireState {
     /// effets en cours de lecture
     loading: Option<Needs>,
     kicks: Option<gunfire::Kicks>,
+    player: crate::player::Player,
     /// rafale choisie (réglages affichés)
     pub(super) sel: Option<u64>,
     /// rafale glissée dans la timeline : son numéro et sa dernière image
@@ -86,7 +88,9 @@ fn ray_actor(a: &Actor, o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
 impl StudioApp {
     /// Un autre jeu est ouvert : ses effets sont à relire.
     pub(super) fn reset_gunfire(&mut self) {
-        self.gun = GunfireState::default();
+        self.gun.player.stop();
+        let player = std::mem::take(&mut self.gun.player);
+        self.gun = GunfireState { player, ..Default::default() };
     }
 
     pub(super) fn gunfire_loaded(&mut self, mut a: Arsenal) {
@@ -146,6 +150,65 @@ impl StudioApp {
         let decor = decor.as_ref().map(|(z, o)| (z.as_str(), *o));
         let fired = gunfire::fire(&mut self.scene, &self.gun.arsenal, frame, self.fps, decor, &self.impact_catalog);
         self.renderer.set_shots(fired, &self.impact_catalog);
+    }
+
+    /// Fait entendre les tirs pendant la lecture, depuis la caméra affichée.
+    pub(super) fn sound_tick(&mut self) {
+        if !self.playing || self.export.busy() {
+            self.gun.player.stop();
+            return;
+        }
+        // la sortie audio ne s'ouvre que s'il y a de quoi l'utiliser
+        if self.scene.gunfire.is_empty() || !self.gun.arsenal.ready() {
+            return;
+        }
+        let fps = self.fps.max(1.0);
+        let volume = if self.config.sound.mute { 0.0 } else { self.config.sound.volume };
+        let end = (self.play_range().1 as f64 + 0.01) / fps as f64;
+        let Some(w) = self.gun.player.tick(self.frame as f64 / fps as f64, end, volume) else { return };
+        let (from, to) = (w.from as f32 * fps, w.to as f32 * fps);
+        let from = if w.fresh { gunfire::ringing(from, fps) } else { from };
+        // la caméra de prise peut bouger d'ici au coup ; celle de travail ne se devine pas
+        let through = self.shot_view && self.cam_rec.is_none() && self.shot_preview.is_none();
+        let now = Ear::of(&self.current_view());
+        let ear = |s: &crate::scene::Scene, f: f32| if through { Ear::of(&s.camera.view_at(f)) } else { now };
+        let voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, to, fps, ear);
+        self.gun.player.play(voices);
+    }
+
+    /// Bruits des tirs de l'image `first` et des `frames` suivantes, entendus depuis la caméra de
+    /// prise ; `None` s'il n'y en a pas.
+    pub(super) fn soundtrack(&mut self, first: f32, frames: f64, rate: crate::video::FrameRate) -> Option<crate::export::Soundtrack> {
+        self.scene.ground = self.footing();
+        self.scene.walking = self.walking();
+        self.prepare_gunfire_export();
+        let fps = self.fps.max(1.0);
+        let ear = |s: &crate::scene::Scene, f: f32| Ear::of(&s.camera.view_at(f));
+        let from = gunfire::ringing(first, fps);
+        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, first + frames as f32, fps, ear);
+        for v in &mut voices {
+            v.at -= first as f64 / fps as f64;
+        }
+        (!voices.is_empty()).then_some(crate::export::Soundtrack { voices, rate })
+    }
+
+    /// Volume de la lecture (barre de transport).
+    pub(super) fn volume_ui(&mut self, ui: &mut egui::Ui) {
+        let s = &mut self.config.sound;
+        let icon = if s.mute || s.volume <= 0.0 { "🔇" } else { "🔊" };
+        let mut save = false;
+        ui.menu_button(icon, |ui| {
+            save |= ui.checkbox(&mut s.mute, tr!("Couper le son", "Mute")).changed();
+            let mut pct = s.volume * 100.0;
+            let r = ui.add_enabled(!s.mute, egui::Slider::new(&mut pct, 0.0..=100.0).fixed_decimals(0).suffix(" %"));
+            s.volume = pct / 100.0;
+            save |= r.drag_stopped() || (r.changed() && !r.dragged());
+        })
+        .response
+        .on_hover_text(tr!("Son des tirs pendant la lecture (les exports gardent leur propre volume)", "Gunfire sound during playback (exports keep their own volume)"));
+        if save {
+            self.config.save();
+        }
     }
 
     /// Arme à feu d'un acteur : lui-même, ou la première que porte son personnage.

@@ -198,6 +198,11 @@ publishes the archive and its checksum.
     last one started moves the body.
   - The bullet holes on the scenery last as long as the timeline says: they are not added to the
     hand-placed impacts.
+  - **Sound**: shots are heard during playback and in videos, with the game's sounds, from the
+    displayed camera (the shot camera in an export): quieter with distance, replaced far away by
+    their distant version, on the left or right according to their direction. An automatic weapon
+    plays the sound the game made for its fire rate, then its end of burst. The "🔊" button next to
+    "Loop" sets or mutes playback, with no effect on exports.
 - <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
   window):
   - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
@@ -645,6 +650,10 @@ publishes the archive and its checksum.
   - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
     file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
     format (×2 by default), post-processing and render quality in the window.
+  - **Gunfire sound** (Options section, on by default): a 192 kbit/s stereo AAC track in MP4 files,
+    encoded by Windows (or by ffmpeg when it encodes the video); a `.wav` file next to an image
+    sequence. A GIF has no sound, and a range without shots gives a video with no audio track. If
+    Windows' AAC encoder is missing ("N" editions), the sound is written to a `.wav` file alongside.
   - In Rust, without ffmpeg: H.264 with OpenH264 (built from its sources, High profile), AV1 with
     rav1e, MP4 muxing written by hand. 2-pass VBR sets the frames aside in a temporary file next
     to the video (deleted at the end): an analysis pass measures the complexity of each second,
@@ -778,6 +787,7 @@ flcli eco <game_folder> Indar 15              # where green grass grows (ecosyst
 flcli teinte <game_folder> Amerish -16 12     # a chunk's vertex normals, average color of its quarters
 flcli zone <game_folder> Indar @2342,-2079,8  # actors with an instance less than 8 m from the point
 flcli png <game_folder> snow_strip.dds snow.png   # decodes a texture to PNG
+flcli sons <game_folder> WPN_Carbine_TR sounds\  # decodes game sounds (.fsb) to WAV
 flcli versions <game_folder> sky_amerish.xml copies   # every copy of an asset in the archives
 flcli audit <game_folder> Hossin              # the scenery's actors, textures, effects and materials
 flcli materiau <game_folder> GroundFog        # models with a material of this definition
@@ -805,6 +815,7 @@ crates/forgelight   library that reads the game's formats
   dme.rs            DMOD v4 models and DMAT materials (index size: the high bit is a flag)
   materials.rs      materials_3.xml (vertex layouts)
   model.rs          vertex, weight and bone decoding
+  fsb.rs            game sounds (.fsb): FMOD FSB5, IMA ADPCM
   skeleton.rs       bone names, hierarchy, poses
   adr.rs            actors (.adr)
   morpheme.rs       Morpheme networks (.mrn): skeleton, tables, NSA clips
@@ -823,6 +834,9 @@ crates/studio       the editor (eframe/egui + wgpu)
   decal.rs          decals: catalog, per-actor settings
   impacts.rs        impacts on the scenery (ProjDecal): catalog, random draw, shader data
   gunfire.rs        shots: weapons, the game's effects and fire rates, trajectories, recoil
+  sound.rs          sounds: the game's events, distance and direction, mixing
+  player.rs         sound playback in the view, in step with the timeline
+  aac.rs            MP4 audio track: Windows' AAC encoder (Media Foundation)
   skins.rs          soldier skins: the game's armors and helmets by faction, sex and class
   decor.rs          map scenery: selection within a radius, parallel loading
   relief.rs         scenery relief: ground under a point, steps, walls and slopes
@@ -875,6 +889,12 @@ crates/studio       the editor (eframe/egui + wgpu)
   bits, rotations on 3×16 bits). The Morpheme skeleton's bind pose matches the `.dme` one within
   0.06°.
 
+- **FSB5 (sounds)**: one sound per file. Infantry weapons, footsteps and explosions use IMA ADPCM
+  (36-byte blocks per channel for 64 samples), checked against ffmpeg on 150 files; Vorbis sounds
+  (engines) are not read. What a shot plays comes from an unnamed table (`0018C90AB0F51B6B`,
+  `<Definitions>` with `SubDef_Default`): 3,446 events with their files, volume, pitch, delay,
+  distance crossfade and fire rate. `rolloffScale` is taken as the distance within which the sound
+  keeps its full volume: an interpretation.
 - **FBX (Mixamo)**: binary FBX 7.x (64-bit header fields from 7500 on, zlib arrays). Each `Model`
   node is evaluated like the FBX SDK does: T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹ · Soff · Sp · S
   · Sp⁻¹, with Euler angles in `RotationOrder` order. Pre-rotations only count if
@@ -1408,6 +1428,9 @@ crates/studio       the editor (eframe/egui + wgpu)
   a flat ground at y = 0. Still to do: the
   repeated detail relief (`Shared_Characters_*`, chosen by `_DS`) and showing the panorama as a
   background (it is only 256×128 pixels, too blurry for a backdrop).
+- Sound: only gunfire is heard (no impacts, footsteps, vehicles or ambience). No game table links a
+  weapon to its sound: it is deduced from its family, empire and fire rate, so it may be that of a
+  similar weapon. No echo, and nothing between the shooter and the camera muffles the sound.
 - Shots: the client does not say which effects a weapon uses, so they are deduced from its name.
   Bullet speed and spread are studio values, and the muzzle light is stronger than the game's, which
   would not be visible. The ground material is guessed per map. "Turn and shoot here" only turns the
