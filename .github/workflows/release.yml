@@ -41,10 +41,10 @@ jobs:
           $changes = @(git log $range --no-merges --format=%s |
             Where-Object { $_ -notmatch '^Version \d' -and $seen.Add($_) } |
             ForEach-Object { "- $_" })
-          if (-not $changes) { $changes = @("- Corrections et améliorations mineures") }
+          if (-not $changes) { $changes = @("- Minor fixes and improvements") }
           $changes -join "`n" | Set-Content -Encoding utf8NoBOM -NoNewline "$env:RUNNER_TEMP/changes.md"
           $notes = $changes -join "`n"
-          if ($prev) { $notes += "`n`nHistorique complet : ${{ github.server_url }}/${{ github.repository }}/compare/$prev...$tag" }
+          if ($prev) { $notes += "`n`nFull changelog: ${{ github.server_url }}/${{ github.repository }}/compare/$prev...$tag" }
           $notes | Set-Content -Encoding utf8NoBOM -NoNewline "$env:RUNNER_TEMP/notes.md"
           Write-Host $notes
 
@@ -102,10 +102,10 @@ jobs:
           $payload = @{
             username = "PlanetStudio"
             embeds   = @(@{
-              title       = "PlanetStudio $tag est disponible"
+              title       = "PlanetStudio $tag is available"
               url         = $url
               color       = 5214184
-              description = "**Nouveautés**`n$changes`n`n[Télécharger]($url) · ou via la mise à jour intégrée"
+              description = "**What's new**`n$changes`n`n[Download]($url) · or use the built-in updater"
               timestamp   = (Get-Date).ToUniversalTime().ToString("o")
             })
           } | ConvertTo-Json -Depth 5
