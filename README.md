@@ -207,6 +207,10 @@ publishes the archive and its checksum.
     (the weapon or tool held while walking) can be chosen: rifle, pistol, rocket launcher,
     grenade launcher, medical kit or construction tool. The game's saw-toothed cycles are left
     out.
+  - **Movement paths** (View menu): the work view shows the line each character follows on the
+    ground from A to B, with chevrons in the direction of travel, a small circle at the start and
+    a double circle at the destination. It climbs steps as the character does, fades where it has
+    already been and follows B while it is dragged. It never appears in the shot, photos or videos.
 - <a id="pose-copy-paste"></a>**Pose copy-paste**: `Ctrl+C` copies the pose of the selected
   character, `Ctrl+V` pastes it on another character at the current frame (`Ctrl+Shift+V`:
   mirrored left / right). The same commands are in the Edit menu, in the inspector and in the
@@ -801,6 +805,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   decor.rs          map scenery: selection within a radius, parallel loading
   relief.rs         scenery relief: ground under a point, steps, walls and slopes
   walk.rs           automatic walk between two positions, with the game's cycles
+  travel.rs         movement paths shown on the ground in the work view
   foot_ik.rs        feet resting on the ground (two-bone leg IK, for display)
   sky.rs            map skies: the game's dome, celestial bodies and clouds by hour (sky_<map>.xml)
   particles.rs      ambient particles: effects by continent, settings, textures

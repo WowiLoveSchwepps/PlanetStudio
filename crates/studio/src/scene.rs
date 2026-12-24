@@ -211,20 +211,30 @@ pub fn ground_between_keys(track: &Track, g: &crate::relief::Footing, frame: f32
     if i == 0 || i >= keys.len() || keys[i - 1].frame as f32 == frame {
         return None;
     }
-    let (a, b) = (&keys[i - 1], &keys[i]);
+    ground_along(track, g, i, frame, |_, _| ())
+}
+
+/// Rejoue la marche de la clé `i - 1` vers la clé `i` jusqu'à l'image `until` (voir
+/// [`ground_between_keys`]) : `visit` reçoit chaque pas (image, pieds), et la hauteur atteinte est
+/// rendue. `None`, sans aucun pas, si l'une des deux clés est en l'air.
+pub fn ground_along(track: &Track, g: &crate::relief::Footing, i: usize, until: f32, mut visit: impl FnMut(f32, Vec3)) -> Option<f32> {
+    let (a, b) = (&track.keys[i - 1], &track.keys[i]);
     if !(key_on_ground(g, a) && key_on_ground(g, b)) {
         return None;
     }
     let mut y = g.ground_y(a.t[0], a.t[2], a.t[1])?;
     let (mut f, mut p) = (a.frame as f32, Vec3::from(a.t));
-    while f < frame {
-        let next = (f + 1.0).min(frame);
+    visit(f, Vec3::new(p.x, y, p.z));
+    while f < until {
+        let next = (f + 1.0).min(until);
         let q = track.sample(next)?.translation;
         // pas de 10 cm au plus : une course rapide ne saute pas de marches
         let n = (Vec3::new(q.x - p.x, 0.0, q.z - p.z).length() / 0.1).ceil().max(1.0) as usize;
         for k in 1..=n {
-            let r = if n == 1 { q } else { track.sample(f + (next - f) * k as f32 / n as f32)?.translation };
+            let at = if k == n { next } else { f + (next - f) * k as f32 / n as f32 };
+            let r = if k == n { q } else { track.sample(at)?.translation };
             y = g.ground_y(r.x, r.z, y).unwrap_or(y);
+            visit(at, Vec3::new(r.x, y, r.z));
         }
         (f, p) = (next, q);
     }

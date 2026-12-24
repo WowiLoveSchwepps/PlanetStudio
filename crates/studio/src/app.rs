@@ -541,6 +541,9 @@ pub struct StudioApp {
     show_monitor: bool,
     show_skeleton: bool,
     show_all_skeletons: bool,
+    /// tracé au sol des déplacements dans la vue de travail (voir [`crate::travel`])
+    show_travel: bool,
+    travel: HashMap<u64, crate::travel::Cached>,
     show_grid: bool,
     /// rotation de la grille autour de l'axe vertical (degrés), enregistrée avec le projet
     grid_yaw: f32,
@@ -907,6 +910,8 @@ impl StudioApp {
             show_monitor: true,
             show_skeleton: true,
             show_all_skeletons: false,
+            show_travel: true,
+            travel: HashMap::new(),
             show_grid: true,
             grid_yaw: 0.0,
             grid_origin: Vec3::ZERO,
@@ -3157,6 +3162,19 @@ impl StudioApp {
         view.eye.distance(pivot) * 0.12
     }
 
+    /// Met à jour le tracé des déplacements des acteurs visibles (pas des pièces attachées).
+    fn sync_travel(&mut self) {
+        let ground = self.scene.ground.as_ref();
+        let mut old = std::mem::take(&mut self.travel);
+        if !self.show_travel || self.shot_view {
+            return;
+        }
+        for a in self.scene.actors.iter().filter(|a| a.visible && a.attachment.is_none()) {
+            let cached = old.remove(&a.id).filter(|c| c.is_current(&a.anim.root, ground));
+            self.travel.insert(a.id, cached.unwrap_or_else(|| crate::travel::Cached::new(&a.anim.root, ground)));
+        }
+    }
+
     fn build_lines(&self, view: &ViewParams) -> Lines {
         let mut l = Lines::default();
         if self.show_grid {
@@ -3219,6 +3237,12 @@ impl StudioApp {
             l.line(sun - to_sun * r, center, [c[0], c[1], c[2], 0.35], true);
             let ground = Vec3::new(sun.x, 0.0, sun.z);
             l.line(ground, Vec3::new(center.x, 0.0, center.z), [c[0], c[1], c[2], 0.25], false);
+        }
+        // déplacements : par où passe chaque personnage
+        for (id, t) in &self.travel {
+            for leg in &t.legs {
+                crate::travel::draw(&mut l, leg, self.frame, view.eye, self.sel_actor == Some(*id));
+            }
         }
         // squelettes
         if self.show_skeleton {
@@ -3714,6 +3738,7 @@ impl StudioApp {
             // flore du sol autour de la vue et de la caméra de prise (moniteur)
             let shot_eye = self.shot_params(self.frame).eye;
             self.follow_flora(Some(shot_eye));
+            self.sync_travel();
             let lines = self.build_lines(&view);
             let mut items = self.draw_items(true);
             // vue « Prise » : la caméra de prise au début de la pose, au même champ élargi
@@ -6909,6 +6934,14 @@ impl eframe::App for StudioApp {
                     ui.checkbox(&mut self.show_monitor, tr!("Moniteur de la caméra de prise", "Shot camera monitor"));
                     ui.checkbox(&mut self.show_skeleton, tr!("Squelette de la sélection", "Selection skeleton"));
                     ui.checkbox(&mut self.show_all_skeletons, tr!("Squelettes de tous les acteurs", "Skeletons of all actors"));
+                    ui.checkbox(&mut self.show_travel, tr!("Tracé des déplacements", "Movement paths")).on_hover_text(tr!(
+                        "Quand un personnage va d'une position (clé) à une autre : la ligne au sol qu'il suit, \
+                         du départ (petit cercle) à l'arrivée (double cercle). Estompée là où il est déjà passé. \
+                         Vue de travail seulement, jamais dans la prise, les photos ni les vidéos.",
+                        "When a character goes from one position (key) to another: the line it follows on the \
+                         ground, from the start (small circle) to the destination (double circle). Faded where it \
+                         has already been. Work view only, never in the shot, photos or videos."
+                    ));
                     ui.separator();
                     if ui.button(tr!("⚙ Qualité graphique…", "⚙ Graphics quality…")).clicked() {
                         self.quality_open = true;

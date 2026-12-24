@@ -212,6 +212,11 @@ son empreinte.
     animation déjà posée sur ses os entre les deux positions garde la main. L'allure (l'arme ou
     l'outil tenu en marchant) se choisit : fusil, pistolet, lance-roquettes, lance-grenades,
     trousse de soins ou outil de construction. Les cycles en dents de scie du jeu sont écartés.
+  - **Tracé des déplacements** (menu Affichage) : la vue de travail montre la ligne que suit
+    chaque personnage au sol de A à B, avec des chevrons dans le sens de la marche, un petit
+    cercle au départ et un double cercle à l'arrivée. Il monte les marches comme le personnage,
+    s'estompe là où il est déjà passé et suit B pendant qu'on le glisse. Il n'apparaît jamais dans
+    la prise, les photos ni les vidéos.
 - <a id="copier-coller-de-pose"></a>**Copier-coller de pose** : `Ctrl+C` copie la pose du personnage sélectionné, `Ctrl+V` la colle sur
   un autre personnage à l'image courante (`Ctrl+Maj+V` : en miroir gauche / droite). Les mêmes
   commandes sont dans le menu Édition, dans l'inspecteur et au clic droit sur un personnage de la
@@ -812,6 +817,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
   relief.rs         relief du décor : sol sous un point, marches, murs et pentes
   walk.rs           marche automatique entre deux positions, avec les cycles du jeu
+  travel.rs         tracé des déplacements au sol dans la vue de travail
   foot_ik.rs        pieds posés sur le sol (IK des jambes à deux os, à l'affichage)
   sky.rs            ciel des cartes : dôme, astres et nuages du jeu selon l'heure (sky_<carte>.xml)
   particles.rs      particules d'ambiance : effets par continent, réglages, textures
