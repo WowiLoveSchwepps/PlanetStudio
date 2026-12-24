@@ -146,12 +146,18 @@ son empreinte.
     `Armor_<faction>_Skins_*` comme PS_AVA, Arbiter, Havoc ou Operative ; casques de classe et
     casques `All`, casquettes, éditions spéciales ; pour les robots NSO, armures SecurityForce et
     Aurax et têtes Bot, Operative…). Chaque liste a un filtre (plusieurs mots possibles :
-    « auraxium look001 ») et le bouton 🎲 tire armure et casque au hasard ; ↺ revient au
+    « drakon lit ») et le bouton 🎲 tire armure et casque au hasard ; ↺ revient au
     soldat par défaut. Une pièce d'armure se pose par-dessus la combinaison de base de la
     classe, qui garde bottes et gants. La classe « Base » propose les armures de toutes les
     classes. Les pièces de MAX n'apparaissent que pour la classe MAX ; les modèles d'interface
     `*_UI` et les casques NSO féminins (le robot n'a qu'un corps masculin) ne sont pas proposés. La troupe de danseurs garde l'équipement par
     défaut.
+  - **Noms du jeu** : armures et casques portent leur nom officiel en anglais (« Heavy Assault
+    Drakon Armor », « Commissar Cap »), lu dans ton installation (`ClientItemDefinitions.txt` et
+    `Locale/en_us_data.dat`). Une variante sans nom propre reprend celui de l'armure de base
+    (« … (Lit) ») ; les modèles que le jeu ne nomme pas gardent un nom tiré du fichier. Le nom du
+    fichier reste visible dans l'infobulle et dans la liste des assets, et les filtres acceptent
+    les deux.
   - **Changer les skins d'un soldat existant** (inspecteur, section Skins) : sélectionnez le
     corps ou l'une de ses pièces. Les mêmes listes Armure et Casque, plus « Aucune » / « Aucun
     casque » et 🎲, remplacent la pièce fusionnée sur le corps. La nouvelle pièce reprend le

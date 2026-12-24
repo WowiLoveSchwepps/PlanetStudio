@@ -144,11 +144,16 @@ publishes the archive and its checksum.
     `Upgrade`, Auraxium, Holographic, Gold, biome variants, `Armor_<faction>_Skins_*` skins such
     as PS_AVA, Arbiter, Havoc or Operative; class helmets and `All` helmets, caps, special
     editions; for NSO robots, SecurityForce and Aurax armors and Bot, Operative… heads). Each list
-    has a filter (several words allowed: "auraxium look001") and the 🎲 button picks an armor and a
+    has a filter (several words allowed: "drakon lit") and the 🎲 button picks an armor and a
     helmet at random; ↺ goes back to the default soldier. An armor piece goes on top of the class's
     base suit, which keeps its boots and gloves. The "Base" class offers the armors of every class.
     MAX pieces only show up for the MAX class; `*_UI` interface models and female NSO helmets (the
     robot only has a male body) are not offered. The dance troupe keeps the default equipment.
+  - **Game names**: armors and helmets show their official English name ("Heavy Assault Drakon
+    Armor", "Commissar Cap"), read from your installation (`ClientItemDefinitions.txt` and
+    `Locale/en_us_data.dat`). A variant without its own name takes the base armor's ("… (Lit)");
+    models the game does not name keep a name made from the file. The file name stays visible in
+    the tooltip and in the asset list, and the filters accept both.
   - **Changing the skins of an existing soldier** (inspector, Skins section): select the body or
     one of its pieces. The same Armor and Helmet lists, plus "None" / "No helmet" and 🎲, replace
     the piece merged onto the body. The new piece takes the body's camo and decal, and the

@@ -49,6 +49,34 @@ pub fn jenkins_upper(s: &str) -> u32 {
     jenkins(s.to_ascii_uppercase().as_bytes())
 }
 
+/// `lookup2` de Bob Jenkins (graine nulle) : clés des textes de `Locale/*_data.dat`.
+pub fn lookup2(data: &[u8]) -> u32 {
+    fn mix(a: &mut u32, b: &mut u32, c: &mut u32) {
+        for (r, s, t) in [(13, 8, 13), (12, 16, 5), (3, 10, 15)] {
+            *a = a.wrapping_sub(*b).wrapping_sub(*c) ^ (*c >> r);
+            *b = b.wrapping_sub(*c).wrapping_sub(*a) ^ (*a << s);
+            *c = c.wrapping_sub(*a).wrapping_sub(*b) ^ (*b >> t);
+        }
+    }
+    let word = |b: &[u8]| b.iter().rev().fold(0u32, |w, &x| (w << 8) | x as u32);
+    let (mut a, mut b, mut c) = (0x9e37_79b9u32, 0x9e37_79b9u32, 0u32);
+    let blocks = data.chunks_exact(12);
+    let tail = blocks.remainder();
+    for k in blocks {
+        a = a.wrapping_add(word(&k[0..4]));
+        b = b.wrapping_add(word(&k[4..8]));
+        c = c.wrapping_add(word(&k[8..12]));
+        mix(&mut a, &mut b, &mut c);
+    }
+    let part = |i: usize, j: usize| word(&tail[i.min(tail.len())..j.min(tail.len())]);
+    // l'octet bas de `c` est réservé à la longueur
+    c = c.wrapping_add(data.len() as u32).wrapping_add(part(8, 11) << 8);
+    a = a.wrapping_add(part(0, 4));
+    b = b.wrapping_add(part(4, 8));
+    mix(&mut a, &mut b, &mut c);
+    c
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -57,5 +85,8 @@ mod tests {
         assert_eq!(jenkins(b"Character"), 0x833509aa);
         assert_eq!(jenkins_upper("Armor_TR_Shared_All_DS.dds"), 0xe0f49baa);
         assert_eq!(jenkins_upper("WORLDROOT"), 0xa2897232);
+        assert_eq!(lookup2(b"Global.Text.273"), 0xd890bb50);
+        assert_eq!(lookup2(b"Global.Text.45"), 0x00042fc0);
+        assert_eq!(lookup2(b"Global.Text.1234567"), 0xee0ac466);
     }
 }
