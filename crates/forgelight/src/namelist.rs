@@ -138,6 +138,10 @@ pub fn load(path: &Path) -> Result<Vec<String>> {
 
 /// Charge la namelist depuis le cache ou la reconstruit.
 pub fn load_or_build(index: &mut AssetIndex, cache: &Path, progress: &AtomicUsize) -> Result<()> {
+    // client d'août 2014 : les archives .pack donnent déjà tous les noms
+    if index.is_2014() {
+        return Ok(());
+    }
     let loaded = load(cache).map(|names| index.add_names(names)).unwrap_or(0) > 0;
     if !loaded {
         let mut found = build(index, progress);
