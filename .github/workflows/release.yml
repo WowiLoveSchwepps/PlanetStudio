@@ -1,8 +1,8 @@
-# Publie une Release quand un tag de version est poussé :
+# Publishes a Release when a version tag is pushed:
 #   git tag v0.2.0
 #   git push origin v0.2.0
-# Le tag doit correspondre à la version de Cargo.toml ([workspace.package] version).
-# PlanetStudio lit cette Release pour proposer la mise à jour (crates/studio/src/update.rs).
+# The tag must match the version in Cargo.toml ([workspace.package] version).
+# PlanetStudio reads this Release to offer the update (crates/studio/src/update.rs).
 name: Release
 
 on:
@@ -18,17 +18,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0 # historique et tags complets, pour le changelog
+          fetch-depth: 0 # full history and tags, for the changelog
 
       - name: Check tag matches Cargo.toml version
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}".TrimStart('v')
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
-          if ($tag -ne $ver) { Write-Error "Tag v$tag different de la version de Cargo.toml ($ver)"; exit 1 }
+          if ($tag -ne $ver) { Write-Error "Tag v$tag does not match the Cargo.toml version ($ver)"; exit 1 }
 
-      # Changelog = sujets des commits depuis le tag précédent (hors merges, hors « Version x.y.z »,
-      # doublons retirés). Sert de notes à la Release (affichées par l'updater) et à l'annonce Discord.
+      # Changelog = commit subjects since the previous tag (without merges, "Version x.y.z" commits
+      # and duplicates). Used for the Release notes (shown by the updater) and the Discord announcement.
       - name: Changelog
         shell: pwsh
         run: |
@@ -83,19 +83,19 @@ jobs:
             PlanetStudio-windows-x64.zip PlanetStudio-windows-x64.zip.sha256 `
             --title "PlanetStudio ${{ github.ref_name }}" --notes-file "$env:RUNNER_TEMP/notes.md"
 
-      # Annonce sur Discord (secret WEBHOOK = URL du webhook du salon). Sans le secret, l'étape
-      # ne fait rien ; si Discord échoue, la Release reste publiée et le job reste vert.
+      # Announces on Discord (WEBHOOK secret = the channel's webhook URL). Without the secret, the step
+      # does nothing; if Discord fails, the Release stays published and the job stays green.
       - name: Discord announcement
         continue-on-error: true
         env:
           WEBHOOK: ${{ secrets.WEBHOOK }}
         shell: pwsh
         run: |
-          if (-not $env:WEBHOOK) { Write-Host "Secret WEBHOOK absent : annonce ignorée"; exit 0 }
+          if (-not $env:WEBHOOK) { Write-Host "WEBHOOK secret not set: skipping the announcement"; exit 0 }
           $tag = "${{ github.ref_name }}"
           $url = "${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag"
           $changes = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/changes.md"
-          # Description d'un embed : 4096 caractères max ; on coupe sur une fin de ligne.
+          # Embed description: 4096 characters max; cut at the end of a line.
           if ($changes.Length -gt 3800) {
             $changes = $changes.Substring(0, $changes.LastIndexOf("`n", 3800)) + "`n- …"
           }
