@@ -274,6 +274,17 @@ impl FxRenderer {
             .collect();
     }
 
+    /// Place les effets joués une seule fois (tirs) de l'image : fichier → repères (voir
+    /// [`super::once`]).
+    pub fn place(&mut self, at: &HashMap<String, Vec<Anchor>>) {
+        for fx in &mut self.effects {
+            fx.anchors.clear();
+            if let Some(a) = at.get(&fx.file) {
+                fx.anchors.extend_from_slice(a);
+            }
+        }
+    }
+
     /// Choisit les objets proches de la caméra et les envoie au GPU. Rend (quelque chose à
     /// dessiner, une copie de la scène est nécessaire).
     pub fn prepare(&mut self, queue: &wgpu::Queue, v: &View) -> (bool, bool) {
@@ -306,7 +317,14 @@ impl FxRenderer {
                 .filter_map(|a| {
                     let p = Vec3::new(a[3][0], a[3][1] + v.lift, a[3][2]);
                     let scale = Vec3::new(a[0][0], a[0][1], a[0][2]).length().max(1.0);
-                    let d = p.distance(v.eye) / scale;
+                    // projectile : au plus près de son trajet (sa traînée reste derrière lui)
+                    let path = if a[2][3] > 0.0 {
+                        Vec3::new(a[2][0], a[2][1], a[2][2]).normalize_or_zero() * a[3][3] * a[1][3]
+                    } else {
+                        Vec3::ZERO
+                    };
+                    let along = ((v.eye - p).dot(path) / path.length_squared().max(1e-6)).clamp(0.0, 1.0);
+                    let d = (p + path * along).distance(v.eye) / scale;
                     let mut a = *a;
                     a[3][1] = p.y;
                     (d <= reach + 20.0).then_some((d, a))

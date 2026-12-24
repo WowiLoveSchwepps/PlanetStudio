@@ -1,6 +1,7 @@
 //! Impacts posés sur le décor : les décalcomanies d'impact du jeu (`ProjDecal`, voir
-//! [`forgelight::decals`]) que le jeu pose quand un tir touche une surface. Le studio n'a pas de
-//! tirs : on les pose à la main (clic droit dans la vue), et ils sont enregistrés avec le projet.
+//! [`forgelight::decals`]) que le jeu pose quand un tir touche une surface. Ici on les
+//! pose à la main (clic droit dans la vue), et ils sont enregistrés avec le projet ; ceux des tirs de
+//! la timeline ([`crate::gunfire`]) s'y ajoutent le temps de l'image et ne sont pas enregistrés.
 //!
 //! Comme dans le jeu, un impact est une boîte projetée : on ramène chaque point de la surface dans
 //! le repère de la boîte, on y lit une image de la planche `DecalSheet`, et la couleur puis la

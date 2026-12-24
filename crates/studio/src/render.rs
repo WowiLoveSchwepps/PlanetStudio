@@ -3705,6 +3705,13 @@ pub struct Renderer {
     stick_lights: Vec<DecorLight>,
     /// effets animés du décor (voir [`crate::fx`]) : particules, lumières, objets qu'ils posent
     fx: crate::fx::gpu::FxRenderer,
+    /// effets des tirs : à part de ceux du décor, ils jouent aussi sans lui
+    shot_fx: crate::fx::gpu::FxRenderer,
+    shot_lights: Vec<DecorLight>,
+    /// trous de balles des tirs à cette image (repère du jeu)
+    shot_marks: Vec<crate::impacts::Drawn>,
+    /// aperçu d'un modèle seul : sans les tirs de la scène
+    shots_hidden: bool,
     fx_lights: Vec<DecorLight>,
     fx_decor: Option<GpuDecor>,
     pub effects_on: bool,
@@ -4480,6 +4487,7 @@ impl Renderer {
         let glows = crate::particles::GLOWS.iter().map(|_| GpuGlow::new(&device, &glow_bind_layout, 64)).collect();
         let common = SHADER.split("struct ActorU").next().unwrap_or(SHADER);
         let fx = crate::fx::gpu::FxRenderer::new(&device, &globals_layout, common, DEFAULT_SAMPLES);
+        let shot_fx = crate::fx::gpu::FxRenderer::new(&device, &globals_layout, common, DEFAULT_SAMPLES);
         // les bandes d'images ne bouclent pas : pas de bavure d'une image sur l'autre au bord
         let particle_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("particules"),
@@ -4627,6 +4635,10 @@ impl Renderer {
             particle_settings: Default::default(),
             fx,
             fx_lights: Vec::new(),
+            shot_fx,
+            shot_lights: Vec::new(),
+            shot_marks: Vec::new(),
+            shots_hidden: false,
             fx_decor: None,
             effects_on: true,
             stick_lights: Vec::new(),
@@ -5382,6 +5394,7 @@ impl Renderer {
             Self::particle_pipeline(&self.device, &self.particle_shader, &self.particle_layout, samples, ["vs_particle", "fs_particle"]);
         self.glow_pipeline = Self::particle_pipeline(&self.device, &self.glow_shader, &self.glow_layout, samples, ["vs_glow", "fs_glow"]);
         self.fx.set_samples(&self.device, &self.globals_layout, samples);
+        self.shot_fx.set_samples(&self.device, &self.globals_layout, samples);
         self.post.set_samples(&self.device, samples);
         self.velocity.set_samples(&self.device, samples);
         self.samples = samples;
@@ -5967,15 +5980,36 @@ impl Renderer {
     /// Effets animés du décor. À appeler après [`Self::set_decor`], qui les retire, une fois les
     /// modèles envoyés.
     pub fn set_effects(&mut self, fx: &crate::fx::Effects) {
+        let (textures, white) = self.effect_textures(fx);
+        self.fx.set(&self.device, fx, &textures, &white);
+        self.fx_lights = fx.lights.clone();
+        self.fx_decor = self.build_decor(&fx.instances);
+    }
+
+    /// Textures des effets par (nom, données), et la blanche qui remplace celles qui manquent.
+    fn effect_textures(&self, fx: &crate::fx::Effects) -> (HashMap<(String, bool), wgpu::TextureView>, wgpu::TextureView) {
         let textures = fx
             .textures
             .iter()
             .filter_map(|(n, data, img)| Some(((n.clone(), *data), self.gpu_texture(n, img, *data)?)))
             .collect();
-        let white = Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![255; 4]], DATA_FORMAT);
-        self.fx.set(&self.device, fx, &textures, &white);
-        self.fx_lights = fx.lights.clone();
-        self.fx_decor = self.build_decor(&fx.instances);
+        (textures, Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![255; 4]], DATA_FORMAT))
+    }
+
+    /// Effets des armes de la scène (voir [`crate::gunfire::Arsenal`]).
+    pub fn set_shot_effects(&mut self, fx: &crate::fx::Effects) {
+        let (textures, white) = self.effect_textures(fx);
+        self.shot_fx.set(&self.device, fx, &textures, &white);
+    }
+
+    /// Tirs de l'image à rendre : effets, lumières et trous de balles.
+    pub fn set_shots(&mut self, fired: crate::gunfire::Fired, catalog: &crate::impacts::Catalog) {
+        self.shot_fx.place(&fired.effects);
+        self.shot_lights = fired.lights;
+        self.shot_marks = match fired.marks.first() {
+            Some(m) => crate::impacts::drawn(&fired.marks, &m.zone, catalog),
+            None => Vec::new(),
+        };
     }
 
     /// Les effets du décor sont-ils dessinés à cette image ?
@@ -6012,6 +6046,10 @@ impl Renderer {
                 DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }
             }));
         }
+        // éclairs des tirs : dans le repère du studio, avec ou sans décor (pas de renfort de nuit :
+        // ils brûleraient ce qui est près du canon)
+        let k_shot = 1.0 / crate::sky::SUN_REFERENCE;
+        all.extend(self.shot_lights.iter().filter(|_| !self.shots_hidden).map(|l| DecorLight { color: l.color * k_shot, ..*l }));
         if k_glow > 0.0 {
             all.extend(glows.iter().filter_map(|&(g, pos, scale)| {
                 let l = crate::particles::GLOWS[g].light?;
@@ -6403,6 +6441,7 @@ impl Renderer {
         self.ensure_registered(rs, &mut t, &mut tex, size, size);
         let saved_ps = self.post_settings;
         let saved = (self.decor_visible, self.render_ss, std::mem::take(&mut self.particles));
+        self.shots_hidden = true;
         self.decor_visible = false;
         self.render_ss = 1.0;
         self.post_settings.fx.dof = false;
@@ -6416,6 +6455,7 @@ impl Renderer {
         self.render(t.as_ref(), view_proj, eye, std::slice::from_ref(item), &Lines::default());
         self.post_settings = saved_ps;
         (self.decor_visible, self.render_ss, self.particles) = saved;
+        self.shots_hidden = false;
         (self.preview, self.preview_tex) = (t, tex);
     }
 
@@ -6675,9 +6715,13 @@ impl Renderer {
             g.wake_pt[..np].copy_from_slice(&w.points[..np]);
         }
         // impacts posés : les plus proches, avec le décor
-        if self.decor_active() && !self.impacts.is_empty() {
+        if self.decor_active() && !(self.impacts.is_empty() && self.shot_marks.is_empty()) {
             let origin = Vec3::new(self.decor_center[0], self.decor_ground, self.decor_center[1]);
-            let near = crate::impacts::select(&self.impacts, eye, origin);
+            let near = if self.shot_marks.is_empty() {
+                crate::impacts::select(&self.impacts, eye, origin)
+            } else {
+                crate::impacts::select(&[&self.impacts[..], &self.shot_marks[..]].concat(), eye, origin)
+            };
             g.impact_n[0] = near.len() as f32;
             for (k, d) in near.iter().enumerate() {
                 let at = k * crate::impacts::GPU_VEC4;
@@ -6738,6 +6782,16 @@ impl Renderer {
         } else {
             (false, false)
         };
+        let (shot_draw, shot_copy) = if self.shots_hidden {
+            (false, false)
+        } else {
+            let wind = (self.particle_settings.wind, self.particle_settings.wind_dir);
+            let time = self.particle_time.max(0.0);
+            // (les tirs sont déjà dans le repère du studio : rien à relever avec le décor)
+            let view = crate::fx::gpu::View { eye, view_proj, lift: 0.0, time, wind: wind.0, wind_dir: wind.1, ambient: None };
+            self.shot_fx.prepare(&self.queue, &view)
+        };
+        let fx_copy = fx_copy || shot_copy;
         let target = match target.or(self.viewport.as_ref()) {
             Some(t) => t,
             None => return,
@@ -6940,7 +6994,7 @@ impl Renderer {
                 .filter(|(_, b)| has_water(&b.asset))
                 .collect();
             let waters = !water_items.is_empty() || !water_batches.is_empty();
-            if fx_draw || fields || waters {
+            if fx_draw || shot_draw || fields || waters {
                 drop(pass);
                 let attach = |store| {
                     [
@@ -7058,6 +7112,10 @@ impl Renderer {
                 if fx_draw {
                     let mut p = read_depth(&mut enc, "effets");
                     self.fx.draw(&self.device, &mut p, &target.depth, copy);
+                }
+                if shot_draw {
+                    let mut p = read_depth(&mut enc, "tirs");
+                    self.shot_fx.draw(&self.device, &mut p, &target.depth, copy);
                 }
                 pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("scene (suite)"),

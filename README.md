@@ -18,7 +18,7 @@ game's `.pack2` archives.
     [creating a soldier](#creating-a-soldier), [links between actors](#links-between-actors),
     [camos](#camos), [decals](#decals)
   - Posing and animation: [posing](#posing), [moving a character](#moving-a-character),
-    [impacts](#impacts), [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
+    [impacts](#impacts), [shots](#shots), [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
     [ground grid](#ground-grid), [timeline](#timeline), [game animations](#game-animations),
     [animation blending](#animation-blending), [FBX animations (Mixamo)](#fbx-animations),
     [group dances](#group-dances)
@@ -185,6 +185,19 @@ publishes the archive and its checksum.
   the project. Rendering follows the game's `ProjDecal` shader: projection in a box, color and
   relief from the `DecalSheet` atlas, fading at the box edges, with distance and at grazing
   angles (the game only adds them in combat: no map contains any).
+- <a id="shots"></a>**Shots**: an armed soldier fires with "🔫 Shoot" in the inspector (straight ahead of
+  the barrel), or towards a point with a right click in the view: "🔫 Shoot here", or "🔫 Turn and
+  shoot here" to face it first. One key on the timeline's "🔫 Gunfire" track gives everything else,
+  always the same at a given frame: muzzle flash and its light, smoke, ejected casings, tracers,
+  recoil and the impact on what is hit (scenery, ground or another character).
+  - The key can be dragged, clicked to find its settings, or deleted with a right click. Settings:
+    frame, number of shots, rate, spread, speed, recoil, material hit, tracer. All of it can be
+    undone, is saved with the project and appears in photos and videos.
+  - The effects, the fire rate and the recoil animation are the game's. The recoil is added to any
+    pose, and the left hand stays on the gun. When several bursts of one soldier overlap, only the
+    last one started moves the body.
+  - The bullet holes on the scenery last as long as the timeline says: they are not added to the
+    hand-placed impacts.
 - <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
   window):
   - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
@@ -214,7 +227,7 @@ publishes the archive and its checksum.
   - **Travel time**: a label at B gives the distance, the time and the average speed. Above the
     game's sprint (6.5 m/s), the path turns red and the label suggests how long it would take, with
     buttons to arrive at a walk (2 m/s), a run (4 m/s) or a sprint: the arrival key is delayed, and
-    the character's later keys (bones and attached parts included) shift by the same amount. "Limit
+    the character's later keys (bones, attached parts and shots included) shift by the same amount. "Limit
     the characters' speed" (off by default) does it by itself when a character is dropped too far.
 - <a id="pose-copy-paste"></a>**Pose copy-paste**: `Ctrl+C` copies the pose of the selected
   character, `Ctrl+V` pastes it on another character at the current frame (`Ctrl+Shift+V`:
@@ -748,6 +761,9 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - Impacts: `--impact Scorch_Explosion_lg:12,-30` adds an impact on the scenery, straight below the
   studio point (x, z); `--impact NAME:x,y,z,dx,dy,dz` adds it where the ray from (x, y, z) in
   direction (dx, dy, dz) hits a surface (repeatable option).
+- Shots: `--fire 0,1.4,30,5` makes the first weapon of the scene fire 5 shots at the studio point
+  (x, y, z) from frame 0; a fifth value sets the material hit (`METAL`…). The instant shown is that
+  of `--bake-frame` or `--time`, and `--video` renders the whole burst.
 - Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
   `--size 1280x720` set the camera and the image size.
 
@@ -806,6 +822,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   camo.rs           camos: pattern catalog, per-actor settings
   decal.rs          decals: catalog, per-actor settings
   impacts.rs        impacts on the scenery (ProjDecal): catalog, random draw, shader data
+  gunfire.rs        shots: weapons, the game's effects and fire rates, trajectories, recoil
   skins.rs          soldier skins: the game's armors and helmets by faction, sex and class
   decor.rs          map scenery: selection within a radius, parallel loading
   relief.rs         scenery relief: ground under a point, steps, walls and slopes
@@ -825,6 +842,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   dance.rs          dances generated with inverse kinematics (two-bone IK)
   video.rs          MP4 export: H.264 (OpenH264) and AV1 (rav1e) encoding, bitrate, ISO BMFF muxing
   export.rs         export writing thread: 1- or 2-pass MP4, animated GIF, images and sequences
+  app/gunfire_ui.rs shots: aiming, menu, inspector, timeline keys
   app/export_ui.rs  Export window: Video / Image tabs, preview, transport, in and out markers
   quality.rs        graphics quality: settings, presets, applying them to rendering
   post.rs           post-processing: ambient occlusion, bloom, final composite
@@ -1385,11 +1403,15 @@ crates/studio       the editor (eframe/egui + wgpu)
   `Auraxium_4.dds` table) keeps the look of an ordinary model. In the inspector, only the first armor piece and
   the first helmet merged onto the body are replaced (a soldier assembled by hand with two armors
   keeps the second one).
-- Rendering stays simplified: a single sun (no point lights), plus the ambiance. The background is
+- Rendering stays simplified: a single sun, plus the ambiance. The background is
   a flat color (no gradient sky) and the grid keeps its color at night. The ground shadow assumes
-  a flat ground at y = 0; the ambiance is not occluded (no ambient occlusion). Still to do: the
+  a flat ground at y = 0. Still to do: the
   repeated detail relief (`Shared_Characters_*`, chosen by `_DS`) and showing the panorama as a
   background (it is only 256×128 pixels, too blurry for a backdrop).
+- Shots: the client does not say which effects a weapon uses, so they are deduced from its name.
+  Bullet speed and spread are studio values, and the muzzle light is stronger than the game's, which
+  would not be visible. The ground material is guessed per map. "Turn and shoot here" only turns the
+  body around the vertical: for a target high up or at the soldier's feet, adjust the pose.
 - Camos only apply to character materials that have a camo slot and a relief map; vehicles are not
   covered. A camo or decal change does not go through Undo / redo. The decal cannot be moved (no
   position, scale or rotation setting).

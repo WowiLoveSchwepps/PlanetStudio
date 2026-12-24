@@ -19,7 +19,7 @@ de PlanetSide 2 (moteur Forgelight). Il n'y a rien à extraire à la main : le l
     [liens entre acteurs](#liens-entre-acteurs), [camouflages](#camouflages),
     [décalcomanies](#decalcomanies)
   - Pose et animation : [pose](#pose), [déplacer un personnage](#deplacer-un-personnage),
-    [impacts](#impacts),
+    [impacts](#impacts), [tirs](#tirs),
     [sol et marche automatique](#sol-et-marche), [copier-coller de pose](#copier-coller-de-pose), [grille au sol](#grille-au-sol),
     [timeline](#timeline), [animations du jeu](#animations-du-jeu),
     [mélange d'animations](#melange-danimations), [animations FBX (Mixamo)](#animations-fbx),
@@ -191,6 +191,19 @@ son empreinte.
   projection dans une boîte, couleur et relief de la planche `DecalSheet`, effacement en bord de
   boîte, avec la distance et sous un angle rasant (le jeu ne les pose qu'en combat : aucune carte
   n'en contient).
+- <a id="tirs"></a>**Tirs** : un soldat armé tire avec « 🔫 Tirer » dans l'inspecteur (droit devant le
+  canon), ou vers un point par un clic droit dans la vue : « 🔫 Tirer ici », ou « 🔫 Se tourner et
+  tirer ici » pour lui faire face d'abord. Une seule clé sur la piste « 🔫 Tirs » de la timeline donne
+  tout le reste, toujours identique à une image donnée : flash et sa lumière, fumée, douilles,
+  traçantes, recul, et l'impact sur ce qui est touché (décor, sol ou autre personnage).
+  - La clé se glisse, se clique pour retrouver ses réglages et se supprime d'un clic droit. Réglages :
+    image, nombre de coups, cadence, dispersion, vitesse, recul, matière touchée, traçante. Tout
+    s'annule, s'enregistre avec le projet et se retrouve dans les photos et les vidéos.
+  - Les effets, la cadence et l'animation de recul sont ceux du jeu. Le recul s'ajoute à n'importe
+    quelle pose, et la main gauche reste sur l'arme. Si plusieurs rafales d'un même soldat se
+    chevauchent, seule la dernière partie fait bouger le corps.
+  - Les trous de balles dans le décor suivent la timeline : ils ne s'ajoutent pas aux impacts posés
+    à la main.
 - <a id="sol-et-marche"></a>**Sol et marche automatique** (fenêtre « 🗺 Choisir une carte et un
   lieu… ») :
   - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
@@ -220,8 +233,8 @@ son empreinte.
   - **Durée du trajet** : une étiquette en B donne la distance, la durée et la vitesse moyenne.
     Au-delà du sprint du jeu (6,5 m/s), le tracé passe au rouge et l'étiquette propose la durée
     qu'il faudrait, avec des boutons pour arriver en marchant (2 m/s), en courant (4 m/s) ou en
-    sprint : la clé d'arrivée est repoussée, et les clés suivantes du personnage (os et pièces
-    attachées compris) d'autant. « Limiter la vitesse des personnages » (désactivé par défaut) le
+    sprint : la clé d'arrivée est repoussée, et les clés suivantes du personnage (os, pièces
+    attachées et tirs compris) d'autant. « Limiter la vitesse des personnages » (désactivé par défaut) le
     fait tout seul quand on lâche un personnage trop loin.
 - <a id="copier-coller-de-pose"></a>**Copier-coller de pose** : `Ctrl+C` copie la pose du personnage sélectionné, `Ctrl+V` la colle sur
   un autre personnage à l'image courante (`Ctrl+Maj+V` : en miroir gauche / droite). Les mêmes
@@ -761,7 +774,9 @@ rayons du soleil et `--sun-rays 2` les renforce.
 l'instant de `--bake-frame` (ou `--time`), à 30 images/s. `--impact Scorch_Explosion_lg:12,-30` pose
 un impact sur le décor, à la verticale du point (x, z) du studio ; `--impact NOM:x,y,z,dx,dy,dz` le
 pose là où le rayon partant de (x, y, z) dans la direction (dx, dy, dz) touche une surface (option
-répétable). Sans asset, seul le décor est rendu. `--eye x,y,z`,
+répétable). `--fire 0,1.4,30,5` fait tirer 5 coups à la première arme de la scène vers le point (x, y, z) du
+studio, à partir de l'image 0 ; une cinquième valeur donne la matière touchée (`METAL`…). L'instant montré
+est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. Sans asset, seul le décor est rendu. `--eye x,y,z`,
 `--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
 
 ```bash
@@ -819,6 +834,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   camo.rs           camouflages : catalogue des motifs, réglages par acteur
   decal.rs          décalcomanies : catalogue, réglages par acteur
   impacts.rs        impacts posés sur le décor (ProjDecal) : catalogue, tirage, données du shader
+  gunfire.rs        tirs : armes, effets et cadences du jeu, trajectoires, recul
   skins.rs          skins des soldats : armures et casques du jeu par faction, sexe et classe
   decor.rs          décor des cartes : sélection dans un rayon, chargement parallèle
   relief.rs         relief du décor : sol sous un point, marches, murs et pentes
@@ -838,6 +854,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   dance.rs          danses générées par cinématique inverse (IK à deux os)
   video.rs          export MP4 : encodage H.264 (OpenH264) et AV1 (rav1e), débit, multiplexage ISO BMFF
   export.rs         fil d'écriture des exports : MP4 1 ou 2 passes, GIF animé, images et séquences
+  app/gunfire_ui.rs tirs : visée, menu, inspecteur, clés de la timeline
   app/export_ui.rs  fenêtre Exporter : onglets Vidéo / Image, aperçu, transport, repères d'entrée et de sortie
   quality.rs        qualité graphique : réglages, préréglages, application au rendu
   post.rs           post-traitement : occlusion ambiante, bloom, assemblage final
@@ -1429,11 +1446,16 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   ordinaire. Dans
   l'inspecteur, seule la première pièce d'armure et le premier casque fusionnés sur le
   corps sont remplacés (un soldat monté à la main avec deux armures garde la seconde).
-- Le rendu reste simplifié : un seul soleil (pas de lampes ponctuelles), plus l'ambiance. Le fond
-  est une couleur unie (pas de ciel en dégradé) et la grille garde sa couleur la nuit. L'ombre au sol suppose un sol plat à y = 0 ; l'ambiance n'est pas occultée (pas d'occlusion
-  ambiante). Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
+- Le rendu reste simplifié : un seul soleil, plus l'ambiance. Le fond
+  est une couleur unie (pas de ciel en dégradé) et la grille garde sa couleur la nuit. L'ombre au sol suppose un sol plat à y = 0.
+  Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
   `_DS`) et l'affichage du
   panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
+- Tirs : le client ne dit pas quels effets utilise une arme, ils sont donc déduits de son nom. La
+  vitesse des balles et la dispersion sont des valeurs du studio, et la lumière du flash est plus
+  forte que celle du jeu, qui ne se verrait pas. La matière du sol est devinée selon la carte. « Se
+  tourner et tirer ici » ne tourne le corps qu'autour de la verticale : pour une cible en hauteur ou
+  aux pieds du soldat, retouchez la pose.
 - Les camouflages ne s'appliquent qu'aux matériaux de personnage qui ont un emplacement de
   camouflage et une carte de relief ; les véhicules ne sont pas couverts. Un changement de
   camouflage ou de décalcomanie ne passe pas par Annuler / rétablir. La décalcomanie ne se

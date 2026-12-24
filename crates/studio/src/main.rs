@@ -23,6 +23,7 @@ mod fbx_library;
 mod ffmpeg;
 mod foot_ik;
 mod fx;
+mod gunfire;
 mod impacts;
 mod update;
 mod keymap;

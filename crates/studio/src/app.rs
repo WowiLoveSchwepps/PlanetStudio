@@ -3,6 +3,7 @@
 mod asset_preview;
 mod decor_ui;
 mod export_ui;
+mod gunfire_ui;
 mod help_ui;
 mod impacts_ui;
 mod markers;
@@ -317,6 +318,8 @@ struct SceneMenu {
     spot: Result<Transform, String>,
     /// surface du décor sous le clic, pour un impact (ou pourquoi on ne peut pas en poser)
     impact: Result<impacts_ui::ImpactSpot, String>,
+    /// rayon du clic (départ, direction), pour y tirer
+    ray: (Vec3, Vec3),
 }
 
 /// Durée et course maximales d'un clic droit qui ouvre le menu (au-delà : visée libre).
@@ -519,6 +522,8 @@ pub struct StudioApp {
     sun_drag: Option<(i32, i32)>,
     /// clé d'ambiance en cours de déplacement
     amb_drag: Option<(i32, i32)>,
+    /// tirs des armes : effets lus, rafale choisie
+    gun: gunfire_ui::GunfireState,
     /// clé de caméra en cours de déplacement
     cam_drag: Option<(i32, i32)>,
     /// écart (en images) entre la clé saisie et la souris au moment de la saisir :
@@ -901,6 +906,7 @@ impl StudioApp {
             key_drag: None,
             sun_drag: None,
             amb_drag: None,
+            gun: Default::default(),
             cam_drag: None,
             key_grab: 0.0,
             tl_view: None,
@@ -1752,6 +1758,7 @@ impl StudioApp {
                     self.camo_catalog = camo::catalog(&gd);
                     self.decal_catalog = decal::catalog(&gd);
                     self.load_impacts(&gd);
+                    self.reset_gunfire();
                     self.filter_dirty = true;
                     self.status = trf!(
                         "Jeu chargé : {} fichiers, {} acteurs (.adr), {} modèles (.dme)",
@@ -1805,6 +1812,7 @@ impl StudioApp {
                         Err(e) => self.status = trf!("Impossible de charger {name} : {e}", "Could not load {name}: {e}"),
                     }
                 }
+                Msg::Gunfire(a) => self.gunfire_loaded(a),
                 Msg::Decor { request, result } => self.on_decor_loaded(request, result),
                 Msg::Model { request, result, .. } if self.asset_preview.owns(request) => self.take_preview_model(request, result),
                 Msg::Model { request, asset, result } => match result {
@@ -2886,6 +2894,7 @@ impl StudioApp {
             markers: self.markers.clone(),
             work_camera: Some(self.cam),
             impacts: self.scene.impacts.clone(),
+            gunfire: self.scene.gunfire.clone(),
         };
         Ok(serde_json::to_string_pretty(&pf)?)
     }
@@ -3040,6 +3049,8 @@ impl StudioApp {
         self.scene.sun = pf.sun.clone();
         self.scene.ambiance = pf.ambiance_keys.clone();
         self.scene.impacts = pf.impacts.clone();
+        self.scene.gunfire = pf.gunfire.clone();
+        self.gun.sel = None;
         self.scene.next_id = pf.actors.iter().map(|a| a.id + 1).max().unwrap_or(1);
         match pf.decor.clone() {
             Some(d) if self.decor.applied.as_ref() != Some(&d) => {
@@ -3507,6 +3518,7 @@ impl StudioApp {
                         pos: at,
                         spot: self.ground_spot(&vp, m, size, view.eye),
                         impact: self.impact_spot(&vp, m, size),
+                        ray: crate::camera::ray(&vp, m, size),
                     });
                 }
             }
@@ -3858,9 +3870,9 @@ impl StudioApp {
             if let Some(h) = &hint_en {
                 h.as_str()
             } else if self.shot_view {
-                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
+                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact, tirer   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
             } else {
-                "Clic droit : ajouter un soldat ou un impact ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
+                "Clic droit : ajouter un soldat ou un impact, tirer ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
             },
             egui::FontId::proportional(11.5),
             Color32::from_gray(140),
@@ -3984,7 +3996,8 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
                 );
-                done = self.impact_menu(ui, &menu.impact);
+                done = self.gunfire_menu(ui, menu.ray);
+                done |= self.impact_menu(ui, &menu.impact);
             });
         });
         let r = area.response.rect;
@@ -4014,7 +4027,7 @@ impl StudioApp {
             )
         } else {
             format!(
-                "Right click: add a soldier or an impact here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
+                "Right click: add a soldier or an impact, shoot here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
                  Alt+click: orbit   Middle click: pan   Drag a character: move it (Ctrl: grid)   {}/{}: gizmo   \
                  {frame}: frame   {}: play   {key}: key   {cam}: shot",
                 k(Action::GizmoRotate),
@@ -5354,6 +5367,12 @@ impl StudioApp {
         }
         ui.separator();
 
+        // ---- tirs
+        if self.gun_of(aid).is_some() {
+            self.gunfire_ui(ui, aid);
+            ui.separator();
+        }
+
         // ---- skins, camouflage et décalcomanie
         if self.skins_ui(ui, aid) {
             ui.add_space(4.0);
@@ -5661,7 +5680,7 @@ impl StudioApp {
             }
         }
         let width = ui.available_width();
-        let (rect, resp) = ui.allocate_exact_size(EVec2::new(width, 126.0), Sense::click_and_drag());
+        let (rect, resp) = ui.allocate_exact_size(EVec2::new(width, 150.0), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 4.0, Color32::from_gray(28));
         let label_w = 100.0;
@@ -5768,7 +5787,7 @@ impl StudioApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         }
 
-        let rows_y = [rect.min.y + 38.0, rect.min.y + 62.0, rect.min.y + 86.0, rect.min.y + 110.0];
+        let rows_y = [rect.min.y + 38.0, rect.min.y + 62.0, rect.min.y + 86.0, rect.min.y + 110.0, rect.min.y + 134.0];
         let sel_label = match (self.sel_actor.and_then(|id| self.scene.actor(id)), self.sel_bone) {
             (Some(a), Some(b)) => a.model.skeleton.bones.get(b).map(|b| b.name.clone()).unwrap_or_default(),
             (Some(a), None) => a.name.clone(),
@@ -5799,6 +5818,13 @@ impl StudioApp {
             Pos2::new(rect.min.x + 6.0, rows_y[3]),
             egui::Align2::LEFT_CENTER,
             tr!("🌄 Ambiance", "🌄 Ambiance"),
+            egui::FontId::proportional(12.0),
+            Color32::from_gray(200),
+        );
+        painter.text(
+            Pos2::new(rect.min.x + 6.0, rows_y[4]),
+            egui::Align2::LEFT_CENTER,
+            tr!("🔫 Tirs", "🔫 Gunfire"),
             egui::FontId::proportional(12.0),
             Color32::from_gray(200),
         );
@@ -5837,6 +5863,16 @@ impl StudioApp {
             let c = if k == cur { Color32::from_rgb(220, 200, 255) } else { Color32::from_rgb(150, 120, 230) };
             diamond(&tp, fx(k as f32), rows_y[3], c);
         }
+        // tirs : un losange au premier coup, une barre jusqu'au dernier
+        let bursts: Vec<(u64, i32)> = self.scene.gunfire.iter().map(|b| (b.id, b.frame)).collect();
+        for b in &self.scene.gunfire {
+            let c = if self.gun.sel == Some(b.id) { Color32::from_rgb(255, 170, 150) } else { Color32::from_rgb(225, 85, 70) };
+            let (x0, x1) = (fx(b.frame as f32), fx(b.last_frame(self.fps)));
+            if x1 > x0 + 1.0 {
+                tp.line_segment([Pos2::new(x0, rows_y[4]), Pos2::new(x1, rows_y[4])], Stroke::new(4.0_f32, c.gamma_multiply(0.6)));
+            }
+            diamond(&tp, x0, rows_y[4], c);
+        }
         let px = fx(self.frame);
         tp.line_segment(
             [Pos2::new(px, rect.min.y), Pos2::new(px, rect.max.y)],
@@ -5860,11 +5896,31 @@ impl StudioApp {
         let near_cam_key = |pos: Pos2| nearest(&cam_keys, rows_y[1], pos);
         let near_sun_key = |pos: Pos2| nearest(&sun_keys, rows_y[2], pos);
         let near_amb_key = |pos: Pos2| nearest(&amb_keys, rows_y[3], pos);
-        let near_any_key = |pos: Pos2| {
-            near_key(pos).or_else(|| near_cam_key(pos)).or_else(|| near_sun_key(pos)).or_else(|| near_amb_key(pos))
+        let near_burst = |pos: Pos2| -> Option<(u64, i32)> {
+            if (pos.y - rows_y[4]).abs() >= 9.0 {
+                return None;
+            }
+            bursts
+                .iter()
+                .map(|&b| (b, (fx(b.1 as f32) - pos.x).abs()))
+                .filter(|&(_, d)| d < 7.0)
+                .min_by(|a, b| a.1.total_cmp(&b.1))
+                .map(|(b, _)| b)
         };
+        let near_any_key = |pos: Pos2| {
+            near_key(pos)
+                .or_else(|| near_cam_key(pos))
+                .or_else(|| near_sun_key(pos))
+                .or_else(|| near_amb_key(pos))
+                .or_else(|| near_burst(pos).map(|b| b.1))
+        };
+        // qui tire, au survol de la piste
+        if let Some(b) = resp.hover_pos().and_then(near_burst).and_then(|(id, _)| self.scene.gunfire.iter().find(|b| b.id == id)) {
+            let tip = trf!("{} : {} coup(s)", "{}: {} shot(s)", self.burst_label(b), b.shots);
+            egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("burst_tip"), |ui| ui.label(tip));
+        }
         if self.tl_mark_drag.is_none()
-            && (self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some())
+            && (self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some() || self.gun.drag.is_some())
         {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if resp.hover_pos().and_then(near_mark).is_none() && resp.hover_pos().and_then(near_any_key).is_some() {
@@ -5888,6 +5944,11 @@ impl StudioApp {
                     None
                 };
                 let grabbed = self.key_drag.or(self.cam_drag).or(self.sun_drag).or(self.amb_drag).map(|(k, _)| k);
+                self.gun.drag = if grabbed.is_none() { near_burst(pos) } else { None };
+                if let Some((id, _)) = self.gun.drag {
+                    self.gun.sel = Some(id);
+                }
+                let grabbed = grabbed.or(self.gun.drag.map(|(_, k)| k));
                 if let Some(k) = grabbed {
                     // saisir une clé la sélectionne : la tête s'y place exactement
                     self.key_grab = k as f32 - xf(pos.x);
@@ -5900,7 +5961,7 @@ impl StudioApp {
         if let Some(pos) = resp.interact_pointer_pos() {
             if resp.dragged_by(egui::PointerButton::Primary) || resp.clicked() {
                 let dragging_key =
-                    self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some();
+                    self.key_drag.is_some() || self.cam_drag.is_some() || self.sun_drag.is_some() || self.amb_drag.is_some() || self.gun.drag.is_some();
                 let grab = if dragging_key { self.key_grab } else { 0.0 };
                 let f = (xf(pos.x) + grab).round().clamp(start as f32, end as f32);
                 let fi = f as i32;
@@ -5936,6 +5997,10 @@ impl StudioApp {
                     // clic sur une clé : la tête s'y place exactement, la clé s'allume
                     self.playing = false;
                     self.set_frame(k as f32);
+                    // clic sur un tir : le tireur est sélectionné, les réglages du tir s'affichent
+                    if let Some((id, _)) = near_burst(pos) {
+                        self.select_burst(id);
+                    }
                 } else if let Some((orig, last)) = self.key_drag {
                     if fi != last {
                         self.move_selection_keys(last, fi);
@@ -5957,6 +6022,14 @@ impl StudioApp {
                         self.amb_drag = Some((orig, fi));
                         self.set_frame(f);
                     }
+                } else if let Some((id, last)) = self.gun.drag {
+                    if fi != last {
+                        if let Some(b) = self.scene.gunfire.iter_mut().find(|b| b.id == id) {
+                            b.frame = fi;
+                        }
+                        self.gun.drag = Some((id, fi));
+                        self.set_frame(f);
+                    }
                 } else {
                     self.playing = false;
                     self.set_frame(f);
@@ -5971,6 +6044,7 @@ impl StudioApp {
             self.cam_drag = None;
             self.sun_drag = None;
             self.amb_drag = None;
+            self.gun.drag = None;
             self.editing = false;
         }
         let mut on_key = false;
@@ -5987,6 +6061,8 @@ impl StudioApp {
                     self.delete_sun_key(k);
                 } else if let Some(k) = near_amb_key(pos) {
                     self.delete_amb_key(k);
+                } else if let Some((id, _)) = near_burst(pos) {
+                    self.delete_burst(id);
                 } else if let Some(k) = near_key(pos) {
                     let old = self.frame;
                     self.frame = k as f32;
@@ -6763,7 +6839,9 @@ impl eframe::App for StudioApp {
         self.record_tick(dt);
         self.scene.ground = self.footing();
         self.scene.walking = self.walking();
+        self.prepare_gunfire();
         self.scene.evaluate(self.frame);
+        self.apply_gunfire(self.frame);
         self.apply_preview(ctx);
 
         // Image sans aucune entrée (ex. déplacement de la fenêtre, animation d'un widget) : si la

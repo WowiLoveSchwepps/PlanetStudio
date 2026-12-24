@@ -163,7 +163,7 @@ impl Retime {
 
 /// Donne au personnage `id` la vitesse moyenne `speed` (m/s) sur le trajet qui arrive à l'image
 /// `to` : l'arrivée change d'image, et ses clés suivantes (racine, os, pièces et armes attachées)
-/// se décalent d'autant. `None` si aucun trajet n'arrive à cette image.
+/// se décalent d'autant, comme les tirs de ses armes. `None` si aucun trajet n'arrive à cette image.
 pub fn set_pace(scene: &mut Scene, id: u64, to: i32, speed: f32, fps: f32) -> Option<Retime> {
     // lui et tout ce qu'il porte
     let mut ids = vec![id];
@@ -188,6 +188,9 @@ pub fn set_pace(scene: &mut Scene, id: u64, to: i32, speed: f32, fps: f32) -> Op
         for a in scene.actors.iter_mut().filter(|a| ids.contains(&a.id)) {
             r.apply(&mut a.anim.root);
             a.anim.bones.iter_mut().for_each(|t| r.apply(t));
+        }
+        for b in scene.gunfire.iter_mut().filter(|b| ids.contains(&b.weapon)) {
+            b.frame = r.map(b.frame);
         }
     }
     done
@@ -353,6 +356,23 @@ mod tests {
         w.anim.root = track(&[(90, [0.0; 3])]);
         // un os : une clé à mi-chemin, une après l'arrivée
         scene.actor_mut(id).unwrap().anim.bones = vec![track(&[(10, [0.0; 3]), (60, [0.0; 3]), (110, [0.0; 3])])];
+        // tirs : avant de partir, à mi-chemin, après l'arrivée, et un de l'autre personnage
+        let burst = |weapon: u64, frame: i32| crate::gunfire::Burst {
+            id: frame as u64,
+            weapon,
+            frame,
+            shots: 3,
+            rate: 600.0,
+            target: [0.0; 3],
+            normal: None,
+            material: String::new(),
+            spread: 0.0,
+            speed: 500.0,
+            tracer: false,
+            recoil: 1.0,
+            seed: 0,
+        };
+        scene.gunfire = vec![burst(weapon, 20), burst(weapon, 60), burst(weapon, 100), burst(other, 100)];
         let step = legs(&scene.actor(id).unwrap().anim.root, None)[0].steps[0];
         assert!((step.length - 30.0).abs() < 1e-2 && (step.speed(30.0) - 15.0).abs() < 0.01 && step.too_fast(30.0));
         let r = set_pace(&mut scene, id, 90, SPRINT, 30.0).unwrap();
@@ -364,6 +384,7 @@ mod tests {
         assert_eq!(r.map(60), 30 + (frames_needed as f32 / 2.0).round() as i32);
         assert_eq!(frames(&scene.actor(weapon).unwrap().anim.root), [r.to]);
         assert_eq!(frames(&scene.actor(other).unwrap().anim.root), [0, 100]);
+        assert_eq!(scene.gunfire.iter().map(|b| b.frame).collect::<Vec<_>>(), [20, r.map(60), r.to + 10, 100]);
         assert!(!legs(&a.anim.root, None)[0].steps[0].too_fast(30.0));
         // rien n'arrive à cette image
         assert!(set_pace(&mut scene, id, 7, SPRINT, 30.0).is_none());

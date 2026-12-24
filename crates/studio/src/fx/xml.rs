@@ -162,6 +162,11 @@ pub struct EmitterU {
     /// lumière du soleil ; sinon part de la couleur prise telle quelle plutôt que divisée par le
     /// point blanc)
     pub trail: [f32; 4],
+    /// effet joué une seule fois (tir) : x part de la vie sur laquelle naissent les particules
+    /// (`TimeDistribution`), y 1 si l'émetteur émet sans arrêt pendant la durée de l'effet
+    /// (`Continuous`), z durée de l'effet (`EndTime`, s ; 0 : tant qu'on le joue), w 1 si ses
+    /// particules restent où elles sont nées (`ParticleCoordinates="World"`)
+    pub once: [f32; 4],
 }
 
 #[derive(Clone, Debug)]
@@ -228,7 +233,14 @@ pub fn parse(xml: &str) -> Vec<Emitter> {
         }
         let Some(name) = inst.attribute("Emitter") else { continue };
         let Some(em) = root.children().find(|c| ["SpriteEmitter", "StreakEmitter", "BeamEmitter"].iter().any(|t| c.has_tag_name(*t)) && c.attribute("Name") == Some(name)) else { continue };
-        if let Some(e) = emitter(em, inst) {
+        if let Some(mut e) = emitter(em, inst) {
+            let yes = |n: Node, a: &str| n.attribute(a).is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            e.u.once = [
+                f(em, "TimeDistribution", 0.0).clamp(0.0, 1.0),
+                if yes(em, "Continuous") { 1.0 } else { 0.0 },
+                if yes(root, "Continuous") { 0.0 } else { f(root, "EndTime", 0.0).max(0.0) },
+                if inst.attribute("ParticleCoordinates").is_some_and(|v| v.eq_ignore_ascii_case("world")) { 1.0 } else { 0.0 },
+            ];
             out.push(e);
         }
     }
@@ -468,5 +480,14 @@ mod tests {
         assert_eq!(e[0].u.xml, [0.8, -2.0, 1.1, 1.0]);
         let d = super::parse(&xml(""));
         assert_eq!(d[0].u.xml, [1.0, 0.0, 0.0, 1.0]);
+    }
+
+    // salve d'un tir : naissances, durée de l'effet et repère des particules
+    #[test]
+    fn once_params() {
+        let xml = r#"<ParticleEntity Continuous="false" EndTime="0.1"><SpriteEmitter Name="A" Count="3" Continuous="false" TimeDistribution="0.5"><Material Name="SpriteParticle"><Parameter Name="ColorTexture" File="a.dds" /></Material></SpriteEmitter><SpriteEmitter Name="B" Count="3" Continuous="true"><Material Name="SpriteParticle"><Parameter Name="ColorTexture" File="a.dds" /></Material></SpriteEmitter><Instance Emitter="A" ParticleCoordinates="World" /><Instance Emitter="B" ParticleCoordinates="Emitter" /></ParticleEntity>"#;
+        let e = super::parse(xml);
+        assert_eq!(e[0].u.once, [0.5, 0.0, 0.1, 1.0]);
+        assert_eq!(e[1].u.once, [0.0, 1.0, 0.1, 0.0]);
     }
 }

@@ -58,8 +58,8 @@ impl StudioApp {
                         for (v, fr, en) in PACES {
                             let secs = len / v;
                             let b = ui.button(format!("{} {secs:.1} s", tr!(fr, en))).on_hover_text(trf!(
-                                "Recule l'arrivée pour aller à {v} m/s. Les clés suivantes de ce personnage se décalent d'autant.",
-                                "Delays the arrival to go at {v} m/s. This character's later keys shift by the same amount."
+                                "Recule l'arrivée pour aller à {v} m/s. Les clés et les tirs suivants de ce personnage se décalent d'autant.",
+                                "Delays the arrival to go at {v} m/s. This character's later keys and shots shift by the same amount."
                             ));
                             if b.clicked() {
                                 pace = Some(v);
@@ -88,7 +88,8 @@ impl StudioApp {
         let r = crate::travel::set_pace(&mut self.scene, id, to, speed, self.fps)?;
         let a = self.scene.actor(id)?;
         let last = std::iter::once(&a.anim.root).chain(&a.anim.bones).filter_map(|t| t.keys.last()).map(|k| k.frame).max();
-        self.end = self.end.max(last.unwrap_or(r.to));
+        let shots = self.scene.gunfire.iter().filter(|b| self.scene.holder(b.weapon) == Some(id)).map(|b| b.frame).max();
+        self.end = self.end.max(last.unwrap_or(r.to)).max(shots.unwrap_or(r.to));
         let f = r.map(self.cur_frame()).min(self.end);
         self.set_frame(f as f32);
         Some(r.to)
