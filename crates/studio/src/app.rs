@@ -81,17 +81,23 @@ struct Config {
 }
 
 /// Son de la lecture dans la vue.
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 struct SoundSettings {
     /// de 0 à 1
     volume: f32,
     mute: bool,
+    /// bruits de pas, dans la vue et les exports
+    steps: bool,
+    /// volume des pas (1 : celui du jeu)
+    steps_volume: f32,
+    /// matière du sol sous les pas (nom du jeu) ; vide : selon le décor
+    steps_on: String,
 }
 
 impl Default for SoundSettings {
     fn default() -> Self {
-        Self { volume: 0.7, mute: false }
+        Self { volume: 0.7, mute: false, steps: true, steps_volume: crate::footsteps::VOLUME, steps_on: String::new() }
     }
 }
 
@@ -1831,6 +1837,7 @@ impl StudioApp {
                     }
                 }
                 Msg::Gunfire(a) => self.gunfire_loaded(a),
+                Msg::Footsteps(s) => self.footsteps_loaded(s),
                 Msg::Decor { request, result } => self.on_decor_loaded(request, result),
                 Msg::Model { request, result, .. } if self.asset_preview.owns(request) => self.take_preview_model(request, result),
                 Msg::Model { request, asset, result } => match result {

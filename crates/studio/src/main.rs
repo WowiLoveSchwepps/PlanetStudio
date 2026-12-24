@@ -23,6 +23,7 @@ mod export;
 mod fbx_library;
 mod ffmpeg;
 mod foot_ik;
+mod footsteps;
 mod fx;
 mod gunfire;
 mod impacts;

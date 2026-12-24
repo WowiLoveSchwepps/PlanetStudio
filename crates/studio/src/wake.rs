@@ -55,7 +55,7 @@ impl WaterPlane {
 
 /// Surface d'eau dans laquelle se trouve un pied à la hauteur `foot` : la plus basse qui le
 /// recouvre (jusqu'à [`MAX_DEPTH`]) ou qu'il effleure.
-fn water_level(planes: &[WaterPlane], xz: Vec2, foot: f32) -> Option<f32> {
+pub fn water_level(planes: &[WaterPlane], xz: Vec2, foot: f32) -> Option<f32> {
     planes
         .iter()
         .filter_map(|p| p.level(xz, foot))

@@ -523,6 +523,11 @@ impl Scene {
     /// Place d'un acteur dans le monde à l'image `frame`, sans toucher à la pose courante : seuls
     /// lui et ceux qui le portent sont évalués.
     pub fn world_at(&mut self, id: u64, frame: f32) -> Option<Mat4> {
+        self.pose_at(id, frame, |a| a.root_world)
+    }
+
+    /// Ce que `read` lit d'un acteur dans sa pose de l'image `frame`, voir [`Self::world_at`].
+    pub fn pose_at<T>(&mut self, id: u64, frame: f32, read: impl FnOnce(&Actor) -> T) -> Option<T> {
         let mut chain = vec![self.index_of(id)?];
         while let Some(p) = self.actors[*chain.last()?].attachment.as_ref().and_then(|t| self.index_of(t.parent())) {
             if chain.contains(&p) {
@@ -542,7 +547,7 @@ impl Scene {
         for &i in &chain {
             self.update_actor_world(i);
         }
-        let out = self.actors[*chain.last()?].root_world;
+        let out = read(&self.actors[*chain.last()?]);
         for (&i, (pose, root_pose, world, root_world)) in chain.iter().zip(saved) {
             let a = &mut self.actors[i];
             (a.pose, a.root_pose, a.world, a.root_world) = (pose, root_pose, world, root_world);
