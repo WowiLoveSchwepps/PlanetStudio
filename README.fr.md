@@ -20,7 +20,7 @@ de PlanetSide 2 (moteur Forgelight). Il n'y a rien à extraire à la main : le l
     [décalcomanies](#decalcomanies)
   - Pose et animation : [pose](#pose), [déplacer un personnage](#deplacer-un-personnage),
     [impacts](#impacts), [tirs](#tirs),
-    [sol et marche automatique](#sol-et-marche), [copier-coller de pose](#copier-coller-de-pose), [grille au sol](#grille-au-sol),
+    [bruits de pas](#bruits-de-pas), [sol et marche automatique](#sol-et-marche), [copier-coller de pose](#copier-coller-de-pose), [grille au sol](#grille-au-sol),
     [timeline](#timeline), [animations du jeu](#animations-du-jeu),
     [mélange d'animations](#melange-danimations), [animations FBX (Mixamo)](#animations-fbx),
     [danses de groupe](#danses-de-groupe)
@@ -208,11 +208,21 @@ son empreinte.
     depuis la caméra affichée (la caméra de prise dans un export) : plus faibles avec la distance,
     remplacés au loin par leur version lointaine, à gauche ou à droite selon la direction. Une arme
     automatique joue le son que le jeu a fait pour sa cadence, puis sa fin de rafale. Le bouton
-    « 🔊 » à côté de « Boucle » règle ou coupe la lecture, sans effet sur les exports.
+    « 🔊 » à côté de « Boucle » règle le volume de la lecture ou la coupe, sans effet sur les exports.
   - **Son des impacts** : chaque balle s'entend à son arrivée, au point touché, avec le bruit que le
     jeu donne à sa matière (métal, terre, roche, neige, glace, bois, verre, chair) ; les armes VS ont
     les leurs. Les roquettes et les grenades explosent, avec débris et écho, et passent à
     leur version lointaine entre 175 et 250 m. Pour un fusil à pompe, un plomb sur trois s'entend.
+- <a id="bruits-de-pas"></a>**Bruits de pas** : dès qu'un soldat pose le pied, on entend le pas du jeu,
+  dans la vue et dans les vidéos. Les pas sont lus sur le mouvement des pieds : ils marchent avec les
+  animations du jeu, la marche automatique, les imports Mixamo, les danses et les poses faites à la main.
+  - L'allure choisit le bruit : marche, course (à partir de 2,5 m/s) ou atterrissage quand les deux
+    pieds se posent ensemble. Un MAX a ses propres pas, selon son empire.
+  - Le sol aussi : celui de la carte sur le terrain (terre, herbe ou neige), l'eau peu profonde, le
+    métal dans les bâtiments et sans décor. Le menu « 🔊 » permet d'imposer un autre sol (grille
+    métallique, roche, glace, bois…), de régler le volume des pas et de les couper.
+  - Le volume des pas (200 % par défaut) vaut aussi pour les exports : à 100 %, celui du jeu, une
+    marche s'entend à peine.
 - <a id="sol-et-marche"></a>**Sol et marche automatique** (fenêtre « 🗺 Choisir une carte et un
   lieu… ») :
   - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
@@ -675,9 +685,9 @@ son empreinte.
   - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
     nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
     prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.
-  - **Son des tirs** (section Options, coché par défaut) : piste AAC stéréo à 192 kbit/s dans les MP4,
+  - **Son** des tirs et des pas (section Options, coché par défaut) : piste AAC stéréo à 192 kbit/s dans les MP4,
     encodée par Windows (ou par ffmpeg s'il encode la vidéo) ; fichier `.wav` à côté d'une séquence
-    d'images. Un GIF n'a pas de son, et une plage sans tir donne une vidéo sans piste son. Si
+    d'images. Un GIF n'a pas de son, et une plage sans rien à entendre donne une vidéo sans piste son. Si
     l'encodeur AAC de Windows manque (éditions « N »), le son est écrit dans un `.wav` à côté.
   - En Rust, sans ffmpeg : H.264 par OpenH264 (compilé depuis ses sources, profil High), AV1 par
     rav1e, multiplexage MP4 écrit à la main. Le VBR 2 passes met les images de côté dans un fichier
@@ -789,7 +799,8 @@ un impact sur le décor, à la verticale du point (x, z) du studio ; `--impact N
 pose là où le rayon partant de (x, y, z) dans la direction (dx, dy, dz) touche une surface (option
 répétable). `--fire 0,1.4,30,5` fait tirer 5 coups à la première arme de la scène vers le point (x, y, z) du
 studio, à partir de l'image 0 ; une cinquième valeur donne la matière touchée (`METAL`…). L'instant montré
-est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. Sans asset, seul le décor est rendu. `--eye x,y,z`,
+est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. `--steps auto` ajoute à
+`--video` les bruits de pas (ou `--steps SNOW` pour imposer un sol). Sans asset, seul le décor est rendu. `--eye x,y,z`,
 `--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
 
 ```bash
@@ -851,6 +862,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   impacts.rs        impacts posés sur le décor (ProjDecal) : catalogue, tirage, données du shader
   gunfire.rs        tirs : armes, effets et cadences du jeu, trajectoires, recul
   sound.rs          sons : événements du jeu, distance et direction, mélange
+  footsteps.rs      bruits de pas : contacts des pieds, allure, matière du sol
   player.rs         lecture du son dans la vue, calée sur la timeline
   aac.rs            piste son des MP4 : encodeur AAC de Windows (Media Foundation)
   skins.rs          skins des soldats : armures et casques du jeu par faction, sexe et classe
@@ -913,6 +925,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   (`0018C90AB0F51B6B`, `<Definitions>` avec `SubDef_Default`) : 3 446 événements avec leurs fichiers,
   volume, hauteur, retard, fondu selon la distance et cadence. `rolloffScale` est compris comme la
   distance en deçà de laquelle le son garde son plein volume : une interprétation.
+- **Pas** : la table des impacts a aussi des lignes `SFX_Footsteps` (course), `_Walk` et `_Land`, avec
+  un événement par matière. Les marques de pas des animations (`Footsteps`, `LeftFoot`) ne servent
+  pas : un même mouvement est marqué à des instants différents selon l'arme. Un pas est compté quand la
+  cheville, montée de plus de 6 cm, revient à sa hauteur de repos : sur 133 cycles de marche et de
+  course du jeu, gauche et droite alternent toujours.
 - **FBX (Mixamo)** : FBX binaire 7.x (champs d'en-tête sur 64 bits à partir de 7500, tableaux
   zlib). On évalue chaque nœud `Model` comme le SDK FBX : T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹
   · Soff · Sp · S · Sp⁻¹, avec les angles d'Euler dans l'ordre `RotationOrder`. Les pré-rotations ne
@@ -1475,8 +1492,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
   `_DS`) et l'affichage du
   panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
-- Son : seuls les tirs et leurs impacts s'entendent (ni pas, ni véhicules, ni ambiance, ni sifflement
-  des roquettes). Aucune table du jeu ne relie une arme à son bruit : il est déduit de sa famille, de
+- Son : seuls les tirs, leurs impacts et les pas s'entendent (ni véhicules, ni ambiance, ni sifflement
+  des roquettes, ni moteurs des MAX). Un personnage qui flotte au-dessus du sol ou s'y enfonce n'a pas
+  de bruits de pas. Sur place, une course peut sonner comme une marche. Le sol est deviné : une route ou
+  un rocher du terrain sonne comme le reste de la carte, et tout objet du décor comme du métal. Aucune table du jeu ne relie une arme à son bruit : il est déduit de sa famille, de
   son empire et de sa cadence, et peut donc être celui d'une arme voisine. L'écho est celui des sons
   du jeu, pas du lieu, et aucun obstacle n'étouffe le son. Un son lointain n'arrive pas en retard :
   il reste calé sur l'image.

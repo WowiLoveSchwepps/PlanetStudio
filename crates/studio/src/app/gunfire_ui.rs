@@ -18,6 +18,9 @@ pub(super) struct GunfireState {
     loading: Option<Needs>,
     kicks: Option<gunfire::Kicks>,
     player: crate::player::Player,
+    steps: Option<crate::footsteps::Steps>,
+    steps_loading: bool,
+    trace: crate::footsteps::Trace,
     /// rafale choisie (réglages affichés)
     pub(super) sel: Option<u64>,
     /// rafale glissée dans la timeline : son numéro et sa dernière image
@@ -138,10 +141,43 @@ impl StudioApp {
     /// Avant l'évaluation de la scène : effets et reculs prêts.
     pub(super) fn prepare_gunfire(&mut self) {
         self.sync_gunfire(false);
+        self.sync_footsteps(false);
     }
 
     pub(super) fn prepare_gunfire_export(&mut self) {
         self.sync_gunfire(true);
+    }
+
+    pub(super) fn footsteps_loaded(&mut self, s: crate::footsteps::Steps) {
+        self.gun.steps_loading = false;
+        self.gun.steps = Some(s);
+    }
+
+    /// Fait lire les bruits de pas s'il y a quelqu'un pour marcher ; `wait` : tout de suite.
+    fn sync_footsteps(&mut self, wait: bool) {
+        if self.gun.steps.is_some() || !self.config.sound.steps || !crate::footsteps::anyone(&self.scene) {
+            return;
+        }
+        let Some(game) = self.game.clone() else { return };
+        if wait {
+            self.footsteps_loaded(crate::footsteps::Steps::load(&game));
+        } else if !self.gun.steps_loading {
+            self.gun.steps_loading = true;
+            self.loader.load_footsteps(game);
+        }
+    }
+
+    /// Bruits des pas de l'image `from` à l'image `to`.
+    fn footstep_sounds(&mut self, from: f32, to: f32, ear: impl Fn(&crate::scene::Scene, f32) -> Ear) -> Vec<crate::sound::Voice> {
+        let Some(lib) = self.gun.steps.as_ref().filter(|_| self.config.sound.steps) else { return Vec::new() };
+        let decor = self.decor_origin().zip(self.decor.relief.clone()).map(|((zone, origin), relief)| {
+            (crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 }, gunfire::ground_material(&zone))
+        });
+        let water = if decor.is_some() { self.renderer.water_planes() } else { Vec::new() };
+        let floor = crate::footsteps::Floor { decor, water: &water, material: &self.config.sound.steps_on };
+        let voices = crate::footsteps::sounds_between(&mut self.scene, lib, &floor, &mut self.gun.trace, from, to, self.fps, ear);
+        let volume = self.config.sound.steps_volume.max(0.0);
+        voices.into_iter().map(|v| v.scaled(volume)).collect()
     }
 
     /// Envoie au rendu les tirs de l'image `frame`.
@@ -152,14 +188,16 @@ impl StudioApp {
         self.renderer.set_shots(fired, &self.impact_catalog);
     }
 
-    /// Fait entendre les tirs pendant la lecture, depuis la caméra affichée.
+    /// Fait entendre les tirs et les pas pendant la lecture, depuis la caméra affichée.
     pub(super) fn sound_tick(&mut self) {
         if !self.playing || self.export.busy() {
             self.gun.player.stop();
             return;
         }
         // la sortie audio ne s'ouvre que s'il y a de quoi l'utiliser
-        if self.scene.gunfire.is_empty() || !self.gun.arsenal.ready() {
+        let shots = !self.scene.gunfire.is_empty() && self.gun.arsenal.ready();
+        let steps = self.gun.steps.is_some() && self.config.sound.steps && crate::footsteps::anyone(&self.scene);
+        if !shots && !steps {
             return;
         }
         let fps = self.fps.max(1.0);
@@ -167,25 +205,33 @@ impl StudioApp {
         let end = (self.play_range().1 as f64 + 0.01) / fps as f64;
         let Some(w) = self.gun.player.tick(self.frame as f64 / fps as f64, end, volume) else { return };
         let (from, to) = (w.from as f32 * fps, w.to as f32 * fps);
-        let from = if w.fresh { gunfire::ringing(from, fps) } else { from };
+        let (from, steps_from) = if w.fresh { (gunfire::ringing(from, fps), crate::footsteps::ringing(from, fps)) } else { (from, from) };
+        if w.fresh {
+            self.gun.trace.clear();
+        }
         // la caméra de prise peut bouger d'ici au coup ; celle de travail ne se devine pas
         let through = self.shot_view && self.cam_rec.is_none() && self.shot_preview.is_none();
         let now = Ear::of(&self.current_view());
         let ear = |s: &crate::scene::Scene, f: f32| if through { Ear::of(&s.camera.view_at(f)) } else { now };
-        let voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, to, fps, ear);
+        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, to, fps, ear);
+        voices.extend(self.footstep_sounds(steps_from, to, ear));
         self.gun.player.play(voices);
     }
 
-    /// Bruits des tirs de l'image `first` et des `frames` suivantes, entendus depuis la caméra de
+    /// Bruits des tirs et des pas de l'image `first` et des `frames` suivantes, entendus depuis la caméra de
     /// prise ; `None` s'il n'y en a pas.
     pub(super) fn soundtrack(&mut self, first: f32, frames: f64, rate: crate::video::FrameRate) -> Option<crate::export::Soundtrack> {
         self.scene.ground = self.footing();
         self.scene.walking = self.walking();
         self.prepare_gunfire_export();
+        self.sync_footsteps(true);
         let fps = self.fps.max(1.0);
         let ear = |s: &crate::scene::Scene, f: f32| Ear::of(&s.camera.view_at(f));
         let from = gunfire::ringing(first, fps);
         let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, first + frames as f32, fps, ear);
+        self.gun.trace.clear();
+        voices.extend(self.footstep_sounds(crate::footsteps::ringing(first, fps), first + frames as f32, ear));
+        self.gun.trace.clear();
         for v in &mut voices {
             v.at -= first as f64 / fps as f64;
         }
@@ -203,9 +249,41 @@ impl StudioApp {
             let r = ui.add_enabled(!s.mute, egui::Slider::new(&mut pct, 0.0..=100.0).fixed_decimals(0).suffix(" %"));
             s.volume = pct / 100.0;
             save |= r.drag_stopped() || (r.changed() && !r.dragged());
+            ui.separator();
+            save |= ui
+                .checkbox(&mut s.steps, tr!("Bruits de pas", "Footsteps"))
+                .on_hover_text(tr!("Dans la vue et dans les exports.", "In the view and in exports."))
+                .changed();
+            let grounds = crate::footsteps::GROUNDS;
+            let auto = tr!("selon le décor", "from the scenery");
+            let label = grounds.iter().find(|g| g.0 == s.steps_on).map_or(auto, |g| tr!(g.1, g.2));
+            ui.add_enabled_ui(s.steps, |ui| {
+                let mut pct = s.steps_volume * 100.0;
+                let r = ui
+                    .add(egui::Slider::new(&mut pct, 0.0..=400.0).fixed_decimals(0).suffix(" %"))
+                    .on_hover_text(tr!("Volume des pas, dans la vue et les exports (100 % : celui du jeu, très discret).", "Footstep volume, in the view and in exports (100%: the game's, very quiet)."));
+                s.steps_volume = pct / 100.0;
+                save |= r.drag_stopped() || (r.changed() && !r.dragged());
+                ui.horizontal(|ui| {
+                    ui.label(tr!("Sol", "Ground"));
+                    egui::ComboBox::from_id_salt("sol_des_pas")
+                        .selected_text(label)
+                        .show_ui(ui, |ui| {
+                            save |= ui.selectable_value(&mut s.steps_on, String::new(), auto).changed();
+                            for g in grounds {
+                                save |= ui.selectable_value(&mut s.steps_on, g.0.to_string(), tr!(g.1, g.2)).changed();
+                            }
+                        })
+                        .response
+                        .on_hover_text(tr!(
+                            "Matière sous les pas. Selon le décor : le sol de la carte, du métal dans les bâtiments et sans décor.",
+                            "Material under the feet. From the scenery: the map's soil, metal in buildings and without scenery."
+                        ));
+                });
+            });
         })
         .response
-        .on_hover_text(tr!("Son des tirs et des impacts pendant la lecture (les exports gardent leur propre volume)", "Gunfire and impact sound during playback (exports keep their own volume)"));
+        .on_hover_text(tr!("Son des tirs, des impacts et des pas pendant la lecture (les exports gardent leur propre volume)", "Sound of gunfire, impacts and footsteps during playback (exports keep their own volume)"));
         if save {
             self.config.save();
         }

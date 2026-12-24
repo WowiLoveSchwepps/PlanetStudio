@@ -1187,9 +1187,9 @@ impl StudioApp {
             if v.format == VideoFormat::Gif {
                 ui.checkbox(&mut v.gif_loop, tr!("Lire en boucle", "Loop"));
             } else {
-                ui.checkbox(&mut v.sound, tr!("Son des tirs", "Gunfire sound")).on_hover_text(tr!(
-                    "Les tirs et leurs impacts, entendus depuis la caméra de prise. Dans la vidéo (AAC), ou dans un fichier .wav à côté d'une séquence d'images.\nSans tir dans la plage exportée, il n'y a pas de piste son.",
-                    "Gunfire and its impacts, as heard from the shot camera. In the video (AAC), or in a .wav file next to an image sequence.\nWith no shots in the exported range, there is no audio track."
+                ui.checkbox(&mut v.sound, tr!("Son", "Sound")).on_hover_text(tr!(
+                    "Les tirs, leurs impacts et les pas, entendus depuis la caméra de prise. Dans la vidéo (AAC), ou dans un fichier .wav à côté d'une séquence d'images.\nSans rien à entendre dans la plage exportée, il n'y a pas de piste son.",
+                    "Gunfire, its impacts and footsteps, as heard from the shot camera. In the video (AAC), or in a .wav file next to an image sequence.\nWith nothing to hear in the exported range, there is no audio track."
                 ));
             }
         });

@@ -18,7 +18,7 @@ game's `.pack2` archives.
     [creating a soldier](#creating-a-soldier), [links between actors](#links-between-actors),
     [camos](#camos), [decals](#decals)
   - Posing and animation: [posing](#posing), [moving a character](#moving-a-character),
-    [impacts](#impacts), [shots](#shots), [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
+    [impacts](#impacts), [shots](#shots), [footsteps](#footsteps), [ground and automatic walk](#ground-and-walk), [pose copy-paste](#pose-copy-paste),
     [ground grid](#ground-grid), [timeline](#timeline), [game animations](#game-animations),
     [animation blending](#animation-blending), [FBX animations (Mixamo)](#fbx-animations),
     [group dances](#group-dances)
@@ -202,11 +202,21 @@ publishes the archive and its checksum.
     displayed camera (the shot camera in an export): quieter with distance, replaced far away by
     their distant version, on the left or right according to their direction. An automatic weapon
     plays the sound the game made for its fire rate, then its end of burst. The "🔊" button next to
-    "Loop" sets or mutes playback, with no effect on exports.
+    "Loop" sets the playback volume or mutes it, with no effect on exports.
   - **Impact sound**: each bullet is heard when it lands, at the point it hits, with the sound the
     game gives to that material (metal, dirt, rock, snow, ice, wood, glass, flesh); VS weapons have
     their own. Rockets and grenades explode, with debris and echo, and switch to their distant
     version between 175 and 250 m. For a shotgun, one pellet in three is heard.
+- <a id="footsteps"></a>**Footsteps**: whenever a soldier puts a foot down, the game's footstep is
+  heard, in the view and in videos. Steps are read from the motion of the feet, so they work with the
+  game's animations, the automatic walk, Mixamo imports, dances and hand-made poses.
+  - The pace picks the sound: walk, run (from 2.5 m/s) or landing when both feet come down together. A
+    MAX has its own footsteps, depending on its empire.
+  - So does the ground: the map's soil on the terrain (dirt, grass or snow), shallow water, metal in
+    buildings and without scenery. The "🔊" menu can force another ground (metal grate, rock, ice,
+    wood…), set the footstep volume and turn footsteps off.
+  - The footstep volume (200% by default) also applies to exports: at 100%, the game's own, a walk can
+    barely be heard.
 - <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
   window):
   - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
@@ -654,9 +664,9 @@ publishes the archive and its checksum.
   - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
     file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
     format (×2 by default), post-processing and render quality in the window.
-  - **Gunfire sound** (Options section, on by default): a 192 kbit/s stereo AAC track in MP4 files,
+  - **Sound** of gunfire and footsteps (Options section, on by default): a 192 kbit/s stereo AAC track in MP4 files,
     encoded by Windows (or by ffmpeg when it encodes the video); a `.wav` file next to an image
-    sequence. A GIF has no sound, and a range without shots gives a video with no audio track. If
+    sequence. A GIF has no sound, and a range with nothing to hear gives a video with no audio track. If
     Windows' AAC encoder is missing ("N" editions), the sound is written to a `.wav` file alongside.
   - In Rust, without ffmpeg: H.264 with OpenH264 (built from its sources, High profile), AV1 with
     rav1e, MP4 muxing written by hand. 2-pass VBR sets the frames aside in a temporary file next
@@ -777,6 +787,7 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - Shots: `--fire 0,1.4,30,5` makes the first weapon of the scene fire 5 shots at the studio point
   (x, y, z) from frame 0; a fifth value sets the material hit (`METAL`…). The instant shown is that
   of `--bake-frame` or `--time`, and `--video` renders the whole burst.
+- Footsteps: `--steps auto` adds them to `--video` (or `--steps SNOW` to force a ground).
 - Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
   `--size 1280x720` set the camera and the image size.
 
@@ -839,6 +850,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   impacts.rs        impacts on the scenery (ProjDecal): catalog, random draw, shader data
   gunfire.rs        shots: weapons, the game's effects and fire rates, trajectories, recoil
   sound.rs          sounds: the game's events, distance and direction, mixing
+  footsteps.rs      footsteps: foot contacts, pace, ground material
   player.rs         sound playback in the view, in step with the timeline
   aac.rs            MP4 audio track: Windows' AAC encoder (Media Foundation)
   skins.rs          soldier skins: the game's armors and helmets by faction, sex and class
@@ -899,6 +911,11 @@ crates/studio       the editor (eframe/egui + wgpu)
   `<Definitions>` with `SubDef_Default`): 3,446 events with their files, volume, pitch, delay,
   distance crossfade and fire rate. `rolloffScale` is taken as the distance within which the sound
   keeps its full volume: an interpretation.
+- **Footsteps**: the impact table also has `SFX_Footsteps` (run), `_Walk` and `_Land` rows, with one
+  event per material. The footstep marks in the animations (`Footsteps`, `LeftFoot`) are not used: the
+  same motion is marked at different times depending on the weapon. A step is counted when the ankle,
+  after rising more than 6 cm, comes back to its rest height: over 133 of the game's walk and run
+  cycles, left and right always alternate.
 - **FBX (Mixamo)**: binary FBX 7.x (64-bit header fields from 7500 on, zlib arrays). Each `Model`
   node is evaluated like the FBX SDK does: T · Roff · Rp · Rpre · R · Rpost⁻¹ · Rp⁻¹ · Soff · Sp · S
   · Sp⁻¹, with Euler angles in `RotationOrder` order. Pre-rotations only count if
@@ -1432,7 +1449,10 @@ crates/studio       the editor (eframe/egui + wgpu)
   a flat ground at y = 0. Still to do: the
   repeated detail relief (`Shared_Characters_*`, chosen by `_DS`) and showing the panorama as a
   background (it is only 256×128 pixels, too blurry for a backdrop).
-- Sound: only gunfire and its impacts are heard (no footsteps, vehicles, ambience or rocket flight).
+- Sound: only gunfire, its impacts and footsteps are heard (no vehicles, ambience, rocket flight or MAX
+  servos). A character floating above the ground or sinking into it makes no footsteps. On the spot, a
+  run may sound like a walk. The ground is a guess: a road or a rock in the terrain sounds like the rest
+  of the map, and any scenery object sounds like metal.
   No game table links a weapon to its sound: it is deduced from its family, empire and fire rate, so
   it may be that of a similar weapon. The echo is part of the game's sounds, not of the place, and no
   obstacle muffles the sound. A distant sound does not arrive late: it stays in step with the image.

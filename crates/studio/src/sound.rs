@@ -317,6 +317,14 @@ pub struct Voice {
     attack: f32,
 }
 
+impl Voice {
+    /// Le même son, plus ou moins fort.
+    pub fn scaled(mut self, by: f32) -> Voice {
+        self.gain = self.gain.map(|g| g * by);
+        self
+    }
+}
+
 #[cfg(test)]
 impl std::fmt::Debug for Voice {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {

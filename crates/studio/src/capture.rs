@@ -24,6 +24,7 @@
 //!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
 //!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0 ;
 //!   l'instant rendu se choisit avec --bake-frame ou --time, les réglages sont ceux du bouton « Tirer »)
+//!   [--steps auto|MATIÈRE] (avec --video : bruits de pas, sur le sol du décor ou une matière du jeu)
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
 //!   [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
 //!   le soleil et l'ambiance suivent aussi l'heure) [--no-fog] [--fog-density facteur]
@@ -102,6 +103,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut impact_args: Vec<String> = Vec::new();
     let mut fire_arg: Option<String> = None;
     let mut fire_decor = None;
+    let mut steps_arg: Option<String> = None;
     let mut eye_arg: Option<Vec3> = None;
     let mut target_arg: Option<Vec3> = None;
     // flou de mouvement : caméra au début de la pose (sinon immobile)
@@ -146,6 +148,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--decor-ground" => decor_ground = Some(it.next().context("--decor-ground HAUTEUR")?.parse()?),
             "--decor-shadow" => decor_shadow = Some(it.next().context("--decor-shadow MÈTRES")?.parse()?),
             "--fire" => fire_arg = Some(it.next().context("--fire X,Y,Z")?.clone()),
+            "--steps" => steps_arg = Some(it.next().context("--steps auto|MATIÈRE")?.clone()),
             "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
             "--eye" => eye_arg = Some(Vec3::from_slice(&floats(it.next().context("--eye X,Y,Z")?, 3)?)),
             "--target" => target_arg = Some(Vec3::from_slice(&floats(it.next().context("--target X,Y,Z")?, 3)?)),
@@ -531,6 +534,11 @@ pub fn run(args: &[String]) -> Result<()> {
     }
     let root = first.context("aucun asset")?;
     apply_appearance(&gd, &mut renderer, &mut scene, &camo, &decal)?;
+    // avec les pas : comme dans l'application, le personnage et ses pieds suivent le relief
+    if let (Some(_), Some((relief, s))) = (&steps_arg, &fire_decor) {
+        scene.ground = Some(crate::relief::Footing { relief: relief.clone(), ground: s.ground.unwrap_or(0.0), max_slope: 35.0 });
+    }
+    let scene_ground = scene.ground.clone();
     scene.evaluate(0.0);
     if let Some(secs) = dance {
         let a = scene.actor_mut(root).unwrap();
@@ -579,7 +587,7 @@ pub fn run(args: &[String]) -> Result<()> {
                     },
                     fade_in: if l == 0 && li > 0 { fade_in } else { 0 },
                     fade_out: 0,
-                    ground: None,
+                    ground: scene_ground.clone(),
                 };
                 let baked = clip.bake(a, end, &opts);
                 end = baked.end;
@@ -651,12 +659,27 @@ pub fn run(args: &[String]) -> Result<()> {
         };
         // le son est entendu d'une caméra fixe : celle de la première image
         let mut track = None;
-        if let Some((a, _)) = &arsenal {
+        if arsenal.is_some() || steps_arg.is_some() {
             scene.evaluate(0.0);
             let (lo, hi) = scene.actor(root).unwrap().bounds_world();
             let (c, y) = ((lo + hi) * 0.5, yaw.to_radians());
             let ear = crate::sound::Ear::of(&ViewParams { eye: c + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5, target: c, fov_deg: 40.0 });
-            let voices = crate::gunfire::sounds_between(&mut scene, a, 0.0, *n as f32 + 1.0, 30.0, |_, _| ear);
+            let end = *n as f32 + 1.0;
+            let mut voices = match &arsenal {
+                Some((a, _)) => crate::gunfire::sounds_between(&mut scene, a, 0.0, end, 30.0, |_, _| ear),
+                None => Vec::new(),
+            };
+            if let Some(m) = &steps_arg {
+                use crate::footsteps::{sounds_between, Floor, Steps, Trace, VOLUME};
+                let water = renderer.water_planes();
+                let decor = fire_decor.as_ref().map(|(relief, s)| {
+                    let ground = s.ground.unwrap_or(0.0);
+                    (crate::relief::Footing { relief: relief.clone(), ground, max_slope: 90.0 }, crate::gunfire::ground_material(&s.zone))
+                });
+                let floor = Floor { decor, water: &water, material: if m == "auto" { "" } else { m } };
+                let steps = sounds_between(&mut scene, &Steps::load(&gd), &floor, &mut Trace::default(), 0.0, end, 30.0, |_, _| ear);
+                voices.extend(steps.into_iter().map(|v| v.scaled(VOLUME)));
+            }
             println!("son : {} voix", voices.len());
             track = Some(crate::export::Soundtrack { voices, rate: params.rate });
         }

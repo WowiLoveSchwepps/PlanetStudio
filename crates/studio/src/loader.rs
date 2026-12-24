@@ -19,6 +19,7 @@ pub enum Msg {
     },
     /// effets des armes qui tirent
     Gunfire(crate::gunfire::Arsenal),
+    Footsteps(crate::footsteps::Steps),
     /// décor d'une carte
     Decor { request: u64, result: Result<crate::decor::DecorData, String> },
 }
@@ -96,6 +97,16 @@ impl Loader {
         let ctx = self.ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(Msg::Gunfire(crate::gunfire::Arsenal::load(&game, needs)));
+            ctx.request_repaint();
+        });
+    }
+
+    /// Lit les sons de pas du jeu.
+    pub fn load_footsteps(&self, game: Arc<GameData>) {
+        let tx = self.tx.clone();
+        let ctx = self.ctx.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(Msg::Footsteps(crate::footsteps::Steps::load(&game)));
             ctx.request_repaint();
         });
     }
