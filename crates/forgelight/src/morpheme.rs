@@ -10,6 +10,7 @@
 //! Clip NSA : canaux "constants" (quantifiés 3x16 bits sur une plage globale) et
 //! canaux "échantillonnés" (positions 11:11:10 bits, rotations 3x16 bits) exprimés
 //! par rapport à une moyenne par canal (u8) et à des jeux de quantification partagés.
+//! Les échantillons sont rangés image par image, chaque image étant alignée sur 4 octets.
 //! Les rotations sont des vecteurs "tangente du quart d'angle".
 
 use anyhow::{bail, Context, Result};
@@ -164,6 +165,12 @@ fn channel_map(d: &[u8], o: usize) -> Result<Vec<usize>> {
     (0..n).map(|i| u16_at(d, o + 2 + 2 * i).map(|v| v as usize)).collect()
 }
 
+/// Octets d'une image de rotations échantillonnées : 3 x u16 par canal, alignés sur 4 octets.
+/// Un nombre impair de canaux est donc suivi de 2 octets de bourrage à chaque image.
+fn quat_frame_stride(channels: usize) -> usize {
+    (6 * channels).next_multiple_of(4)
+}
+
 /// Rotation depuis un vecteur "tangente du quart d'angle".
 fn from_tqa(v: Vec3) -> Quat {
     let m = v.length_squared();
@@ -311,6 +318,7 @@ impl AnimClip {
                         Ok((mean, [m[3] as usize, m[4] as usize, m[5] as usize]))
                     })
                     .collect::<Result<_>>()?;
+                let quat_stride = quat_frame_stride(nq);
                 for f in 0..nf {
                     let gf = start_frame + f;
                     if gf >= frames.len() {
@@ -330,7 +338,7 @@ impl AnimClip {
                         }
                     }
                     for c in 0..nq.min(quat_map.len()) {
-                        let o = qdo + 6 * (f * nq + c);
+                        let o = qdo + f * quat_stride + 6 * c;
                         let smp = Vec3::new(u16_at(d, o)? as f32, u16_at(d, o + 2)? as f32, u16_at(d, o + 4)? as f32);
                         let (mean, set) = quat_q[c];
                         let mut v = mean;
@@ -497,4 +505,174 @@ pub struct BoneClip {
     pub frames: Vec<Vec<(Quat, Vec3)>>,
     /// déplacement de la racine depuis le début du clip
     pub trajectory: Option<Vec<(Quat, Vec3)>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put16(d: &mut Vec<u8>, v: u16) {
+        d.extend(v.to_le_bytes());
+    }
+    fn put32(d: &mut Vec<u8>, v: u32) {
+        d.extend(v.to_le_bytes());
+    }
+    fn set32(d: &mut [u8], o: usize, v: u32) {
+        d[o..o + 4].copy_from_slice(&v.to_le_bytes());
+    }
+
+    /// Échantillon brut de rotation, différent pour chaque image, canal et axe.
+    fn raw(f: usize, c: usize, k: usize) -> u16 {
+        (1000 + 7000 * f + 900 * c + 250 * k) as u16
+    }
+
+    /// Clip NSA minimal : une section, `channels` canaux de rotation, aucun de position.
+    fn synthetic_nsa(channels: usize, frames: usize) -> Vec<u8> {
+        let mut d = vec![0u8; 0x80];
+        set32(&mut d, 0x0c, 2);
+        set32(&mut d, 0x18, ((frames - 1) as f32 / 30.0).to_bits());
+        set32(&mut d, 0x1c, 30f32.to_bits());
+        set32(&mut d, 0x20, channels as u32);
+        set32(&mut d, 0x24, 1);
+        set32(&mut d, 0x28, 1);
+        // table vide, commune aux canaux constants et aux positions
+        let empty = d.len() as u32;
+        put32(&mut d, 0);
+        set32(&mut d, 0x30, empty);
+        set32(&mut d, 0x34, empty);
+        let quat_map = d.len() as u32;
+        put16(&mut d, channels as u16);
+        (0..channels).for_each(|c| put16(&mut d, c as u16));
+        d.resize(d.len().next_multiple_of(4), 0);
+        let o = d.len() as u32;
+        set32(&mut d, 0x38, o);
+        put32(&mut d, empty);
+        set32(&mut d, 0x3c, o + 4);
+        put32(&mut d, quat_map);
+        // un jeu de quantification : décalage nul, échelle 1/65535
+        let o = d.len() as u32;
+        set32(&mut d, 0x5c, 1);
+        set32(&mut d, 0x64, o);
+        (0..3).for_each(|_| put32(&mut d, 0));
+        (0..3).for_each(|_| put32(&mut d, (1f32 / 65535.0).to_bits()));
+        // début de la section (image 0), puis son adresse
+        let o = d.len() as u32;
+        set32(&mut d, 0x70, o);
+        put32(&mut d, 0);
+        set32(&mut d, 0x78, o + 4);
+        put32(&mut d, o + 8);
+        // section : échantillons à +0x1c, puis moyennes et jeux par canal
+        let mut samples = Vec::new();
+        for f in 0..frames {
+            for c in 0..channels {
+                (0..3).for_each(|k| put16(&mut samples, raw(f, c, k)));
+            }
+            samples.resize(samples.len().next_multiple_of(4), 0);
+        }
+        let quant = 0x1c + samples.len() as u32;
+        for v in [frames as u32, 0, channels as u32, 0x1c, 0x1c, 0x1c, quant] {
+            put32(&mut d, v);
+        }
+        d.extend(samples);
+        (0..channels).for_each(|_| d.extend([128, 128, 128, 0, 0, 0]));
+        d
+    }
+
+    #[test]
+    fn quat_frames_are_aligned_on_4_bytes() {
+        assert_eq!([1, 2, 3, 4, 23].map(quat_frame_stride), [8, 12, 20, 24, 140]);
+        for channels in 1..=5 {
+            let clip = AnimClip::parse_nsa(&synthetic_nsa(channels, 6)).unwrap();
+            assert_eq!(clip.frames.len(), 6);
+            for (f, frame) in clip.frames.iter().enumerate() {
+                for (c, (q, _)) in frame.iter().enumerate() {
+                    let axis = |k| 128.0 * (2.0 / 255.0) - 1.0 + raw(f, c, k) as f32 / 65535.0;
+                    let want = from_tqa(Vec3::new(axis(0), axis(1), axis(2)));
+                    assert!(q.dot(want).abs() > 0.999_999, "{channels} canaux, image {f}, canal {c} : {q} au lieu de {want}");
+                }
+            }
+        }
+    }
+
+    /// Angle (degrés) entre deux rotations, précis aussi pour les petits écarts.
+    fn degrees(a: Quat, b: Quat) -> f32 {
+        let d = a.inverse() * b;
+        2.0 * d.xyz().length().atan2(d.w.abs()).to_degrees()
+    }
+
+    /// Plus fort pic d'une image (aller-retour) d'un canal, en degrés : écart aux deux images
+    /// voisines, moins l'écart entre celles-ci. Un mouvement rapide mais régulier donne ~0.
+    fn worst_spike(frames: &[Vec<(Quat, Vec3)>], c: usize) -> f32 {
+        frames
+            .windows(3)
+            .map(|w| degrees(w[0][c].0, w[1][c].0).min(degrees(w[1][c].0, w[2][c].0)) - degrees(w[0][c].0, w[2][c].0))
+            .fold(0.0, f32::max)
+    }
+
+    /// Les clips de tir sont lisses, et les clips fournis en deux exemplaires (squelette complet
+    /// et réduit, quantifiés séparément) donnent les mêmes rotations.
+    /// `cargo test --release -p forgelight -- --ignored game_clips_decode_cleanly --nocapture`
+    #[test]
+    #[ignore = "lit les fichiers du jeu (PS2_DIR)"]
+    fn game_clips_decode_cleanly() {
+        let game = crate::GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let net = game.load_network("ThirdPerson.mrn").unwrap();
+        // noms des os par canal, quel que soit le squelette du clip
+        let bones = |c: &ClipInfo| -> Option<Vec<&str>> {
+            let map = net.maps.iter().find(|m| m.channel_to_bone.len() == c.num_channels)?;
+            let rig = net.rigs.iter().find(|r| r.names.len() == map.num_rig_bones)?;
+            Some(map.channel_to_bone.iter().map(|&b| rig.names[b].as_str()).collect())
+        };
+
+        for name in [
+            "Male_Pistol_FireStartActive_PartialUpper",
+            "Male_Shoulder_FireStartActive_PartialUpper",
+            "Male_GrenadeLauncher_FireStartActive_PartialUpper",
+            "Male_ShotgunPump_NCFireStartActive_PartialUpper",
+            "Male_Rifle_FireStartActive_PartialUpper",
+            "Male_Pistol_FireRunNorthStartActive_PartialUpper",
+            "Male_ShotgunPump_TRFireStartActive_PartialUpper",
+        ] {
+            let clip = net.main_clips().into_iter().find(|c| c.name == name).unwrap();
+            let anim = net.decode(clip).unwrap();
+            let (spike, bone) = bones(clip)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+                // l'accroche d'arme gauche du lance-grenades saute vraiment, dans les données
+                .filter(|(_, b)| *b != "L_weapon")
+                .map(|(c, b)| (worst_spike(&anim.frames, c), b))
+                .max_by(|a, b| a.0.total_cmp(&b.0))
+                .unwrap();
+            println!("{name} : pic de {spike:.1}° ({bone})");
+            assert!(spike < 5.0, "{name} : pic de {spike:.1}° sur {bone}");
+        }
+
+        let mut by_name: HashMap<&str, Vec<&ClipInfo>> = HashMap::new();
+        for c in &net.clips {
+            by_name.entry(&c.name).or_default().push(c);
+        }
+        let (mut compared, mut worst) = (0, 0f32);
+        for (name, clips) in by_name {
+            let Some(full) = clips.iter().find(|c| c.num_channels == 75) else { continue };
+            let Some(reduced) = clips.iter().find(|c| c.num_channels == 28) else { continue };
+            let (a, b) = (net.decode(full).unwrap(), net.decode(reduced).unwrap());
+            let (na, nb) = (bones(full).unwrap(), bones(reduced).unwrap());
+            for (cb, bone) in nb.iter().enumerate() {
+                // clips de demi-tour : l'exemplaire complet porte la rotation dans ses racines
+                if ["worldRoot", "COG", "trajectory"].contains(bone) {
+                    continue;
+                }
+                let Some(ca) = na.iter().position(|n| n == bone) else { continue };
+                for (fa, fb) in a.frames.iter().zip(&b.frames) {
+                    let e = degrees(fa[ca].0, fb[cb].0);
+                    assert!(e < 0.1, "{name}, {bone} : {e:.2}° entre les deux exemplaires");
+                    worst = worst.max(e);
+                }
+                compared += 1;
+            }
+        }
+        println!("{compared} canaux identiques entre exemplaires, écart maximal {worst:.4}°");
+        assert!(compared > 10_000);
+    }
 }
