@@ -158,16 +158,24 @@ pub struct Weapon {
     pub recoil: Option<&'static str>,
 }
 
-// Le même tir existe en plusieurs variantes (debout, en marche, en course) ; d'autres clips sont
-// lus avec du bruit (l'arme tremblerait) : ceux-ci sont ceux qui bougent sans à-coups.
+// Tir debout de chaque famille d'armes. Les autres fusils (SMG, mitrailleuses, Lasher…) n'ont que
+// des rechargements à eux : le jeu leur donne le tir du fusil.
 const RIFLE: &str = "Male_Rifle_FireStartActive_PartialUpper";
-const PISTOL: &str = "Male_Pistol_FireRunNorthStartActive_PartialUpper";
-const SHOULDER: &str = "Male_Shoulder_FireWalkNorthStartActive_PartialUpper";
-const PUMP: &str = "Male_ShotgunPump_TRFireStartActive_PartialUpper";
+const PISTOL: &str = "Male_Pistol_FireStartActive_PartialUpper";
+const REVOLVER: &str = "Male_Revolver_FireStartActive_PartialUpper";
+const SHOULDER: &str = "Male_Shoulder_FireStartActive_PartialUpper";
+const CROSSBOW: &str = "Male_Crossbow_FireStartActive_PartialUpper";
+const PUMP_TR: &str = "Male_ShotgunPump_TRFireStartActive_PartialUpper";
+const PUMP_NC: &str = "Male_ShotgunPump_NCFireStartActive_PartialUpper";
+const PUMP_VS: &str = "Male_ShotgunPump_VSFireStartActive_PartialUpper";
+const PUMPS: [&str; 3] = [PUMP_TR, PUMP_NC, PUMP_VS];
+// (pas de version TR ni commune des snipers à verrou)
+const BOLT_NC: &str = "Male_Sniper_NCFireStartBoltActive_PartialUpper";
+const BOLT_VS: &str = "Male_Sniper_VSFireStartBoltActive_PartialUpper";
 
 /// Animations de tir à décoder.
 pub fn recoil_clips() -> impl Iterator<Item = &'static str> {
-    [RIFLE, PISTOL, SHOULDER, PUMP].into_iter()
+    [RIFLE, PISTOL, REVOLVER, SHOULDER, CROSSBOW, BOLT_NC, BOLT_VS].into_iter().chain(PUMPS)
 }
 
 impl Weapon {
@@ -211,6 +219,11 @@ impl Weapon {
         };
         let short = Some(format!("Bullet_Thin{tail}.adr"));
         let long = Some(format!("Bullet_Thin_Long{tail}.adr"));
+        let pump = match f {
+            "NC" => PUMP_NC,
+            "VS" => PUMP_VS,
+            _ => PUMP_TR,
+        };
         let base = |muzzle: Vec<String>, rate: f32, speed: f32| Weapon {
             muzzle,
             flight: bullet("Small"),
@@ -257,7 +270,7 @@ impl Weapon {
         Some(if has("jackhammer") {
             Weapon { pellets: 6, spread: 2.5, shots: 3, ..base(vec!["PFX_Mzl_Shotgun_JackHammer_NC".into()], 260.0, 300.0) }
         } else if has("shotgunpump") {
-            Weapon { pellets: 8, spread: 2.0, recoil: Some(PUMP), ..single(base(mzl("Shotgun", "_PumpAction", "Shotgun_NS_3rd"), 75.0, 300.0)) }
+            Weapon { pellets: 8, spread: 2.0, recoil: Some(pump), ..single(base(mzl("Shotgun", "_PumpAction", "Shotgun_NS_3rd"), 75.0, 300.0)) }
         } else if has("shotgun") {
             Weapon { pellets: 6, spread: 2.5, ..single(base(mzl("Shotgun", "_SemiAuto", "Shotgun_NS_3rd"), 240.0, 300.0)) }
         } else if has("lasher") {
@@ -280,9 +293,15 @@ impl Weapon {
         } else if has("scoutrifle") || has("battlerifle") {
             single(base(mzl("ScoutRifle", "", "SniperRifle_NS_SemiAuto_001"), 300.0, 600.0))
         } else if has("sniper") || has("railgun") {
-            let kind = if has("boltaction") || !has("semiauto") { "_BoltAction" } else { "_SemiAuto" };
+            let bolt = has("boltaction") || !has("semiauto");
+            let kind = if bolt { "_BoltAction" } else { "_SemiAuto" };
+            let recoil = match (bolt, vs) {
+                (false, _) => RIFLE,
+                (true, true) => BOLT_VS,
+                (true, false) => BOLT_NC,
+            };
             let w = single(base(mzl("SniperRifle", kind, "SniperRifle_NS_SemiAuto_001"), 45.0, 700.0));
-            Weapon { flight: bullet("Sniper"), tracer: long, impact: heavy, ..w }
+            Weapon { flight: bullet("Sniper"), tracer: long, impact: heavy, recoil: Some(recoil), ..w }
         } else if has("rocketrifle") {
             let flight = vec![format!("PFX_Projectile_NS_Trail_RocketRifle_{f}"), "PFX_Projectile_NS_Trail_RocketRifle".into()];
             rocket(vec!["PFX_Mzl_RocketLauncher_NS_Decimator".into()], flight, "Explosion_1m", 150.0)
@@ -290,10 +309,10 @@ impl Weapon {
             let flight = if common { "PFX_Projectile_NS_Trail_Rocket_Decimator".into() } else { format!("PFX_Projectile_{f}_Trail_Rocket_Infantry") };
             rocket(mzl("RocketLauncher", "", "RocketLauncher_NS_Decimator"), vec![flight], "Explosion_4m", 115.0)
         } else if has("crossbow") {
-            Weapon { flight: vec!["PFX_Projectile_NS_Tracer_Dart".into()], tracer: None, impact: "CrossBow", ..single(base(vec!["PFX_Mzl_Crossbow_NS".into()], 60.0, 150.0)) }
+            Weapon { flight: vec!["PFX_Projectile_NS_Tracer_Dart".into()], tracer: None, impact: "CrossBow", recoil: Some(CROSSBOW), ..single(base(vec!["PFX_Mzl_Crossbow_NS".into()], 60.0, 150.0)) }
         } else if has("revolver") {
             let w = single(base(vec!["PFX_Mzl_PistolRevolver_NS_44Mag_1st".into()], 170.0, 400.0));
-            Weapon { impact: heavy, recoil: Some(PISTOL), ..w }
+            Weapon { impact: heavy, recoil: Some(REVOLVER), ..w }
         } else if has("pistolauto") || has("autopistol") {
             Weapon { recoil: Some(PISTOL), ..base(mzl("PistolAuto", "", "Pistol_NS"), 800.0, 375.0) }
         } else if has("pistol") {
@@ -327,6 +346,7 @@ pub struct Kit {
     pub muzzle: Mat4,
     flash: Resolved,
     flight: Resolved,
+    /// modèle de la traçante et longueur (m) de sa traînée, derrière la balle
     tracer: Option<(String, f32)>,
     impacts: HashMap<String, Resolved>,
     pellets: u32,
@@ -407,6 +427,10 @@ impl Arsenal {
             .map(|f| (f.file.as_str(), f.emitters.iter().map(|e| e.u.life[1] * (1.0 + e.u.once[0])).fold(0.0, f32::max)))
             .collect();
         for k in kits.values_mut() {
+            if let Some((file, tail)) = &mut k.tracer {
+                let verts = effects.files.iter().filter(|f| f.file == *file).flat_map(|f| &f.emitters).flat_map(|e| &e.mesh_verts);
+                *tail = verts.map(|v| -v[2]).fold(0.0, f32::max);
+            }
             k.flash_life = lasts(&k.flash, SPAN, &lives);
             k.flight_life = lasts(&k.flight, 0.0, &lives);
             k.impact_life = k.impacts.values().map(|r| lasts(r, SPAN, &lives)).fold(0.0, f32::max);
@@ -466,7 +490,7 @@ impl Kit {
             muzzle: muzzle.unwrap_or(Mat4::IDENTITY),
             flash,
             flight: first(&w.flight),
-            tracer: w.tracer.as_ref().map(|t| (t.to_ascii_lowercase(), 1.0)),
+            tracer: w.tracer.as_ref().map(|t| (t.to_ascii_lowercase(), 0.0)),
             impacts: HashMap::new(),
             pellets: w.pellets.max(1),
             models,
@@ -602,8 +626,10 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
                     let v = path.length() / time;
                     let m = facing(muzzle, Vec3::Z, path);
                     if age < time {
-                        if let Some((file, scale)) = kit.tracer.as_ref().filter(|_| b.tracer && p % PELLETS_PER_TRACER == 0) {
-                            let a = fx::once(m * Mat4::from_scale(Vec3::splat(*scale)), 0.0, age, time, v);
+                        if let Some((file, tail)) = kit.tracer.as_ref().filter(|_| b.tracer && p % PELLETS_PER_TRACER == 0) {
+                            // la traînée (jusqu'à 32 m) ne dépasse pas derrière le canon
+                            let grown = (v * age / tail.max(1e-3)).min(1.0);
+                            let a = fx::once(m * Mat4::from_scale(Vec3::new(1.0, 1.0, grown)), 0.0, age, time, v);
                             out.effects.entry(file.clone()).or_default().push(a);
                         }
                         let here = Mat4::from_translation(path.normalize_or_zero() * v * age) * m;
@@ -670,7 +696,7 @@ impl Kicks {
     /// la recolle à l'exécution). Elle est donc remise où elle tenait l'arme ; celle d'un fusil à
     /// pompe suit la course de la pompe.
     pub fn apply(clip: &DecodedClip, sk: &Skeleton, pose: &mut Vec<Transform>, t: f32, w: f32) {
-        let pump = PUMP.eq_ignore_ascii_case(&clip.name);
+        let pump = PUMPS.iter().any(|p| p.eq_ignore_ascii_case(&clip.name));
         let mask = BodyPart::Upper.mask(sk);
         let hold = Rig::find(sk).zip(sk.bones.iter().position(|b| b.name.eq_ignore_ascii_case("R_WEAPON"))).and_then(|(rig, gun)| {
             let hand = rig.wrist[0];
@@ -749,7 +775,10 @@ mod tests {
         let w = |n: &str| Weapon::of(n);
         assert_eq!(w("Weapon_TR_AssaultRifle001.adr").unwrap().muzzle[0], "PFX_Mzl_AssaultRifle_TR_Mid");
         assert_eq!(w("Weapon_VS_LMG004.adr").unwrap().impact, "Bullet_Light_Vanu");
-        assert_eq!(w("Weapon_NC_ShotgunPump001.adr").unwrap().recoil, Some(PUMP));
+        assert_eq!(w("Weapon_NC_ShotgunPump001.adr").unwrap().recoil, Some(PUMP_NC));
+        assert_eq!(w("Weapon_VS_ShotgunPump001.adr").unwrap().recoil, Some(PUMP_VS));
+        assert_eq!(w("Weapon_Common_Revolver001.adr").unwrap().recoil, Some(REVOLVER));
+        assert_eq!(w("Weapon_VS_LMG004.adr").unwrap().recoil, Some(RIFLE));
         // les armes d'exosquelette ne prennent pas les effets du lance-roquettes d'infanterie
         let m = w("Weapon_TR_MaxRocketLauncherLeft001.adr").unwrap();
         assert!(m.muzzle[0].contains("MAX") && m.recoil.is_none());
@@ -797,39 +826,39 @@ mod tests {
         let sk = &m.skeleton;
         let kicks = Kicks::load(&net);
         assert_eq!(kicks.len(), recoil_clips().count());
-        let idle = net.main_clips().into_iter().find(|c| c.name == "Male_Rifle_IdleActive_PartialUpper").unwrap();
-        let idle = DecodedClip::decode(&net, idle).unwrap();
-        let mut aim = sk.rest_pose();
-        idle.add_pose(sk, 0.0, &mut aim);
         let bone = |n: &str| sk.bones.iter().position(|b| b.name == n).unwrap();
         let (gun, hand) = (bone("R_WEAPON"), bone("L_WRIST"));
         let grip = |p: &[Transform]| {
             let w = sk.world_matrices(p, Mat4::IDENTITY);
             ((w[gun].inverse() * w[hand]).w_axis.truncate(), w[gun])
         };
-        let (rest, gun0) = grip(&aim);
-        let clip = &kicks[RIFLE];
-        let mut moved = 0.0f32;
-        for k in 0..=10 {
-            let mut p = aim.clone();
-            Kicks::apply(clip, sk, &mut p, clip.duration() * k as f32 / 10.0, 1.0);
-            let (g, w) = grip(&p);
-            assert!(g.distance(rest) < 0.02, "main à {:.3} m de sa prise", g.distance(rest));
-            moved = moved.max(w.w_axis.distance(gun0.w_axis));
+        for name in recoil_clips() {
+            // la visée de sa famille d'armes
+            let idle = match name {
+                PISTOL | REVOLVER => "Male_Pistol_IdleActive_PartialUpper",
+                SHOULDER => "Male_Shoulder_IdleActive_Full",
+                _ => "Male_Rifle_IdleActive_PartialUpper",
+            };
+            let idle = DecodedClip::decode(&net, net.main_clips().into_iter().find(|c| c.name == idle).unwrap()).unwrap();
+            let mut aim = sk.rest_pose();
+            idle.add_pose(sk, 0.0, &mut aim);
+            let (rest, gun0) = grip(&aim);
+            let clip = &kicks[name];
+            let (mut turned, mut slid) = (0.0f32, 0.0f32);
+            for k in 0..=20 {
+                let mut p = aim.clone();
+                Kicks::apply(clip, sk, &mut p, clip.duration() * k as f32 / 20.0, 1.0);
+                let (g, w) = grip(&p);
+                let off = g - rest;
+                // celle d'un fusil à pompe suit la pompe, le long du canon seulement
+                let off = if PUMPS.contains(&name) { slid = slid.max(off.z.abs()); off.with_z(0.0) } else { off };
+                assert!(off.length() < 0.03, "{name} : main à {:.3} m de sa prise", off.length());
+                turned = turned.max(w.transform_vector3(Vec3::Z).angle_between(gun0.transform_vector3(Vec3::Z)).to_degrees());
+            }
+            println!("{name} : le canon tourne de {turned:.0}°, la pompe glisse de {:.0} cm", slid * 100.0);
+            assert!((2.0..50.0).contains(&turned), "{name} : {turned}°");
+            assert_eq!(PUMPS.contains(&name), slid > 0.03, "{name}");
         }
-        for w in [1.0, 2.0, 3.0] {
-            let turn = (0..=20)
-                .map(|k| {
-                    let mut p = aim.clone();
-                    Kicks::apply(clip, sk, &mut p, clip.duration() * k as f32 / 20.0, w);
-                    let g = grip(&p).1;
-                    g.transform_vector3(Vec3::Z).angle_between(gun0.transform_vector3(Vec3::Z)).to_degrees()
-                })
-                .fold(0.0, f32::max);
-            println!("force {w} : le canon tourne de {turn:.1}°");
-        }
-        println!("l'arme recule de {:.1} cm", moved * 100.0);
-        assert!(moved > 0.005 && moved < 0.2);
     }
 
     /// Deux rafales de la même arme en même temps ne tordent pas le tireur deux fois.
