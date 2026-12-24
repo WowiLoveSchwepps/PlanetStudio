@@ -209,6 +209,10 @@ son empreinte.
     remplacés au loin par leur version lointaine, à gauche ou à droite selon la direction. Une arme
     automatique joue le son que le jeu a fait pour sa cadence, puis sa fin de rafale. Le bouton
     « 🔊 » à côté de « Boucle » règle ou coupe la lecture, sans effet sur les exports.
+  - **Son des impacts** : chaque balle s'entend à son arrivée, au point touché, avec le bruit que le
+    jeu donne à sa matière (métal, terre, roche, neige, glace, bois, verre, chair) ; les armes VS ont
+    les leurs. Les roquettes et les grenades explosent, avec débris et écho, et passent à
+    leur version lointaine entre 175 et 250 m. Pour un fusil à pompe, un plomb sur trois s'entend.
 - <a id="sol-et-marche"></a>**Sol et marche automatique** (fenêtre « 🗺 Choisir une carte et un
   lieu… ») :
   - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
@@ -1471,9 +1475,11 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   Restent à faire le relief de détail répété (`Shared_Characters_*`, choisi par
   `_DS`) et l'affichage du
   panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
-- Son : seuls les tirs s'entendent (ni impacts, ni pas, ni véhicules, ni ambiance). Aucune table du
-  jeu ne relie une arme à son bruit : il est déduit de sa famille, de son empire et de sa cadence, et
-  peut donc être celui d'une arme voisine. Pas d'écho ni d'obstacle entre le tireur et la caméra.
+- Son : seuls les tirs et leurs impacts s'entendent (ni pas, ni véhicules, ni ambiance, ni sifflement
+  des roquettes). Aucune table du jeu ne relie une arme à son bruit : il est déduit de sa famille, de
+  son empire et de sa cadence, et peut donc être celui d'une arme voisine. L'écho est celui des sons
+  du jeu, pas du lieu, et aucun obstacle n'étouffe le son. Un son lointain n'arrive pas en retard :
+  il reste calé sur l'image.
 - Tirs : le client ne dit pas quels effets utilise une arme, ils sont donc déduits de son nom. La
   vitesse des balles et la dispersion sont des valeurs du studio, et la lumière du flash est plus
   forte que celle du jeu, qui ne se verrait pas. La matière du sol est devinée selon la carte. « Se

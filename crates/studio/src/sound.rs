@@ -7,7 +7,12 @@
 //! fichiers `.fsb` ou d'autres événements, avec une façon de les jouer (`playListType`) : un au
 //! hasard, tous ensemble, le premier de près et le second de loin, ou le coup puis la fin de
 //! rafale. S'y ajoutent volume, hauteur et leurs écarts au hasard, retard, et `rolloffScale` :
-//! compris ici comme la distance (m) en deçà de laquelle le son est à plein volume.
+//! compris ici comme la distance (m) en deçà de laquelle le son est à plein volume. Les débris et
+//! l'écho des explosions ne viennent pas d'un point : ils ont leurs haut-parleurs
+//! (`speakerAssignments`), ramenés ici à deux.
+//!
+//! `propogationScale` (0 pour les tirs en rafale, 50 pour les snipers, absent des explosions) est
+//! peut-être le retard du son avec la distance : non appliqué, le son reste calé sur l'image.
 //!
 //! Les tirages au hasard dépendent d'une graine : la vue et deux exports jouent les mêmes sons. La
 //! lecture ([`crate::player`]) et les exports ([`mix`]) passent par les mêmes [`Playing`].
@@ -60,6 +65,20 @@ struct Event {
     attack: f32,
     /// chances de jouer (0 à 1)
     odds: f32,
+    /// haut-parleurs imposés, un bit chacun (0 : le son vient de son point) : voir [`sides`]
+    speakers: u32,
+}
+
+/// Part de chaque côté pour des haut-parleurs imposés : avant gauche 1 et droit 2, arrière gauche 4
+/// et droit 8 (plus faibles), centre 16 et graves 32 (des deux côtés).
+fn sides(speakers: u32) -> [f32; 2] {
+    let level = if speakers & !12 == 0 { std::f32::consts::FRAC_1_SQRT_2 } else { 1.0 };
+    let on = |mask: u32| if speakers & mask != 0 { level } else { 0.0 };
+    match [on(1 | 4 | 16 | 32), on(2 | 8 | 16 | 32)] {
+        // des deux côtés : même puissance que d'un seul
+        [l, r] if l > 0.0 && r > 0.0 => [l * std::f32::consts::FRAC_1_SQRT_2, r * std::f32::consts::FRAC_1_SQRT_2],
+        one => one,
+    }
 }
 
 /// Événements sonores du jeu.
@@ -109,6 +128,7 @@ impl Events {
                 delay: num("preDelay", 0.0).max(0.0) / 1000.0,
                 attack: num("attackTime", 0.0).max(0.0) / 1000.0,
                 odds: num("oddsOfPlaying", 100.0) / 100.0,
+                speakers: num("speakerAssignments", 0.0) as u32,
             };
             self.by_id.insert(i, e);
             self.names.insert(name.to_ascii_lowercase(), i);
@@ -178,9 +198,17 @@ impl Events {
             });
             let Some(clip) = h.clips.get(&file.unwrap_or(&e.files[0]).0) else { return };
             let level = gain * 10f32.powf(db / 20.0) * (e.rolloff / h.distance.max(0.01)).min(1.0);
-            let [l, r] = h.ear.pan(h.pos);
-            let cents = e.pitch + e.pitch_range * bend;
-            out.push(Voice { clip: clip.clone(), at, gain: [level * l, level * r], speed: 2f32.powf(cents / 1200.0), attack: e.attack });
+            let [l, r] = if e.speakers == 0 { h.ear.pan(h.pos) } else { sides(e.speakers) };
+            let speed = 2f32.powf((e.pitch + e.pitch_range * bend) / 1200.0);
+            let mut voice = |clip: &Arc<Clip>, gain| out.push(Voice { clip: clip.clone(), at, gain, speed, attack: e.attack });
+            match &clip.sides {
+                // un son stéréo garde sa largeur s'il n'est pas placé dans l'espace
+                Some([left, right]) if e.speakers != 0 && l > 0.0 && r > 0.0 => {
+                    voice(left, [level * l, 0.0]);
+                    voice(right, [0.0, level * r]);
+                }
+                _ => voice(clip, [level * l, level * r]),
+            }
             return;
         }
         let n = e.children.len();
@@ -254,17 +282,23 @@ impl Ear {
     }
 }
 
-/// Son en mémoire, ramené à un canal (il est placé dans l'espace).
+/// Son en mémoire, ramené à un canal (pour être placé dans l'espace).
 pub struct Clip {
     pub rate: u32,
     pub data: Vec<f32>,
+    /// canaux gauche et droit d'un son stéréo
+    sides: Option<[Arc<Clip>; 2]>,
 }
 
 impl From<Sound> for Clip {
     fn from(s: Sound) -> Self {
         let k = 1.0 / (32768.0 * s.channels as f32);
         let data = s.samples.chunks_exact(s.channels).map(|f| f.iter().map(|v| *v as f32).sum::<f32>() * k).collect();
-        Clip { rate: s.rate, data }
+        let side = |c: usize| {
+            let data = s.samples.iter().skip(c).step_by(2).map(|v| *v as f32 / 32768.0).collect();
+            Arc::new(Clip { rate: s.rate, data, sides: None })
+        };
+        Clip { rate: s.rate, data, sides: (s.channels == 2).then(|| [side(0), side(1)]) }
     }
 }
 
@@ -284,13 +318,20 @@ pub struct Voice {
 }
 
 #[cfg(test)]
+impl std::fmt::Debug for Voice {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{:p} {} {:?} {} {}", self.clip, self.at, self.gain, self.speed, self.attack)
+    }
+}
+
+#[cfg(test)]
 impl Voice {
     /// Un son constant, des deux côtés, dès l'instant 0.
     pub fn steady(value: f32, len: usize) -> Voice {
         Voice::raw(vec![value; len], 0.0, [1.0; 2])
     }
     pub fn raw(data: Vec<f32>, at: f64, gain: [f32; 2]) -> Voice {
-        Voice { clip: Arc::new(Clip { rate: RATE, data }), at, gain, speed: 1.0, attack: 0.0 }
+        Voice { clip: Arc::new(Clip { rate: RATE, data, sides: None }), at, gain, speed: 1.0, attack: 0.0 }
     }
 }
 
@@ -382,7 +423,7 @@ mod tests {
         let mut e = Events::default();
         assert!(Events::is_table(doc.root_element().children().find(|n| n.is_element()).unwrap()));
         e.add_table(doc.root_element());
-        let clip = |v: f32| Arc::new(Clip { rate: RATE, data: vec![v; 480] });
+        let clip = |v: f32| Arc::new(Clip { rate: RATE, data: vec![v; 480], sides: None });
         let clips = [("a1.fsb", 0.1), ("a2.fsb", 0.2), ("b.fsb", 0.3), ("c.fsb", 0.4)].map(|(n, v)| (n.to_string(), clip(v)));
         (e, clips.into_iter().collect())
     }
@@ -439,9 +480,38 @@ mod tests {
         assert!((l - r).abs() < 1e-6);
     }
 
+    /// Débris d'un seul côté, écho stéréo devant l'auditeur : où que soit l'explosion.
+    #[test]
+    fn imposed_speakers_ignore_the_direction() {
+        let table = r#"<Definitions>
+            <EffectDefinition name="Explo" id="1"><SubDef_Default playListType="4">
+                <EffectDefinitionChild id="2"/><EffectDefinitionChild id="3"/><EffectDefinitionChild id="4"/></SubDef_Default></EffectDefinition>
+            <EffectDefinition name="debris_ls" id="2"><SubDef_Default playListType="2" speakerAssignments="4" rolloffScale="10">
+                <SoundDefinition fileName="mono.fsb"/></SubDef_Default></EffectDefinition>
+            <EffectDefinition name="echo" id="3"><SubDef_Default playListType="2" speakerAssignments="3" rolloffScale="10">
+                <SoundDefinition fileName="stereo.fsb"/></SubDef_Default></EffectDefinition>
+            <EffectDefinition name="off" id="4"><SubDef_Default playListType="2" oddsOfPlaying="0">
+                <SoundDefinition fileName="mono.fsb"/></SubDef_Default></EffectDefinition>
+        </Definitions>"#;
+        let mut e = Events::default();
+        e.add_table(roxmltree::Document::parse(table).unwrap().root_element());
+        let clip = |channels, samples| Arc::new(Clip::from(Sound { rate: RATE, channels, samples }));
+        let clips: Clips = [("mono.fsb", clip(1, vec![16384; 4])), ("stereo.fsb", clip(2, vec![16384, 0, 16384, 0]))]
+            .map(|(n, c)| (n.to_string(), c))
+            .into();
+        let mut v = Vec::new();
+        e.play(&clips, 1, 0.0, Vec3::X * 20.0, &ear(), 1, &mut v);
+        let half = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).abs() < 1e-5 && (a[1] - b[1]).abs() < 1e-5;
+        assert_eq!(v.len(), 3);
+        assert!(near(v[0].gain, [half, 0.0]), "{:?}", v[0].gain);
+        assert!(near(v[1].gain, [half, 0.0]) && near(v[2].gain, [0.0, half]));
+        assert_eq!((v[1].clip.data[0], v[2].clip.data[0]), (0.5, 0.0));
+    }
+
     #[test]
     fn mix_is_placed_in_time() {
-        let clip = Arc::new(Clip { rate: 24_000, data: vec![0.5; 240] });
+        let clip = Arc::new(Clip { rate: 24_000, data: vec![0.5; 240], sides: None });
         let v = |at| Voice { clip: clip.clone(), at, gain: [1.0, 0.0], speed: 1.0, attack: 0.0 };
         // 10 ms de son à partir de 20 ms, et un son commencé 5 ms avant l'instant 0
         let pcm = mix(vec![v(0.02), v(-0.005)], 0.05);
