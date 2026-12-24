@@ -203,6 +203,10 @@ publishes the archive and its checksum.
     their distant version, on the left or right according to their direction. An automatic weapon
     plays the sound the game made for its fire rate, then its end of burst. The "🔊" button next to
     "Loop" sets or mutes playback, with no effect on exports.
+  - **Impact sound**: each bullet is heard when it lands, at the point it hits, with the sound the
+    game gives to that material (metal, dirt, rock, snow, ice, wood, glass, flesh); VS weapons have
+    their own. Rockets and grenades explode, with debris and echo, and switch to their distant
+    version between 175 and 250 m. For a shotgun, one pellet in three is heard.
 - <a id="ground-and-walk"></a>**Ground and automatic walk** (in the 🗺 Choose a map and a place…
   window):
   - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
@@ -1428,9 +1432,10 @@ crates/studio       the editor (eframe/egui + wgpu)
   a flat ground at y = 0. Still to do: the
   repeated detail relief (`Shared_Characters_*`, chosen by `_DS`) and showing the panorama as a
   background (it is only 256×128 pixels, too blurry for a backdrop).
-- Sound: only gunfire is heard (no impacts, footsteps, vehicles or ambience). No game table links a
-  weapon to its sound: it is deduced from its family, empire and fire rate, so it may be that of a
-  similar weapon. No echo, and nothing between the shooter and the camera muffles the sound.
+- Sound: only gunfire and its impacts are heard (no footsteps, vehicles, ambience or rocket flight).
+  No game table links a weapon to its sound: it is deduced from its family, empire and fire rate, so
+  it may be that of a similar weapon. The echo is part of the game's sounds, not of the place, and no
+  obstacle muffles the sound. A distant sound does not arrive late: it stays in step with the image.
 - Shots: the client does not say which effects a weapon uses, so they are deduced from its name.
   Bullet speed and spread are studio values, and the muzzle light is stronger than the game's, which
   would not be visible. The ground material is guessed per map. "Turn and shoot here" only turns the

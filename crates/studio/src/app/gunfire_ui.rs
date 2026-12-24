@@ -205,7 +205,7 @@ impl StudioApp {
             save |= r.drag_stopped() || (r.changed() && !r.dragged());
         })
         .response
-        .on_hover_text(tr!("Son des tirs pendant la lecture (les exports gardent leur propre volume)", "Gunfire sound during playback (exports keep their own volume)"));
+        .on_hover_text(tr!("Son des tirs et des impacts pendant la lecture (les exports gardent leur propre volume)", "Gunfire and impact sound during playback (exports keep their own volume)"));
         if save {
             self.config.save();
         }

@@ -542,7 +542,9 @@ impl Arsenal {
             k.flight_life = lasts(&k.flight, 0.0, &lives);
             k.impact_life = k.impacts.values().map(|r| lasts(r, SPAN, &lives)).fold(0.0, f32::max);
         }
-        let heard = kits.values().filter_map(|k| k.sound).flat_map(|(shot, tail)| [Some(shot), tail]).flatten();
+        let shots = kits.values().filter_map(|k| k.sound).flat_map(|(shot, tail)| [Some(shot), tail]).flatten();
+        let hits = kits.values().flat_map(|k| k.impacts.values()).flat_map(|r| r.sounds.iter().copied());
+        let heard = shots.chain(hits).collect::<BTreeSet<_>>().into_iter();
         let clips = heard
             .flat_map(|id| defs.sounds.files(id))
             .collect::<BTreeSet<_>>()
@@ -681,6 +683,14 @@ fn landing(b: &Burst, from: Vec3, shot: u32, pellet: u32) -> Vec3 {
     from + d * dist
 }
 
+/// Où finit chaque projectile du coup `shot` tiré depuis `from`, et après combien de secondes.
+fn flights(b: &Burst, from: Vec3, shot: u32, pellets: u32) -> impl Iterator<Item = (Vec3, f32)> + '_ {
+    (0..pellets).map(move |p| {
+        let end = landing(b, from, shot, p);
+        (end, (from.distance(end) / b.speed.max(1.0)).max(1e-3))
+    })
+}
+
 /// Repère sans échelle posé en `p`, son axe `from` tourné vers `dir`.
 fn facing(p: Vec3, axis: Vec3, dir: Vec3) -> Mat4 {
     Mat4::from_rotation_translation(Quat::from_rotation_arc(axis, dir.normalize_or(axis)), p)
@@ -707,7 +717,6 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
         let Some(start) = scene.world_at(b.weapon, b.frame as f32) else { continue };
         let start = start * kit.muzzle;
         let start = start.w_axis.truncate();
-        let speed = b.speed.max(1.0);
         let nothing = Resolved::default();
         let hit = kit.impacts.get(&b.material.to_ascii_uppercase()).unwrap_or(&nothing);
         for k in 0..b.shots.clamp(1, MAX_SHOTS) {
@@ -718,12 +727,7 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
             let age = (frame - at) / fps + half;
             let seed = |pellet: u32, i: u32| (hash([b.seed, k, pellet, 16 + i]) * 8_388_607.0).floor();
             // --- au canon, où il était au départ du coup
-            let flights: Vec<(Vec3, f32)> = (0..kit.pellets)
-                .map(|p| {
-                    let end = landing(b, start, k, p);
-                    (end, (start.distance(end) / speed).max(1e-3))
-                })
-                .collect();
+            let flights: Vec<(Vec3, f32)> = flights(b, start, k, kit.pellets).collect();
             let longest = flights.iter().map(|f| f.1).fold(0.0, f32::max);
             if visible && age < kit.flash_life.max(longest + kit.flight_life) {
                 let Some(gun) = scene.world_at(b.weapon, at) else { continue };
@@ -793,10 +797,10 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
     out
 }
 
-/// Durée (s) au-delà de laquelle un bruit de tir est fini.
+/// Durée (s) au-delà de laquelle un bruit de tir ou d'impact est fini.
 const RING: f32 = 8.0;
 
-/// Bruits des tirs commencés de l'image `from` à l'image `to` (exclue), instants comptés depuis
+/// Bruits des tirs et de leurs impacts (à l'arrivée de la balle) commencés de l'image `from` à l'image `to` (exclue), instants comptés depuis
 /// l'image 0. `ear` : la caméra qui écoute, à une image donnée. Aux bornes d'une lecture ou d'un
 /// export, ceux d'avant résonnent encore : voir [`ringing`].
 pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, fps: f32, ear: impl Fn(&Scene, f32) -> Ear) -> Vec<Voice> {
@@ -804,13 +808,35 @@ pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, 
     let Some(defs) = &arsenal.defs else { return out };
     let fps = fps.max(1.0);
     for b in scene.gunfire.clone() {
-        if b.frame as f32 >= to || b.last_frame(fps) < from {
+        if b.frame as f32 >= to {
             continue;
         }
-        let Some(actor) = scene.actor(b.weapon).filter(|a| a.visible) else { continue };
+        let Some(actor) = scene.actor(b.weapon) else { continue };
+        let visible = actor.visible;
         let Some(kit) = arsenal.kits.get(&actor.asset.to_ascii_lowercase()) else { continue };
-        let Some((shot, tail)) = kit.sound else { continue };
         let shots = b.shots.clamp(1, MAX_SHOTS);
+        // --- à l'impact, même si l'arme est cachée (comme à l'image)
+        let hit = kit.impacts.get(&b.material.to_ascii_uppercase()).filter(|r| b.normal.is_some() && !r.sounds.is_empty());
+        if let Some((hit, start)) = hit.zip(scene.world_at(b.weapon, b.frame as f32)) {
+            let start = (start * kit.muzzle).w_axis.truncate();
+            for k in 0..shots {
+                // une décharge de plombs : quelques bruits suffisent
+                for (p, (end, time)) in flights(&b, start, k, kit.pellets).enumerate().step_by(PELLETS_PER_TRACER) {
+                    let at = b.shot_frame(k, fps) + time * fps;
+                    if at < from || at >= to {
+                        continue;
+                    }
+                    let ear = ear(scene, at);
+                    for (i, &id) in hit.sounds.iter().enumerate() {
+                        // graines à part de celles des coups (le bit 31)
+                        let seed = (b.seed as u64) << 32 | 1 << 31 | (k as u64) << 16 | (p as u64) << 8 | i as u64;
+                        defs.sounds.play(&arsenal.clips, id, at as f64 / fps as f64, end, &ear, seed, &mut out);
+                    }
+                }
+            }
+        }
+        // --- au canon
+        let Some((shot, tail)) = kit.sound.filter(|_| visible) else { continue };
         for k in 0..shots {
             let at = b.shot_frame(k, fps);
             if at < from || at >= to {
@@ -1012,6 +1038,44 @@ mod tests {
         assert!(mute.is_empty(), "muettes : {mute:?}");
     }
 
+    /// Ce que touche une arme fait du bruit, sur chaque matière (jeu installé).
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn every_impact_is_heard() {
+        let game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let defs = fx::definitions(&game);
+        let kinds = [
+            "Bullet_Light", "Bullet_Light_Vanu", "Bullet_Heavy", "Bullet_Heavy_Vanu", "Bullet_Lasher", "CrossBow",
+            "Explosion_1m", "Explosion_2m", "Explosion_3m", "Explosion_4m",
+        ];
+        let (mut mute, mut files) = (Vec::new(), BTreeSet::new());
+        for kind in kinds {
+            for (m, ..) in MATERIALS {
+                let r = defs.impact(kind, m);
+                let names: Vec<_> = r.sounds.iter().map(|&i| (defs.sounds.name(i).unwrap_or("?"), defs.sounds.files(i).len())).collect();
+                println!("{kind} | {m} | {names:?}");
+                let f: Vec<_> = r.sounds.iter().flat_map(|&i| defs.sounds.files(i)).collect();
+                if f.is_empty() {
+                    mute.push(format!("{kind} {m}"));
+                }
+                files.extend(f.into_iter().map(str::to_string));
+            }
+        }
+        let broken: Vec<_> = files.iter().filter(|f| !game.read(f).and_then(|d| forgelight::fsb::decode(&d)).is_ok()).collect();
+        println!("{} fichiers, illisibles : {broken:?}", files.len());
+        println!("muets : {mute:?}");
+        assert!(files.len() > 20 && broken.is_empty());
+    }
+
+    /// L'arrivée d'une balle : la distance sur la vitesse, le point visé pour le premier coup.
+    #[test]
+    fn flights_take_the_distance_over_the_speed() {
+        let b = Burst { target: [0.0, 0.0, 60.0], speed: 200.0, spread: 0.0, ..burst() };
+        let f: Vec<_> = flights(&b, Vec3::ZERO, 0, 2).collect();
+        assert_eq!(f.len(), 2);
+        assert!(f.iter().all(|(end, t)| *end == Vec3::Z * 60.0 && (t - 0.3).abs() < 1e-6));
+    }
+
     #[test]
     fn game_fire_rates() {
         let items = "#*ID^MODEL_NAME^\n10^Weapon_TR_A.adr^\n11^Weapon_TR_A.adr^\n12^Weapon_TR_B.adr^\n";
@@ -1103,6 +1167,39 @@ mod tests {
         scene.gunfire = vec![one.clone(), Burst { id: 2, ..one.clone() }, Burst { id: 3, frame: 5, ..one }];
         let several = scene.world_at(gun, 12.0).unwrap();
         assert!(single.abs_diff_eq(several, 1e-5), "{single} puis {several}");
+    }
+
+    /// La lecture demande les bruits par tranches, l'export d'un bloc : les mêmes, une seule fois.
+    /// L'impact s'entend à l'arrivée de la roquette, même tirée d'une arme cachée.
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn slices_and_whole_sound_the_same() {
+        let game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let mut scene = Scene::default();
+        let mut add = |n: &str| scene.add(n, std::sync::Arc::new(game.load_model(n).unwrap()));
+        let (rifle, rocket) = (add("Weapon_TR_Carbine011.adr"), add("Weapon_TR_RocketLauncher001.adr"));
+        let hit = Burst { normal: Some([0.0, 0.0, -1.0]), material: "METAL".into(), target: [0.0, 1.0, 100.0], ..burst() };
+        scene.gunfire = vec![
+            Burst { weapon: rifle, spread: 2.0, speed: 500.0, shots: 12, ..hit.clone() },
+            Burst { id: 2, weapon: rocket, shots: 1, speed: 100.0, frame: 5, ..hit },
+        ];
+        let arsenal = Arsenal::load(&game, needs(&scene));
+        let ear = Ear::of(&crate::camera::ViewParams { eye: Vec3::new(3.0, 1.0, 50.0), target: Vec3::Z * 50.0, fov_deg: 50.0 });
+        let heard = |scene: &mut Scene, from: f32, to: f32| {
+            let v = sounds_between(scene, &arsenal, from, to, 30.0, |_, _| ear);
+            v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()
+        };
+        let mut whole = heard(&mut scene, 0.0, 90.0);
+        let mut slices: Vec<String> = (0..120).flat_map(|i| heard(&mut scene, i as f32 * 0.75, (i + 1) as f32 * 0.75)).collect();
+        whole.sort();
+        slices.sort();
+        assert!(whole.len() > 25, "{}", whole.len());
+        assert_eq!(whole, slices);
+        // 100 m à 100 m/s : 30 images après le coup
+        scene.gunfire.remove(0);
+        scene.actor_mut(rocket).unwrap().visible = false;
+        assert!(heard(&mut scene, 0.0, 34.5).is_empty());
+        assert!(!heard(&mut scene, 34.5, 35.5).is_empty());
     }
 
     #[test]
