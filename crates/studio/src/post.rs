@@ -540,6 +540,32 @@ fn fs_motion(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
+/// Courbe de tons du jeu : pour l'image finale, et pour les hologrammes (`forcefield.wgsl`).
+pub(crate) const GAME_TONEMAP: &str = r#"
+// Rendu des tons du jeu (`tonemap.fx` du jeu DirectX 11, lu dans son code compilé). L'entrée
+// est la lumière déjà divisée par le point blanc de l'heure (les shaders d'éclairage du jeu
+// divisent par `g_whitePoint`) : 1 y donne le gris 0,5 (linéaire).
+// 1. une courbe en S sur le logarithme de la luminance (x = 0,4 · log2 L : un diaphragme vaut
+//    0,4), x / (1 + |x|^p)^(1/p), plus douce dans les ombres (p = 3) que dans les lumières
+//    (p = 4,5) ; la couleur est mise à l'échelle sans changer de teinte, puis écrêtée ;
+// 2. au-dessus du gris (x > 0), les couleurs vives et chaudes glissent vers le jaune ;
+// 3. puis tout tend vers le blanc avec x² : le blanc est atteint à 2^2,5 ≈ 5,7 × le gris. C'est
+//    ce qui pâlit le sable du désert sans l'écrêter.
+fn game_tonemap(c_in: vec3<f32>) -> vec3<f32> {
+    let c = max(c_in, vec3<f32>(0.001));
+    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
+    let x = 0.4 * log2(l);
+    let p = select(4.5, 3.0, x < 0.0);
+    let t = 0.5 + 0.5 * x / pow(1.0 + pow(abs(x), p), 1.0 / p);
+    var o = clamp(c * (t / l), vec3<f32>(0.0), vec3<f32>(1.0));
+    let hi = clamp(x, 0.0, 1.0);
+    let d = o - vec3<f32>((o.r + o.g + o.b) / 3.0);
+    let warm = (dot(o, vec3<f32>(0.28, 0.22, -0.5)) + 0.5) * hi;
+    o = o + 3.0 * warm * dot(d, d) * (vec3<f32>(1.0, 1.0, 0.0) - o);
+    return clamp(o + hi * hi * (vec3<f32>(1.0) - o), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+"#;
+
 /// Part d'une couleur que le bloom diffuse, commune à l'extraction et à l'assemblage (qui la
 /// retire de l'image avant d'y ajouter le halo).
 const BLOOM_EXCESS: &str = r#"
@@ -772,29 +798,6 @@ fn soft_shoulder(c: vec3<f32>) -> vec3<f32> {
     let t = 0.6;
     let x = max(c - t, vec3<f32>(0.0));
     return min(c, vec3<f32>(t)) + (1.0 - t) * (1.0 - exp(-x / (1.0 - t)));
-}
-
-// Rendu des tons du jeu (`tonemap.fx` du jeu DirectX 11, lu dans son code compilé). L'entrée
-// est la lumière déjà divisée par le point blanc de l'heure (les shaders d'éclairage du jeu
-// divisent par `g_whitePoint`) : 1 y donne le gris 0,5 (linéaire).
-// 1. une courbe en S sur le logarithme de la luminance (x = 0,4 · log2 L : un diaphragme vaut
-//    0,4), x / (1 + |x|^p)^(1/p), plus douce dans les ombres (p = 3) que dans les lumières
-//    (p = 4,5) ; la couleur est mise à l'échelle sans changer de teinte, puis écrêtée ;
-// 2. au-dessus du gris (x > 0), les couleurs vives et chaudes glissent vers le jaune ;
-// 3. puis tout tend vers le blanc avec x² : le blanc est atteint à 2^2,5 ≈ 5,7 × le gris. C'est
-//    ce qui pâlit le sable du désert sans l'écrêter.
-fn game_tonemap(c_in: vec3<f32>) -> vec3<f32> {
-    let c = max(c_in, vec3<f32>(0.001));
-    let l = dot(c, vec3<f32>(0.299, 0.587, 0.114));
-    let x = 0.4 * log2(l);
-    let p = select(4.5, 3.0, x < 0.0);
-    let t = 0.5 + 0.5 * x / pow(1.0 + pow(abs(x), p), 1.0 / p);
-    var o = clamp(c * (t / l), vec3<f32>(0.0), vec3<f32>(1.0));
-    let hi = clamp(x, 0.0, 1.0);
-    let d = o - vec3<f32>((o.r + o.g + o.b) / 3.0);
-    let warm = (dot(o, vec3<f32>(0.28, 0.22, -0.5)) + 0.5) * hi;
-    o = o + 3.0 * warm * dot(d, d) * (vec3<f32>(1.0, 1.0, 0.0) - o);
-    return clamp(o + hi * hi * (vec3<f32>(1.0) - o), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 // ACES approché (Narkowicz) : contrasté, assombrit nettement les tons très sombres (une scène
@@ -1478,7 +1481,7 @@ impl Post {
         let composite = fullscreen_pipeline(
             device,
             "composite",
-            format!("{FULLSCREEN}{POST_UNIFORM}{BLOOM_EXCESS}{COMPOSITE_SHADER}{AO_READ}"),
+            format!("{FULLSCREEN}{POST_UNIFORM}{BLOOM_EXCESS}{GAME_TONEMAP}{COMPOSITE_SHADER}{AO_READ}"),
             &composite_layout,
             "fs_composite",
             final_format,
