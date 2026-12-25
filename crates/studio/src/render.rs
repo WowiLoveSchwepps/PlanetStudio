@@ -1311,7 +1311,12 @@ fn shade(i: VOut) -> vec4<f32> {
 
     // décalcomanie : carré 0..1 du 3e jeu d'UV, posée par son alpha, par-dessus le camouflage
     let dec = textureSampleBias(t_decal, s_tex, i.uv2, bias);
-    let inside = step(0.0, i.uv2.x) * step(i.uv2.x, 1.0) * step(0.0, i.uv2.y) * step(i.uv2.y, 1.0);
+    // Hors du carré, rien (le jeu lit la texture avec une bordure transparente), et le bord lui-même
+    // est nul : la tenue sans décalcomanie y a toutes ses UV, repliées sur un coin, et des textures
+    // (`decal_ACME_256.dds`) ont un liseré qui n'est pas transparent.
+    let dec_px = max(1.0 / vec2<f32>(textureDimensions(t_decal)), fwidth(i.uv2));
+    let dec_in = saturate(min(i.uv2, 1.0 - i.uv2) / dec_px);
+    let inside = dec_in.x * dec_in.y;
     base = mix(base, dec.rgb, dec.a * inside * mat.flags.y * actor.decal.x);
 
     // détail répété du jeu (bâtiments, pads, véhicules, tenues) : `_DS` code une direction
