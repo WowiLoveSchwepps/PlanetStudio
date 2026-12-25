@@ -138,7 +138,78 @@ fn ground_fog(i: VOut) -> vec4<f32> {
     return vec4<f32>(col * a, a);
 }
 
+// Hologramme du jeu (technique `Hologram` de `Character.efb` et `Vehicle.efb`, décompilée) : plaques
+// des armures Hardlight, visières, lames holographiques.
+// - couleur : (motif × `HoloColor`) ^ `HoloContrast` × `HoloHottness` / `ReduceBloom` × 2^(8 a − 4),
+//   a l'alpha du motif : les traits de `Hex.dds` (a = 1) brillent 16 fois plus que ses cases (0,5).
+//   Le shader la multiplie puis la divise par le point blanc : elle est en unités de l'image. Un
+//   `HoloColor` rouge pur vire à l'orange dans la courbe du jeu (`game_tonemap`). Quand l'image
+//   finale n'y passe pas (rendu neutre), les plaques seraient un aplat rouge écrêté, sans leurs
+//   hexagones : la courbe est alors appliquée ici, à leur seule lumière ;
+// - opacité : sat(a + 2 (`HoloOpacity` − 0,5)) × bruit (`noise.dds`, deux lectures qui glissent en
+//   sens contraires) × lignes de balayage sur la hauteur dans le modèle × |regard · normale| ^
+//   `HoloEdge` (la plaque s'efface vue de biais) × (1 − brouillard).
+// Mélange additif (SrcAlpha, One) : alpha nul en prémultiplié. Le jeu a un type `Hologram2Sided` à
+// part, celui-ci ne montre donc que ses faces avant (selon le sens des triangles : les normales
+// des moitiés en miroir pointent vers l'intérieur).
+var<private> field_front: bool;
+fn hologram(i: VOut) -> vec4<f32> {
+    let k0 = mat.eco_layer[0];
+    let k1 = mat.eco_layer[1];
+    let k2 = mat.eco_layer[2];
+    let k3 = mat.eco_layer[3];
+    let k4 = mat.eco_layer[4];
+    let t = g.quality2.w;
+    // `HologramUVSet` : 1 UV0, 2 UV1, sinon UV2
+    let uv = select(select(i.uv2, i.uv1, k4.x == 2.0), i.uv, k4.x == 1.0);
+    let h = textureSample(t_diffuse, s_tex, uv * k1.zw);
+    let rgb = pow(max(h.rgb * k0.rgb, vec3<f32>(0.0)), vec3<f32>(k0.w)) * k1.x * exp2(h.a * 8.0 - 4.0);
+    let s = vec2<f32>(0.0, t * k2.z);
+    let n = textureSampleLevel(t_overlay, s_tex, uv * k2.y + s, 0.0).r + textureSampleLevel(t_overlay, s_tex, uv * k2.y - s, 0.0).r;
+    // relief de la plaque et son détail (`_DS`, `DetailBumpiness`), comme `shade`
+    let nm = textureSample(t_normal, s_tex, i.uv);
+    let ds = textureSample(t_dsel, s_tex, i.uv);
+    let d = ds.rgb * 2.0 - 1.0;
+    let ad = abs(d);
+    var layer = select(5, 4, d.z > 0.0);
+    if (ad.x >= ad.y && ad.x >= ad.z) {
+        layer = select(1, 0, d.x > 0.0);
+    } else if (ad.y >= ad.z) {
+        layer = select(3, 2, d.y > 0.0);
+    }
+    let dt = textureSample(t_dcube, s_tex, i.uv1 * mat.extra2.x, layer);
+    var geo = normalize(i.normal);
+    let to_cam = g.cam_pos.xyz - i.wpos;
+    let z = max(length(to_cam), 1e-4);
+    let v = to_cam / z;
+    if (!field_front) { return vec4<f32>(0.0); }
+    if (k4.z > 0.5 && dot(i.tangent.xyz, i.tangent.xyz) > 1e-6) {
+        var xy = nm.ag * 2.0 - 1.0;
+        let nz = sqrt(max(1.0 - dot(xy, xy), 0.0));
+        xy += (dt.ag * 2.0 - 1.0) * max(ad.x, max(ad.y, ad.z)) * k4.y * 0.5 * mat.extra.x * vec2<f32>(i.tangent.w, 1.0);
+        let tg = normalize(i.tangent.xyz - geo * dot(geo, i.tangent.xyz));
+        geo = normalize(tg * xy.x + cross(geo, tg) * i.tangent.w * xy.y + geo * nz);
+    }
+    // hauteur dans le modèle, posé par la racine de l'acteur (identité pour le décor)
+    let up = actor.root[1].xyz;
+    let my = dot(i.wpos - actor.root[3].xyz, up) / max(dot(up, up), 1e-6);
+    var a = clamp(h.a + 2.0 * (k1.y - 0.5), 0.0, 1.0) * k3.w;
+    a *= clamp(n * k2.x + select(0.0, 1.0, k2.x >= 1.0), 0.0, 1.0) * k3.w;
+    a *= clamp((fract(my * k3.y + t * k3.z) + k3.x) * k3.w, 0.0, 1.0);
+    a *= pow(max(abs(dot(v, geo)), 1e-6), k2.w);
+    let ft = fog_terms(-v, z);
+    let fog = clamp(ft.a, 0.0, 1.0);
+    a = clamp(a * (1.0 - fog), 0.0, 1.0);
+    if (g.fog2.w > 0.5) {
+        return vec4<f32>(mix(rgb * g.skyp.y, ft.rgb, fog) * a * g.quality.y, 0.0);
+    }
+    // sans l'étalonnage du jeu : sa courbe pour l'hologramme seul
+    let lit = max(game_tonemap(rgb * a) - game_tonemap(vec3<f32>(0.0)), vec3<f32>(0.0));
+    return vec4<f32>((lit + ft.rgb * fog * a) * g.quality.y, 0.0);
+}
+
 fn field_color(i: VOut) -> vec4<f32> {
+    if (mat.extra2.w > 3.5) { return hologram(i); }
     if (mat.extra2.w > 2.5) { return ground_fog(i); }
     if (mat.extra2.w > 0.5) { return additive_glow(i); }
     let t = g.quality2.w;
@@ -221,6 +292,8 @@ fn field_color(i: VOut) -> vec4<f32> {
 
 // champ de force : translucide, sans ambiance à occulter (voir `SceneOut`)
 @fragment
-fn fs_field(i: VOut) -> SceneOut {
+fn fs_field(i: VOut, @builtin(front_facing) front: bool) -> SceneOut {
+    // (triangles du jeu dans le sens horaire, celui de Direct3D : l'inverse de la convention de wgpu)
+    field_front = !front;
     return scene_out(field_color(i));
 }

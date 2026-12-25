@@ -46,7 +46,7 @@ struct Globals {
     // `g_fogFloor` (y du studio)
     fog: vec4<f32>,
     // x distance où le brouillard cesse de s'épaissir (m, milieu de `FadeRange`), y et z distances
-    // où le décor se fond dans le ciel ; w inutilisé
+    // où le décor se fond dans le ciel ; w 1 si l'image finale passe par la courbe de tons du jeu
     fog2: vec4<f32>,
     // `g_fogColor` (rgb, 0..1)
     fog_color: vec4<f32>,
@@ -724,7 +724,7 @@ fn raw_value(c: vec4<f32>, srgb: f32) -> vec4<f32> {
 // nappe de brouillard (`GroundFog`, `mat.extra2.w` = 3) : le vertex shader du jeu la relève d'un
 // mètre, après la matrice monde
 fn fog_lift() -> vec4<f32> {
-    return vec4<f32>(0.0, select(0.0, 1.0, mat.extra2.w > 2.5), 0.0, 0.0);
+    return vec4<f32>(0.0, select(0.0, 1.0, abs(mat.extra2.w - 3.0) < 0.5), 0.0, 0.0);
 }
 
 @vertex
@@ -3155,7 +3155,7 @@ impl GpuMesh {
         .map(String::as_str)
         .chain(self.detail.iter().map(|d| d.0.as_str()))
         .chain(self.blend_layers.iter().flatten().map(String::as_str))
-        .chain(self.ff.as_ref().filter(|f| !f.additive_glow && !f.ground_fog).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
+        .chain(self.ff.as_ref().filter(|f| f.kind.reads_noise()).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
     }
 
     /// Texture de camouflage pour un acteur (minuscules), si ce maillage en reçoit une.
@@ -3208,6 +3208,27 @@ fn is_hidden(m: &forgelight::Mesh) -> bool {
             && m.diffuse.as_deref().is_none_or(|t| t.to_ascii_lowercase().contains("slate_blue")))
 }
 
+/// Shader du jeu que suit une surface translucide de la passe des champs de force (`mat.extra2.w` dans
+/// `forcefield.wgsl` ; 2 est pris par les bandes `Glow`, opaques).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FieldKind {
+    /// `ForceFieldColor` et `ForceFieldColor_planar` : boucliers, portes IFF
+    Shield = 0,
+    /// `AdditiveGlow` : bouclier du stand de tir de la VR, faisceau des antennes d'Esamir
+    AdditiveGlow = 1,
+    /// `GroundFog` : nappe de brouillard `Common_Props_Vol_Fog`
+    GroundFog = 3,
+    /// technique `Hologram` de `Character.efb` et `Vehicle.efb` : plaques des armures Hardlight
+    Hologram = 4,
+}
+
+impl FieldKind {
+    /// Lit `noise.dds` (distorsion des boucliers, scintillement des hologrammes).
+    fn reads_noise(self) -> bool {
+        matches!(self, Self::Shield | Self::Hologram)
+    }
+}
+
 /// Réglages d'un champ de force, shader `ForceFieldColor` ou `AdditiveGlow` du jeu : ceux du matériau
 /// (couleur de faction donnée par la palette de l'acteur), valeurs par défaut du shader sinon.
 #[derive(Clone, Debug, PartialEq)]
@@ -3221,14 +3242,15 @@ struct ForceField {
     /// distorsion présente (remplie à la liaison) ; `DistortionSpeedU`, `DistortionSpeedV`,
     /// `DistortionScaleU`, `DistortionScaleV`.
     /// `AdditiveGlow` : `Tint`n et `Boost`n des trois textures, leurs défilements `Scroll`n, ceux de
-    /// leur alpha `AScroll`n, `Background` et `BackgroundBoost`, `BackgroundAlpha`
+    /// leur alpha `AScroll`n, `Background` et `BackgroundBoost`, `BackgroundAlpha`.
+    /// `GroundFog` : `k[0]` = `DepthImpact`, `ScrollU`, `ScrollV`, `Scale` ; `k[1]` = `DetailScale`,
+    /// `PeakAlphaFromTexture`, `AlphaContrast`.
+    /// `Hologram` : `HoloColor`, `HoloContrast` ; `HoloHottness` / `ReduceBloom`, `HoloOpacity`,
+    /// `HoloTilingRateU`, `V` ; `HoloNoise`, `HoloNoiseTiling`, `HoloNoiseSpeed`, `HoloEdge` ;
+    /// `HoloScanIntensity`, `HoloScanSpacing`, `HoloScanSpeed`, `FadeModelMaterial` ;
+    /// `HologramUVSet`, `DetailBumpiness`, relief présent (rempli à la liaison)
     k: [[f32; 4]; 10],
-    /// shader `AdditiveGlow` (bouclier du stand de tir de la VR, faisceau des antennes d'Esamir)
-    additive_glow: bool,
-    /// shader `GroundFog` (nappe de brouillard `Common_Props_Vol_Fog`) : `k[0]` = `DepthImpact`,
-    /// `ScrollU`, `ScrollV`, `Scale` ; `k[1]` = `DetailScale`, `PeakAlphaFromTexture`,
-    /// `AlphaContrast`
-    ground_fog: bool,
+    kind: FieldKind,
 }
 
 impl ForceField {
@@ -3240,7 +3262,22 @@ impl ForceField {
             let mut k = [[0.0; 4]; 10];
             k[0] = [one("DepthImpact", 0.2), one("ScrollU", 0.025), one("ScrollV", 0.025), one("Scale", 2.0)];
             k[1] = [one("DetailScale", 4.0), one("PeakAlphaFromTexture", 0.65).max(1e-3), one("AlphaContrast", 1.0), 0.0];
-            return Some(Self { color: [1.0, 1.0, 1.0, 0.0], k, additive_glow: false, ground_fog: true });
+            return Some(Self { color: [1.0, 1.0, 1.0, 0.0], k, kind: FieldKind::GroundFog });
+        }
+        if m.is_hologram() {
+            // (défauts du bloc `hologram_fxh` du shader ; les entiers gardent leurs bits)
+            let c = m.param("HoloColor").filter(|v| v.len() >= 3).map_or([0.0; 3], |v| [v[0], v[1], v[2]]);
+            // le shader des véhicules n'a que UV0
+            let uv_set = if def == "vehiclehologram" { 1 } else { m.param("HologramUVSet").and_then(|v| v.first()).map_or(1, |v| v.to_bits()) };
+            let mut k = [[0.0; 4]; 10];
+            k[..5].copy_from_slice(&[
+                [c[0], c[1], c[2], one("HoloContrast", 4.0)],
+                [one("HoloHottness", 12.5) / one("ReduceBloom", 0.1).max(1e-3), one("HoloOpacity", 0.5), one("HoloTilingRateU", 1.0), one("HoloTilingRateV", 1.0)],
+                [one("HoloNoise", 0.3), one("HoloNoiseTiling", 68.0), one("HoloNoiseSpeed", 1.5), one("HoloEdge", 10.0)],
+                [one("HoloScanIntensity", 0.25), one("HoloScanSpacing", 40.0), one("HoloScanSpeed", 1.5), one("FadeModelMaterial", 1.0)],
+                [uv_set as f32, one("DetailBumpiness", 0.0), 0.0, 0.0],
+            ]);
+            return Some(Self { color: [1.0; 4], k, kind: FieldKind::Hologram });
         }
         if !m.is_forcefield() {
             return None;
@@ -3258,7 +3295,7 @@ impl ForceField {
             let [r, g, b] = rgb("Background");
             k[6] = [r, g, b, one("BackgroundBoost", 1.0)];
             k[7][0] = one("BackgroundAlpha", 0.0);
-            return Some(Self { color: [1.0; 4], k, additive_glow: true, ground_fog: false });
+            return Some(Self { color: [1.0; 4], k, kind: FieldKind::AdditiveGlow });
         }
         // (entier : seuls ses bits comptent)
         let additive = m.param("ForceFieldAdditive").and_then(|v| v.first()).is_none_or(|v| v.to_bits() != 0);
@@ -3271,7 +3308,7 @@ impl ForceField {
             [one("ColorMapScrollX", 0.0), one("ColorMapScrollY", 0.0), def.ends_with("_planar") as u8 as f32, 0.0],
         ]);
         k[4] = [one("DistortionSpeedU", -0.075), one("DistortionSpeedV", 0.3), one("DistortionScaleU", 0.04), one("DistortionScaleV", 0.04)];
-        Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, additive_glow: false, ground_fog: false })
+        Some(Self { color: [c[0], c[1], c[2], additive as u8 as f32], k, kind: FieldKind::Shield })
     }
 }
 
@@ -4738,7 +4775,7 @@ impl Renderer {
         let field_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("champs de force"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{SHADER}\n{SWAY_SHADER}\n{}\n{}", include_str!("forcefield.wgsl").replace("__DEPTH_TYPE__", depth_type), include_str!("water.wgsl"))
+                format!("{SHADER}\n{SWAY_SHADER}\n{}\n{}\n{}", crate::post::GAME_TONEMAP, include_str!("forcefield.wgsl").replace("__DEPTH_TYPE__", depth_type), include_str!("water.wgsl"))
                     .into(),
             ),
         });
@@ -5647,9 +5684,18 @@ impl Renderer {
         // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
         if let Some(ff) = &mesh.ff {
             params[4..8].copy_from_slice(&ff.color);
-            params[15] = if ff.ground_fog { 3.0 } else { flag(ff.additive_glow) };
+            params[15] = ff.kind as u8 as f32;
             params[16..56].copy_from_slice(ff.k.as_flattened());
-            if !ff.additive_glow && !ff.ground_fog {
+            if ff.kind == FieldKind::Hologram {
+                params[16 + 18] = flag(n_given);
+                // bruit du scintillement à la place de la couleur superposée (le relief de détail
+                // garde son choix `_DS`)
+                match flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE) {
+                    Some(v) => ov = v,
+                    None => ov = &self.default_camo,
+                }
+            }
+            if ff.kind == FieldKind::Shield {
                 params[16 + 11] = on(mesh.diffuse.as_deref().and_then(flat));
                 // bruit de la distorsion à la place du choix `_DS`
                 if let Some(v) = flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE) {
@@ -6629,9 +6675,9 @@ impl Renderer {
                     // le décor doit avoir disparu avant le bord du terrain chargé
                     let far = f.fade[1].min(self.decor_reach - 100.0).max(200.0);
                     let near = f.fade[0].min(far - 300.0).max(0.0);
-                    [(f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5, near, far, 0.0]
+                    [(f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5, near, far, flag(self.post_settings.fx.game_grading)]
                 }
-                None => [0.0; 4],
+                None => [0.0, 0.0, 0.0, flag(self.post_settings.fx.game_grading)],
             },
             fog_color: match fog {
                 Some(f) => [f.color[0], f.color[1], f.color[2], 0.0],
@@ -7493,10 +7539,30 @@ mod tests {
         let m = &model.meshes[0];
         assert_eq!(m.material_definition, "GroundFog");
         let f = ForceField::of(m).unwrap();
-        assert!(f.ground_fog && !f.additive_glow);
+        assert_eq!(f.kind, FieldKind::GroundFog);
         // (sans `DepthImpact` dans le matériau : 0,2 du shader)
         assert_eq!(f.k[0], [0.2, 0.025, 0.025, 2.0]);
         assert_eq!(f.k[1], [4.0, 0.65, 1.0, 0.0]);
+    }
+
+    /// Armure Hardlight du TR : ses plaques suivent le shader `Hologram`, avec la trame d'hexagones
+    /// pour texture (et non la cubemap de détail, qui les peignait en blanc) et les réglages de la
+    /// palette. `cargo test --release -p planet-studio -- --ignored hologram_material`
+    #[test]
+    #[ignore]
+    fn hologram_material() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = forgelight::GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        for (asset, tiling) in [("Armor_TR_Male_HeavyAssault_Look001Upgrade02_Holographic.adr", 9.0), ("Helmet_TR_Male_All_Look018.adr", 4.0)] {
+            let model = game.load_model(asset).unwrap();
+            let m = model.meshes.iter().find(|m| m.is_hologram()).expect(asset);
+            assert_eq!(m.diffuse.as_deref(), Some("Hex.dds"), "{asset}");
+            let f = ForceField::of(m).unwrap();
+            assert_eq!(f.kind, FieldKind::Hologram);
+            assert!((f.k[0][0] - 0.50196).abs() < 1e-4 && f.k[0][1] == 0.0, "{asset} : {:?}", f.k[0]);
+            assert_eq!(f.k[1][2..], [tiling, tiling], "{asset}");
+            assert_eq!(f.k[4][0], 2.0, "{asset} : motif sur UV1");
+        }
     }
 
     /// La réduction moyenne en lumière linéaire : noir + blanc donne le gris moyen sRGB (188).

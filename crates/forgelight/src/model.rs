@@ -91,6 +91,9 @@ pub mod slot {
     pub const WATER_CAUSTICS: u32 = 392_516_915;
     /// `CausticsNM` : relief des caustiques (`Caustics_N.dds`), qui donne la réfraction
     pub const WATER_CAUSTICS_NM: u32 = 1_230_181_611;
+    /// `HoloTexture` : motif des hologrammes (`Hex.dds`, `Common_Props_IFFDoor_hexpattern.dds`…),
+    /// leur seule texture de couleur ; son alpha est un exposant de luminosité
+    pub const HOLO: u32 = 668_925_675;
 }
 
 /// Paramètre de couleur (RGBA) des matériaux de champ de force : la couleur de faction d'un
@@ -101,6 +104,11 @@ pub const FORCEFIELD_COLOR: u32 = -1_823_134_255i32 as u32;
 /// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux.
 pub const FORCEFIELD_DISTORTION_TEXTURE: &str = "noise.dds";
 static FORCEFIELD_NOISE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| FORCEFIELD_DISTORTION_TEXTURE.to_string());
+
+/// Hologrammes des personnages et des véhicules (voir [`Mesh::is_hologram`]).
+fn is_hologram_material(definition: &str) -> bool {
+    ["CharacterHologram", "VehicleHologram"].iter().any(|d| definition.eq_ignore_ascii_case(d))
+}
 
 fn is_forcefield_material(definition: &str) -> bool {
     let m = definition.to_ascii_lowercase();
@@ -170,7 +178,7 @@ pub struct Mesh {
     /// chenilles (`TankTread`) : défilement de la texture (UV0, en u) par mètre parcouru le long
     /// de l'axe +z du modèle, voir [`tread_rate`] ; 0 pour les autres matériaux
     pub tread: f32,
-    /// champs de force, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
+    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
@@ -189,7 +197,7 @@ impl Mesh {
             .chain(self.aur_lookup())
             .chain(self.structure_textures())
             .chain(self.glow_textures().into_iter().flatten())
-            .chain((self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
+            .chain((self.is_hologram() || self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
     }
 
     /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
@@ -263,6 +271,14 @@ impl Mesh {
     /// est un aussi : peint de sa couleur, il couvrait le stand d'un voile bleu opaque.
     pub fn is_forcefield(&self) -> bool {
         is_forcefield_material(&self.material_definition)
+    }
+
+    /// Hologramme (`CharacterHologram`, `VehicleHologram`) : plaques des armures « Hardlight » et
+    /// « Holographic », visières, lames des couteaux holographiques… Surface sans éclairage dont le
+    /// motif [`slot::HOLO`] s'ajoute en lumière. Les écrans du décor (`BumpRigidHologram*`) suivent
+    /// un shader voisin, mais n'en sont pas ici.
+    pub fn is_hologram(&self) -> bool {
+        is_hologram_material(&self.material_definition)
     }
 
     /// Bandes lumineuses `Glow` (portails de distorsion, arbres corrompus d'Esamir) : surface opaque
@@ -641,6 +657,7 @@ impl Model {
             // textures de détail (`Shared_*_C.dds`) qui ne sont pas la couleur de base
             let in_slot = |s: u32| texture_slots.iter().find(|(k, _)| *k == s).map(|(_, t)| t.clone());
             let forcefield = is_forcefield_material(&def_name);
+            let def_holo = is_hologram_material(&def_name);
             let def_glow = def_name.eq_ignore_ascii_case("Glow");
             let def_water = def_name.to_ascii_lowercase().contains("water");
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
@@ -651,7 +668,9 @@ impl Model {
                 indices: raw.indices.clone(),
                 material_definition: def_name,
                 layout: layout.name.clone(),
-                diffuse: in_slot(slot::COLOR).or_else(|| pick_diffuse(&textures)),
+                // (un hologramme n'a pas de `_C` : sans son emplacement, le relief de détail en tenait
+                // lieu, et les plaques sortaient blanches)
+                diffuse: in_slot(slot::COLOR).or_else(|| in_slot(slot::HOLO)).or_else(|| pick_diffuse(&textures)),
                 normal_map: in_slot(slot::NORMAL).or_else(|| pick_normal(&textures)),
                 specular: in_slot(slot::SPECULAR).or_else(|| pick_specular(&textures)),
                 camo: texture_slots.iter().find(|(s, _)| *s == slot::CAMO).map(|(_, t)| t.clone()),
@@ -675,7 +694,7 @@ impl Model {
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
                 tread,
-                params: mat.filter(|_| forcefield || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))
