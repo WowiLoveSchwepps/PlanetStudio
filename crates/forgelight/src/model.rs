@@ -275,7 +275,7 @@ impl Mesh {
 
     /// Hologramme (`CharacterHologram`, `VehicleHologram`) : plaques des armures « Hardlight » et
     /// « Holographic », visières, lames des couteaux holographiques… Surface sans éclairage dont le
-    /// motif [`slot::HOLO`] s'ajoute en lumière. Les écrans du décor (`BumpRigidHologram*`) suivent
+    /// motif [`slot::HOLO`] luit et voile ce qui est derrière. Les écrans du décor (`BumpRigidHologram*`) suivent
     /// un shader voisin, mais n'en sont pas ici.
     pub fn is_hologram(&self) -> bool {
         is_hologram_material(&self.material_definition)

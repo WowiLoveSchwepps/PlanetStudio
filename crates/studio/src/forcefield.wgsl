@@ -149,7 +149,9 @@ fn ground_fog(i: VOut) -> vec4<f32> {
 // - opacité : sat(a + 2 (`HoloOpacity` − 0,5)) × bruit (`noise.dds`, deux lectures qui glissent en
 //   sens contraires) × lignes de balayage sur la hauteur dans le modèle × |regard · normale| ^
 //   `HoloEdge` (la plaque s'efface vue de biais) × (1 − brouillard).
-// Mélange additif (SrcAlpha, One) : alpha nul en prémultiplié. Le jeu a un type `Hologram2Sided` à
+// Mélange SrcAlpha, InvSrcAlpha (états de la technique, lus dans `Character.fxo` et `Vehicle.fxo`) :
+// la plaque voile l'armure et le décor derrière elle, ici en prémultiplié. Ajoutée en lumière, elle
+// était délavée sur un camouflage clair ou en plein jour. Le jeu a un type `Hologram2Sided` à
 // part, celui-ci ne montre donc que ses faces avant (selon le sens des triangles : les normales
 // des moitiés en miroir pointent vers l'intérieur).
 var<private> field_front: bool;
@@ -162,7 +164,9 @@ fn hologram(i: VOut) -> vec4<f32> {
     let t = g.quality2.w;
     // `HologramUVSet` : 1 UV0, 2 UV1, sinon UV2
     let uv = select(select(i.uv2, i.uv1, k4.x == 2.0), i.uv, k4.x == 1.0);
-    let h = textureSample(t_diffuse, s_tex, uv * k1.zw);
+    // motif lu en valeurs brutes, comme le jeu (et l'aurore, `fs_holo`) : décodé du sRGB, son gris
+    // moyen donnait des plaques 3 fois trop sombres (`HoloContrast` 1,35)
+    let h = raw_value(textureSample(t_diffuse, s_tex, uv * k1.zw), k4.w);
     let rgb = pow(max(h.rgb * k0.rgb, vec3<f32>(0.0)), vec3<f32>(k0.w)) * k1.x * exp2(h.a * 8.0 - 4.0);
     let s = vec2<f32>(0.0, t * k2.z);
     let n = textureSampleLevel(t_overlay, s_tex, uv * k2.y + s, 0.0).r + textureSampleLevel(t_overlay, s_tex, uv * k2.y - s, 0.0).r;
@@ -201,11 +205,11 @@ fn hologram(i: VOut) -> vec4<f32> {
     let fog = clamp(ft.a, 0.0, 1.0);
     a = clamp(a * (1.0 - fog), 0.0, 1.0);
     if (g.fog2.w > 0.5) {
-        return vec4<f32>(mix(rgb * g.skyp.y, ft.rgb, fog) * a * g.quality.y, 0.0);
+        return vec4<f32>(mix(rgb * g.skyp.y, ft.rgb, fog) * a * g.quality.y, a);
     }
     // sans l'étalonnage du jeu : sa courbe pour l'hologramme seul
     let lit = max(game_tonemap(rgb * a) - game_tonemap(vec3<f32>(0.0)), vec3<f32>(0.0));
-    return vec4<f32>((lit + ft.rgb * fog * a) * g.quality.y, 0.0);
+    return vec4<f32>((lit + ft.rgb * fog * a) * g.quality.y, a);
 }
 
 fn field_color(i: VOut) -> vec4<f32> {

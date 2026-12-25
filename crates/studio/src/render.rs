@@ -3253,7 +3253,7 @@ struct ForceField {
     /// `Hologram` : `HoloColor`, `HoloContrast` ; `HoloHottness` / `ReduceBloom`, `HoloOpacity`,
     /// `HoloTilingRateU`, `V` ; `HoloNoise`, `HoloNoiseTiling`, `HoloNoiseSpeed`, `HoloEdge` ;
     /// `HoloScanIntensity`, `HoloScanSpacing`, `HoloScanSpeed`, `FadeModelMaterial` ;
-    /// `HologramUVSet`, `DetailBumpiness`, relief présent (rempli à la liaison)
+    /// `HologramUVSet`, `DetailBumpiness`, relief présent, motif en sRGB (remplis à la liaison)
     k: [[f32; 4]; 10],
     kind: FieldKind,
 }
@@ -5693,6 +5693,8 @@ impl Renderer {
             params[16..56].copy_from_slice(ff.k.as_flattened());
             if ff.kind == FieldKind::Hologram {
                 params[16 + 18] = flag(n_given);
+                // motif chargé en sRGB : le shader le relit en valeurs brutes
+                params[16 + 19] = flag(mesh.diffuse.as_deref().is_some_and(|n| !is_linear_texture(n)));
                 // bruit du scintillement à la place de la couleur superposée (le relief de détail
                 // garde son choix `_DS`)
                 match flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE) {
