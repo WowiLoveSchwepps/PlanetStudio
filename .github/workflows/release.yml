@@ -27,8 +27,9 @@ jobs:
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
           if ($tag -ne $ver) { Write-Error "Tag v$tag does not match the Cargo.toml version ($ver)"; exit 1 }
 
-      # Changelog = commit subjects since the previous tag (without merges, "Version x.y.z" commits
-      # and duplicates). Used for the Release notes (shown by the updater) and the Discord announcement.
+      # Changelog = commit subjects since the previous tag (without merges, "Version x.y.z" and
+      # "Release workflow: ..." commits, and duplicates). Used for the Release notes (shown by
+      # the updater) and the Discord announcement.
       - name: Changelog
         shell: pwsh
         run: |
@@ -39,7 +40,7 @@ jobs:
           $range = if ($prev) { "$prev..$tag" } else { $tag }
           $seen = [Collections.Generic.HashSet[string]]::new()
           $changes = @(git log $range --no-merges --format=%s |
-            Where-Object { $_ -notmatch '^Version \d' -and $seen.Add($_) } |
+            Where-Object { $_ -notmatch '^(Version \d|Release workflow:)' -and $seen.Add($_) } |
             ForEach-Object { "- $_" })
           if (-not $changes) { $changes = @("- Minor fixes and improvements") }
           $changes -join "`n" | Set-Content -Encoding utf8NoBOM -NoNewline "$env:RUNNER_TEMP/changes.md"
