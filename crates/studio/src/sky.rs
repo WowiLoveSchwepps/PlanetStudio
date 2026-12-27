@@ -1,7 +1,7 @@
 //! Ciel des cartes : le dôme peint par le jeu pour chaque continent, et son brouillard.
 //!
 //! Chaque carte a un fichier `sky_<carte>.xml` (absent de la namelist, retrouvé par son nom),
-//! sauf Indar, Amerish et Hossin, dont le jeu live affiche un autre ciel (voir [`LIVE_SKIES`]).
+//! sauf Indar, Amerish et Hossin, qui en ont un autre (voir [`LIVE_SKIES`] et [`RECENT_SKIES`]).
 //! - La section `<Dome>` liste, heure par heure, la texture du dôme :
 //!   `<Texture Time="13:00" File="sky_Indar_Dome_1200.tga" EvComp="1.2"/>`.
 //!   La texture (128 × 256) est équirectangulaire : le haut de l'image est le zénith, le milieu
@@ -76,7 +76,8 @@ const FALLBACK_ZONE: &str = "Indar";
 /// étalonnage `amerish_colorkey_*` (sarcelle la nuit), pas de brouillard le jour et un voile
 /// léger. Les captures de nuit du jeu (lune bleutée, rouge écrasé) n'existent qu'avec lui. Son
 /// cycle est décalé de 12 h : la lune est haute à 12 h du fichier, le soleil à 0 h ; l'heure du
-/// studio (13 h = plein jour) y est donc avancée de 12 h.
+/// studio (13 h = plein jour) y est donc avancée de 12 h. Tout cela vaut pour le client de 2019 ; dans
+/// celui de 2026, `sky_amerish.xml` a été refait et c'est lui le bon ciel : voir [`RECENT_SKIES`].
 ///
 /// Son ciel de nuit (dôme, nuages éclairés, lune et étoiles) sortait bien plus lumineux que sur
 /// les captures du jeu live, alors que le sol éclairé par la lune leur correspondait : la couche
@@ -118,10 +119,14 @@ const LIVE_SKIES: &[LiveSky] = &[
 /// ouvert à côté de celui de 2019 (avec les fichiers qu'il inclut) ; il a son propre brouillard, donc pas
 /// celui de [`FOG_OVERRIDES`].
 ///
+/// Amerish (76 captures situées, 2026-12-27) : dômes et étoiles d'Indar, tables `amerish_colorkey_*` (celle
+/// de midi refaite en 2026), cycle du studio (pas de décalage de 12 h), et le même fichier de nuages qu'Hossin ; leurs trouées y tombent à leur place, de l'aube à
+/// midi. L'autre ciel (voir [`LIVE_SKIES`]) reste celui du client de 2019 seul.
+///
 /// Hossin (seize captures, 2026-12-26) : ce fichier y met le soleil à moins de 1° de sa place sur cinq
 /// vues, de 17,8 h à 20,1 h, et la planète au-dessus du bon arbre ; l'autre ciel (voir [`LIVE_SKIES`])
 /// sortait vert et noyé de brume.
-const RECENT_SKIES: &[&str] = &["Hossin"];
+const RECENT_SKIES: &[&str] = &["Amerish", "Hossin"];
 
 /// Le client de 2026, si la carte y prend son ciel (voir [`RECENT_SKIES`]).
 fn recent_sky<'a>(game: &'a GameData, zone: &str) -> Option<&'a GameData> {
@@ -262,14 +267,18 @@ pub struct Satellite {
     pub roll: f32,
     /// largeur du carré, en tangente de l'angle
     pub size: f32,
-    /// couleur (linéaire) × luminosité, à l'échelle du dôme : disque du soleil et de la lune
+    /// couleur (linéaire) × luminosité, à l'échelle du dôme : disque du soleil et de la lune, sur les
+    /// cartes à l'exposition du studio
     pub color: [f32; 3],
-    /// `Color` (valeurs du fichier / 255) et `Brightness` des étoiles et des planètes, pour la loi
-    /// du shader du jeu : couleur × 2^(moyenne de la texture × `Brightness` − 8)
+    /// `Color` (valeurs du fichier / 255) et `Brightness` des astres, pour la loi du shader
+    /// `Satellite` du jeu : couleur × 2^(moyenne de la texture × `Brightness` − 8)
     pub tint: [f32; 3],
     pub brightness: f32,
     /// disque du soleil (ou de la lune) : suit la direction de la lumière du studio
     pub sun: bool,
+    /// la carte suit l'exposition du jeu ([`follows_exposure`]) : le soleil et la lune ont alors la même
+    /// loi que les autres astres
+    pub game_law: bool,
 }
 
 impl Satellite {
@@ -302,10 +311,10 @@ pub struct Clouds {
     /// `g_cloudShadowAlphaPower` dans le shader `globalLight` du jeu ; 1 par défaut, comme lui)
     pub shadow_alpha: f32,
     /// part (0 à 1) dans laquelle les nuages couvrent le ciel au lieu de s'y ajouter
-    /// ([`live_cloud_cover`])
+    /// ([`cloud_cover`])
     pub cover: f32,
-    /// ce par quoi le shader `Cloud` multiplie la lumière des stratus (`g_whitePoint`), quand la carte
-    /// suit l'exposition du jeu ; `None` : le point blanc du fichier
+    /// `g_whitePoint` du shader `Cloud`, quand la carte suit l'exposition du jeu : il multiplie la
+    /// lumière des stratus et divise la part de brume ; `None` : le point blanc du fichier
     pub white_gain: Option<f32>,
 }
 
@@ -400,6 +409,8 @@ pub struct Sky {
     /// luminosité du dôme à cette heure (`EvComp` du jeu), hors exposant HDR de l'alpha de
     /// chaque texel, décodé à part avec [`dome_alpha_scale`] (voir [`DOME_EV_REFERENCE`])
     pub dome_exposure: f32,
+    /// la même pour le ciel qui éclaire le décor, la brume et les nuages (voir [`dome_exposure_at`])
+    pub probe_exposure: f32,
     /// assombrissement de l'air la nuit (1 le jour, voir [`night_sky_scale`]) : il vaut aussi pour
     /// les rayons de la lune, qui faisaient sinon une plaque claire au bord de la carte d'ombre
     pub night_air: f32,
@@ -593,8 +604,26 @@ const DOME_ALPHA_REFERENCE: f32 = 16.0 * 186.0 / 255.0 - 8.0;
 /// Facteur de luminosité du dôme à une heure, hors exposant de l'alpha (voir
 /// [`DOME_EV_REFERENCE`]) : `EvComp` interpolé entre les clés de `<Dome>`. Avec `game_law`, à
 /// l'exposition du jeu ([`exposure_gain`]) plutôt qu'à celle du studio.
-fn dome_exposure_at(xml: &str, hour: f32, game_law: bool) -> f32 {
-    let ev = interp(&keyed(section(xml, "Dome"), "Texture", &["EvComp"]), hour).map_or(0.0, |v| v[0]);
+///
+/// `probe` : pour le ciel que le jeu dessine dans la sonde qui éclaire la scène, `SkyDome` prend
+/// `ProbeEvComp` à la place (`probe` : la carte). Les ciels d'Amerish et d'Indar en ont en 2026, la nuit :
+/// à minuit sur Amerish, la sonde est dix-neuf fois plus claire que le ciel visible. À l'aube, son ciel
+/// s'en rapproche des captures (brume et nuages lisent la sonde) ; le sol, déjà presque noir, y change
+/// peu. Une clé qui n'en a pas garde son `EvComp`.
+fn dome_exposure_at(xml: &str, hour: f32, game_law: bool, probe: Option<&str>) -> f32 {
+    let dome = section(xml, "Dome");
+    let mut keys = keyed(dome, "Texture", &["EvComp"]);
+    if let Some(zone) = probe {
+        let mut own = keyed(dome, "Texture", &["ProbeEvComp"]);
+        if own.is_empty() {
+            let live = LIVE_PROBE_EV.iter().find(|(z, _)| z.eq_ignore_ascii_case(zone));
+            own = live.map_or(vec![], |(_, k)| k.iter().map(|&(h, v)| (h, vec![v])).collect());
+        }
+        for (h, v) in own {
+            keys.iter_mut().filter(|k| k.0 == h).for_each(|k| k.1 = v.clone());
+        }
+    }
+    let ev = interp(&keys, hour).map_or(0.0, |v| v[0]);
     if game_law {
         return exposure_gain(ev + SCREEN_EV, law_white_point(xml, hour));
     }
@@ -909,6 +938,7 @@ pub fn satellites_at(xml: &str, hour: f32) -> Vec<Satellite> {
                 tint: [c[0], c[1], c[2]].map(|v| v / 255.0),
                 brightness,
                 sun: block.contains("<Sun/>") || block.contains("<Sun />"),
+                game_law: false,
             })
         })
         .collect();
@@ -1025,22 +1055,19 @@ fn blend_domes(a: &dds::Image, b: &dds::Image, t: f32) -> Result<dds::Image> {
     Ok(dds::Image::rgba(w as u32, h as u32, vec![px]))
 }
 
-/// Part du matin sur Esamir, pour ses nuages ([`live_cloud_cover`]) : entière sur les heures mesurées
-/// (et dès 8 h, à 13 h 30, dernière capture ; heures estimées d'après le soleil), nulle dès 17 h ;
-/// entre les deux, un fondu que rien ne mesure.
-fn esamir_morning(hour: f32) -> f32 {
-    ((hour - 5.0) / 3.0).min((17.0 - hour) / 3.5).clamp(0.0, 1.0)
+/// Part dans laquelle les nuages couvrent le ciel, au lieu de s'y ajouter, sur les cartes qui suivent
+/// l'exposition du jeu. Sur Amerish, Esamir et Hossin les captures les montrent opaques, plus sombres
+/// que le ciel qu'ils cachent ; ceux d'Indar, minces, ne font que l'éclaircir. Les états de rendu du
+/// jeu sont pourtant les mêmes partout : cette différence est mesurée, pas expliquée.
+fn cloud_cover(zone: &str) -> f32 {
+    if zone.eq_ignore_ascii_case("Indar") { 0.0 } else { 1.0 }
 }
 
-/// Part dans laquelle les nuages couvrent le ciel, au lieu de s'y ajouter : sur Esamir en 2026, aux
-/// heures du matin ([`esamir_morning`]). Leur densité y culmine à 13 h ; ajoutés, ils rendaient le ciel de
-/// quatre captures autour du lac 1,37 à 1,48 fois trop clair, contre 1,12 à 1,21 ainsi. Ils prennent alors aussi une part du gain du soleil des
-/// surfaces, qui s'efface quand la grande couche de cumulus recouvre le ciel (voir le shader).
-/// Ailleurs ils s'ajoutent : l'aube d'Indar y perd ses nuages, le soir d'Esamir est moins juste. Les
-/// shaders du jeu n'expliquent pas cette différence. Essayé sans succès : les atténuer par la brume,
-/// ou diviser leur part de brume par le point blanc (ce que le shader `Cloud` semble faire).
-fn live_cloud_cover(live_esamir: bool, hour: f32) -> f32 {
-    if live_esamir { esamir_morning(hour) } else { 0.0 }
+/// Teinte des nuages : la `Color` du fichier s'applique adoucie, comme une valeur sRGB remise en
+/// lumière à l'envers. Telle quelle, elle rendait trop bleus ceux d'Amerish à midi ; sans elle, ils
+/// sortaient trop jaunes (essayés : exposants 0 à 1, plateau de 0,3 à 0,45).
+fn cloud_tint(v: f32) -> f32 {
+    v.max(0.0).powf(1.0 / 2.2)
 }
 
 /// Force de l'aurore, calée de jour sur les mêmes captures, où elle reste visible mais pâle.
@@ -1062,7 +1089,6 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
             Err(e) => eprintln!("ciel de {zone} : {next} : {e:#}"),
         }
     }
-    let live_esamir = zone.eq_ignore_ascii_case("Esamir") && game.recent().is_some();
     let game_law = follows_exposure(zone, game.recent().is_some());
     let white_point = law_white_point(&xml, hour);
     // astres et nuages : dans les fichiers inclus
@@ -1118,24 +1144,24 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     }
     meshes.retain(|m| loaded(&m.texture));
     let mut clouds = clouds.filter(|c| loaded(&c.texture));
-    let grading = grading_at(game, &xml, hour);
+    let grading = grading_at(recent_sky(game, zone).unwrap_or(game), &xml, hour);
     // ciel de nuit assombri : nuages et air éclairé ; astres à part (le dôme, par son alpha)
     let k = night_sky_scale(&xml, hour, noon, night_dome);
     let ks = night_sky_scale(&xml, hour, noon, night_astres);
     for s in &mut satellites {
         s.color = s.color.map(|c| c * ks);
-        // le soleil d'Esamir a une couleur froide dans le fichier, celle d'une lune ailleurs : son
-        // disque est pourtant blanc sur les captures (éteint la nuit par sa luminosité)
-        if s.sun && live_esamir && s.color[2] > s.color[0] {
-            s.color = [s.color[2]; 3];
-        }
+        s.game_law = game_law;
     }
     if let Some(c) = &mut clouds {
         c.color = c.color.map(|v| v * k);
-        c.cover = live_cloud_cover(live_esamir, hour);
-        c.white_gain = game_law.then(|| 2f32.powf(white_point - SCREEN_EV));
+        if game_law {
+            c.color = c.color.map(cloud_tint);
+            c.cover = cloud_cover(zone);
+            c.white_gain = Some(2f32.powf(white_point - SCREEN_EV));
+        }
     }
-    let dome_exposure = dome_exposure_at(&xml, hour, game_law);
+    let dome_exposure = dome_exposure_at(&xml, hour, game_law, None);
+    let probe_exposure = dome_exposure_at(&xml, hour, game_law, game_law.then_some(zone));
     let sun = sun_at(&xml, hour);
     let sun_gain = if game_law { sun_gain(sun.as_ref(), white_point) } else { 1.0 };
     let probe_s = section(&xml, "Probe");
@@ -1159,6 +1185,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         grading,
         ao: ambient_occlusion_at(&xml, hour),
         dome_exposure,
+        probe_exposure,
         night_air: k,
         lamp_night: lamp_night(&xml, hour, noon),
         probe,
@@ -1266,13 +1293,17 @@ fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
 }
 
 /// `<Shadows Time Opacity>` des `sky_<carte>.xml` du client de 2026 (heure, valeur) : ceux de 2019
-/// n'en ont pas. Seulement les cartes dont le studio suit les heures de soleil de ce fichier
-/// (Amerish prend un autre ciel).
+/// n'en ont pas. Seulement les cartes dont le studio suit les heures de soleil de ce fichier (avec le
+/// client de 2019 seul, Amerish prend un autre ciel ; celui de 2026 a ses propres `<Shadows>`).
 const LIVE_SHADOWS: &[(&str, &[(f32, f32)])] = &[
     ("Indar", &[(0.0, 0.2), (2.0, 0.4), (4.0, 0.3), (6.0, 0.475), (18.0, 0.475), (23.0, 0.3)]),
     ("Esamir", &[(0.0, 0.35), (2.0, 0.5), (4.0, 0.5), (20.0, 0.5), (23.0, 0.35)]),
     ("Hossin", &[(0.0, 0.4), (1.0, 0.5), (2.0, 0.5), (17.0, 0.3), (22.0, 0.4)]),
 ];
+
+/// `ProbeEvComp` du dôme dans le `sky_indar_oceans.xml` du client de 2026 (heure du dôme, valeur) : celui de
+/// 2019, que lit le studio (voir [`LIVE_DAY`]), a les mêmes heures mais pas ces valeurs.
+const LIVE_PROBE_EV: &[(&str, &[(f32, f32)])] = &[("Indar", &[(0.0, 2.75), (3.5, 2.75), (22.0, 2.75), (22.5, 3.25)])];
 
 /// Part du soleil que retire l'ombre du décor (1 = toute) : le shader `ShadowProjector` du jeu
 /// l'écrit comme 2 × `Opacity`. Vérifié sur trois captures d'Indar : 0,76 à 4,9 h (la piste luit
@@ -1294,11 +1325,12 @@ fn shadow_strength(xml: &str, zone: &str, hour: f32) -> f32 {
 /// Elle remplace une dizaine de corrections calées à l'œil par carte et par heure (aube d'Indar +5,5 IL,
 /// soir d'Esamir +2 IL sans décodage sRGB, matin d'Esamir…), qui valaient à peu près ce qu'elle prédit.
 /// Réglée avec [`SUN_LIGHT`] et [`FOG_SKY`] sur 41 captures d'Indar et d'Esamir (essayés : 6,8 à 7,25).
-/// Hossin, où rien n'a été réglé, la confirme sur 16 captures, du soir à la nuit.
+/// Hossin, où rien n'a été réglé, la confirme sur 16 captures, du soir à la nuit ; Amerish aussi, de
+/// l'aube à midi.
 const SCREEN_EV: f32 = 7.1;
 
 /// Lumière du soleil à l'écran, sur les surfaces et dans l'air, quand `Brightness` = `WhitePoint`
-/// (essayés : 0,5 à 0,65). Le soir d'Esamir, au soleil rasant, sort encore environ 20 % trop clair.
+/// (essayés : 0,5 à 0,65).
 const SUN_LIGHT: f32 = 0.55;
 
 /// Part de la lumière du ciel dans la brume, celle du soleil étant entière (essayés : 0,1 à 1). Sans
@@ -1308,15 +1340,16 @@ const FOG_SKY: f32 = 0.3;
 /// Part du soleil dans la brume qui voile la lumière du ciel sur le décor (`environment::from_sky`).
 /// La brume du jeu couvre aussi le ciel qui éclaire les ombres : elle retient une partie de son bleu et
 /// lui rend du soleil diffusé. Sans elle, les ombres du couchant d'Esamir sortaient trois fois trop
-/// claires et trop bleues, celles de midi un peu trop sombres.
-const HAZE_LIGHT_SUN: f32 = 0.15;
+/// claires et trop bleues. Essayés : 0 à 1, sur 39 captures ; avec tout le soleil, les ombres sortent
+/// trop claires et trop roses.
+const HAZE_LIGHT_SUN: f32 = 0.25;
 
 /// La carte suit l'exposition du jeu ([`SCREEN_EV`]) : celles qui ont été comparées à des captures de
-/// 2026. Esamir et Hossin n'ont leur ciel de 2026 que si ce client est ouvert (`recent`). Les autres
+/// 2026. Amerish, Esamir et Hossin n'ont leur ciel de 2026 que si ce client est ouvert (`recent`). Les autres
 /// gardent l'exposition du studio tant qu'aucune capture ne permet d'en juger.
 fn follows_exposure(zone: &str, recent: bool) -> bool {
     let is = |z: &str| z.eq_ignore_ascii_case(zone);
-    is("Indar") || (recent && (is("Esamir") || is("Hossin")))
+    is("Indar") || (recent && (is("Amerish") || is("Esamir") || is("Hossin")))
 }
 
 /// Point blanc de l'heure ; celui de midi sur Indar si le ciel n'en a pas.
@@ -1417,9 +1450,9 @@ mod tests {
         assert_eq!(dome_lerp(&[], 12.0), None);
         // EvComp interpolé : 21 h → +2 IL ; 14 h (entre 7 h, −2, et 21 h, +2) → 0 IL
         let base = -DOME_EV_REFERENCE - DOME_ALPHA_REFERENCE;
-        assert!((dome_exposure_at(XML, 21.0, false) - 2f32.powf(2.0 + base)).abs() < 1e-4);
-        assert!((dome_exposure_at(XML, 14.0, false) - 2f32.powf(base)).abs() < 1e-4);
-        assert!((dome_exposure_at("<Sky/>", 12.0, false) - 2f32.powf(base)).abs() < 1e-6);
+        assert!((dome_exposure_at(XML, 21.0, false, None) - 2f32.powf(2.0 + base)).abs() < 1e-4);
+        assert!((dome_exposure_at(XML, 14.0, false, None) - 2f32.powf(base)).abs() < 1e-4);
+        assert!((dome_exposure_at("<Sky/>", 12.0, false, None) - 2f32.powf(base)).abs() < 1e-6);
         // le dôme de midi d'Indar (alpha 186, EvComp 1,2) vaut ×1,62 = 2^(1,2 − 0,5)
         let noon = dome_alpha_scale(186.0 / 255.0) * 2f32.powf(1.2 + base);
         assert!((noon - 2f32.powf(1.2 - DOME_EV_REFERENCE)).abs() < 1e-4, "{noon}");
@@ -1533,7 +1566,7 @@ mod tests {
     #[test]
     fn exposure_follows_the_game() {
         let post = |wp: f32| format!(r#"<Post><Exposure Time="0:00" WhitePoint="{wp}"/></Post><Dome><Texture Time="0:00" File="a.tga" EvComp="1"/></Dome>"#);
-        let dome = |wp: f32| dome_exposure_at(&post(wp), 12.0, true) * SUN_REFERENCE / wp;
+        let dome = |wp: f32| dome_exposure_at(&post(wp), 12.0, true, None) * SUN_REFERENCE / wp;
         assert!((dome(8.0) - 2f32.powf(1.0 + SCREEN_EV - 8.0)).abs() < 1e-4);
         assert!((dome(7.0) / dome(8.0) - 2.0).abs() < 1e-4);
         let sun = |b: f32| Sun { heading: 0.0, pitch: 40.0, color: [1.0; 3], intensity: b / SUN_REFERENCE };
@@ -1545,26 +1578,26 @@ mod tests {
     #[test]
     fn exposure_only_where_compared() {
         assert!(follows_exposure("indar", false) && follows_exposure("Esamir", true) && follows_exposure("Hossin", true));
-        assert!(!follows_exposure("Esamir", false) && !follows_exposure("Hossin", false) && !follows_exposure("Amerish", true));
+        assert!(follows_exposure("Amerish", true) && !follows_exposure("Koltyr", true));
+        assert!(!follows_exposure("Esamir", false) && !follows_exposure("Hossin", false) && !follows_exposure("Amerish", false));
+    }
+
+    /// La sonde prend `ProbeEvComp` à la place d'`EvComp`, clé par clé.
+    #[test]
+    fn probe_has_its_own_exposure() {
+        let xml = r#"<Dome><Texture Time="0:00" File="a" EvComp="-0.5" ProbeEvComp="3.75"/><Texture Time="12:00" File="b" EvComp="1"/></Dome>"#;
+        let ratio = |h: f32| dome_exposure_at(xml, h, true, Some("Amerish")) / dome_exposure_at(xml, h, true, None);
+        assert!((ratio(0.0) - 2f32.powf(4.25)).abs() < 1e-3 && (ratio(6.0) - 2f32.powf(2.125)).abs() < 1e-3);
+        assert!((ratio(12.0) - 1.0).abs() < 1e-6);
+        // Indar : son fichier de 2019 n'en a pas, la table du studio les donne
+        let indar = |z: &str| dome_exposure_at(XML, 0.0, true, Some(z)) / dome_exposure_at(XML, 0.0, true, None);
+        assert!((indar("Indar") - 2f32.powf(3.25)).abs() < 1e-3 && (indar("Esamir") - 1.0).abs() < 1e-6);
     }
 
     #[test]
-    fn esamir_morning_covers_the_measured_hours() {
-        for h in [8.0, 9.15, 12.5, 13.5] {
-            assert_eq!(esamir_morning(h), 1.0);
-        }
-        for h in [0.0, 5.0, 17.0, 17.5, 23.0] {
-            assert_eq!(esamir_morning(h), 0.0);
-        }
-        assert!((esamir_morning(15.25) - 0.5).abs() < 1e-5);
-    }
-
-    /// Les nuages ne couvrent le ciel que sur l'Esamir de 2026, le matin.
-    #[test]
-    fn clouds_cover_only_the_live_esamir_morning() {
-        assert_eq!(live_cloud_cover(true, 12.0), 1.0);
-        assert_eq!(live_cloud_cover(true, 17.5), 0.0);
-        assert_eq!(live_cloud_cover(false, 12.0), 0.0);
+    fn clouds_cover_the_sky_except_on_indar() {
+        assert_eq!((cloud_cover("indar"), cloud_cover("Amerish"), cloud_cover("Hossin")), (0.0, 1.0, 1.0));
+        assert!(cloud_tint(0.2) > 0.4 && cloud_tint(1.0) == 1.0 && cloud_tint(-1.0) == 0.0);
     }
 
     #[test]

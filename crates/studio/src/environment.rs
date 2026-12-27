@@ -510,7 +510,8 @@ fn dome_direction(u: f32, v: f32) -> [f32; 3] {
 /// Ambiance d'une carte, d'après son ciel à l'heure choisie (repris de PlanetSideLocal) : le dôme
 /// et son auréole, le relief lointain du continent (`<Probe>` du ciel) éclairé par le soleil et
 /// ce dôme, et la brume. Dans les unités du studio (1 = plein soleil), avec le dôme tel que le
-/// studio l'affiche (exposant HDR de son alpha compris). Même repère que les autres
+/// studio l'affiche (exposant HDR de son alpha compris), sauf la nuit sur les cartes où le jeu éclaire
+/// plus cette sonde que le ciel visible (`Sky::probe_exposure`). Même repère que les autres
 /// panoramas (u = 0,5 vers +Z).
 ///
 /// Rend deux sondes : celle que relit le brouillard, avec la brume, et celle qui éclaire la scène.
@@ -528,9 +529,9 @@ pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> (EnvMa
     for y in 0..h {
         for x in 0..w {
             let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp`
+            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp` (ou `ProbeEvComp`)
             let px = &mut pano.px[y * w + x];
-            let k = crate::sky::dome_alpha_scale(px[3]) * sky.dome_exposure;
+            let k = crate::sky::dome_alpha_scale(px[3]) * sky.probe_exposure;
             for c in px.iter_mut().take(3) {
                 *c *= k;
             }
