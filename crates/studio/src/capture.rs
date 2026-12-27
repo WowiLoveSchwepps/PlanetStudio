@@ -20,6 +20,7 @@
 //!   [--decal aucune|defaut|TEXTURE] [--decal-opacity 0..1]
 //!   [--tread MÈTRES] (chenilles des véhicules : distance parcourue ajoutée à celle des clés)
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
+//!   [--decor-shadow-far MÈTRES] (portée des ombres lointaines du décor, 0 : sans)
 //!   [--impact NOM:X,Z | NOM:X,Y,Z,DX,DY,DZ ...] (impact du jeu posé sur le décor, repère du studio :
 //!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
 //!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0 ;
@@ -100,6 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut sun_rays = 1.0f32;
     let mut decor_ground: Option<f32> = None;
     let mut decor_shadow: Option<f32> = None;
+    let mut decor_shadow_far: Option<f32> = None;
     let mut impact_args: Vec<String> = Vec::new();
     let mut fire_arg: Option<String> = None;
     let mut fire_decor = None;
@@ -147,6 +149,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--wind-dir" => particles.wind_dir = it.next().context("--wind-dir DEGRÉS")?.parse()?,
             "--decor-ground" => decor_ground = Some(it.next().context("--decor-ground HAUTEUR")?.parse()?),
             "--decor-shadow" => decor_shadow = Some(it.next().context("--decor-shadow MÈTRES")?.parse()?),
+            "--decor-shadow-far" => decor_shadow_far = Some(it.next().context("--decor-shadow-far MÈTRES")?.parse()?),
             "--fire" => fire_arg = Some(it.next().context("--fire X,Y,Z")?.clone()),
             "--steps" => steps_arg = Some(it.next().context("--steps auto|MATIÈRE")?.clone()),
             "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
@@ -482,6 +485,9 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         if let Some(r) = decor_shadow {
             renderer.decor_shadow_range = r;
+        }
+        if let Some(r) = decor_shadow_far {
+            renderer.decor_shadow_far = r;
         }
         if assets.is_empty() {
             let eye = eye_arg.unwrap_or(Vec3::new(70.0, 35.0, 70.0));

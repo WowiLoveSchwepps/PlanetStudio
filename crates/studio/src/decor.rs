@@ -476,7 +476,8 @@ pub fn load(
     let relief = terrain_relief(&terrain.quads, origin, solid_triangles(&models, &instances, origin)).map(std::sync::Arc::new);
     textures.extend(terrain.details);
     for t in terrain.quads {
-        instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: t.near, tint: None });
+        // le terrain lointain aussi fait de l'ombre : au soleil rasant, celle d'une montagne porte loin
+        instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: true, tint: None });
         textures.push((t.texture_name, t.texture));
         textures.extend(t.normal);
         textures.extend(t.blend);

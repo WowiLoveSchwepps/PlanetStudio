@@ -173,8 +173,8 @@ impl StudioApp {
             ui.label(tr!("Ombres du décor sur", "Scenery shadows over"));
             ui.add(crate::calc::drag(&mut self.renderer.decor_shadow_range).range(10.0..=400.0).speed(1.0).suffix(" m"))
                 .on_hover_text(
-                    tr!("Demi-côté de la zone où le décor reçoit les ombres, autour des personnages. \
-                     Plus grand : ombres plus lointaines mais moins précises.", "Half-width of the area where the scenery casts shadows, around the characters. Larger: shadows reach farther but are less precise."),
+                    tr!("Demi-côté de la zone où les ombres du décor sont précises, autour des personnages. \
+                     Plus grand : zone plus large mais ombres moins fines. Au-delà, des ombres plus floues continuent jusqu'à 1,5 km.", "Half-width of the area where the scenery's shadows are precise, around the characters. Larger: wider area but coarser shadows. Beyond it, softer shadows go on up to 1.5 km."),
                 );
         });
         if ui.add_enabled(self.decor.applied.is_some(), egui::Button::new(tr!("Retirer le décor", "Remove scenery"))).clicked() {

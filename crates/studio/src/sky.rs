@@ -555,9 +555,27 @@ const DOME_ALPHA_REFERENCE: f32 = 16.0 * 186.0 / 255.0 - 8.0;
 /// Facteur de luminosité du dôme à une heure, hors exposant de l'alpha (voir
 /// [`DOME_EV_REFERENCE`]) : `EvComp` interpolé entre les clés de `<Dome>`.
 fn dome_exposure_at(xml: &str, hour: f32) -> f32 {
-    let keys = keyed(section(xml, "Dome"), "Texture", &["EvComp"]);
-    let ev = interp(&keys, hour).map_or(0.0, |v| v[0]);
+    let ev = interp(&dome_ev_keys(xml), hour).map_or(0.0, |v| v[0]);
     2f32.powf(ev - DOME_EV_REFERENCE - DOME_ALPHA_REFERENCE)
+}
+
+/// `EvComp` de chaque clé de `<Dome>`, comme le jeu : une seule correction par image, la dernière
+/// du fichier. `sky_Indar_Dome_1200` y est à −2 (7 h), 1,2 (13 h) et 1,2 (19 h), et le jeu live
+/// l'affiche à 1,2 dès le matin.
+fn dome_ev_keys(xml: &str) -> Vec<(f32, Vec<f32>)> {
+    let keys: Vec<(f32, String, f32)> = tags(section(xml, "Dome"), "Texture")
+        .into_iter()
+        .filter_map(|t| {
+            let ev = attr(t, "EvComp").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
+            Some((attr(t, "Time").map_or(Some(0.0), parse_hour)?, attr(t, "File")?.to_ascii_lowercase(), ev))
+        })
+        .collect();
+    let mut out: Vec<(f32, Vec<f32>)> = keys
+        .iter()
+        .map(|(h, f, _)| (*h, vec![keys.iter().rev().find(|k| k.1 == *f).map_or(0.0, |k| k.2)]))
+        .collect();
+    out.sort_by(|a, b| a.0.total_cmp(&b.0));
+    out
 }
 
 /// Exposant HDR d'un alpha de dôme (0..1), comme le shader `SkyDome` : 2^(16 a − 8).
@@ -754,10 +772,43 @@ pub fn sun_at(xml: &str, hour: f32) -> Option<Sun> {
     })
 }
 
-/// Comme [`interp`], mais le premier nombre est un cap : il tourne par le plus court chemin
-/// (de 182° à 140°, il recule de 42°, il ne fait pas le tour).
+/// Comme [`interp`] pour une direction (cap, hauteur, puis d'autres angles comme le roulis, en
+/// degrés) : le jeu va d'une clé à l'autre par l'arc le plus court, à vitesse constante. Cap et
+/// hauteur interpolés chacun de leur côté plaçaient le soleil d'Indar 5° trop bas et 11° trop loin
+/// à 9 h (mesuré sur des captures du jeu live, 2026-12-25 : 33,0° / 33,8° à 7,8 h). Les autres
+/// angles prennent le chemin le plus court (de 350° à 10° en passant par 0°).
 fn interp_angles(keys: &[(f32, Vec<f32>)], hour: f32) -> Option<Vec<f32>> {
-    interp_with(keys, hour, true)
+    let mut out = interp_with(keys, hour, true)?;
+    if out.len() < 2 {
+        return Some(out);
+    }
+    let (first, last) = (keys.first()?, keys.last()?);
+    let hour = hour.rem_euclid(24.0);
+    let (a, b, ha, hb) = match keys.iter().position(|k| k.0 > hour) {
+        Some(0) => (last, first, last.0 - 24.0, first.0),
+        Some(i) => (&keys[i - 1], &keys[i], keys[i - 1].0, keys[i].0),
+        None => (last, first, last.0, first.0 + 24.0),
+    };
+    let t = if hb > ha { ((hour - ha) / (hb - ha)).clamp(0.0, 1.0) } else { 0.0 };
+    if t <= 0.0 {
+        return Some(out);
+    }
+    let dir = |v: &[f32]| {
+        let (h, p) = (v[0].to_radians(), v[1].to_radians());
+        glam::Vec3::new(p.cos() * h.sin(), p.sin(), p.cos() * h.cos())
+    };
+    let (da, db) = (dir(&a.1), dir(&b.1));
+    let angle = da.dot(db).clamp(-1.0, 1.0).acos();
+    // (clés confondues, ou opposées : l'arc n'est pas défini)
+    if !(1e-3..std::f32::consts::PI - 1e-3).contains(&angle) {
+        return Some(out);
+    }
+    let d = (da * ((1.0 - t) * angle).sin() + db * (t * angle).sin()) / angle.sin();
+    // cap ramené au tour de celui de l'interpolation simple (182° et non −178°)
+    let h = d.x.atan2(d.z).to_degrees();
+    out[0] = h + ((out[0] - h) / 360.0).round() * 360.0;
+    out[1] = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+    Some(out)
 }
 
 /// Luminosité d'un astre qui correspond à la couleur telle quelle sur le dôme (le soleil et les
@@ -1258,9 +1309,9 @@ mod tests {
         assert!(n.intensity < 0.25 && n.color[2] > n.color[0] && n.ambient() <= 0.25, "{n:?}");
         // couché : la hauteur du studio reste au-dessus de l'horizon
         assert_eq!(sun_at(xml, 22.0).unwrap().state().elevation, 1.0);
-        // 23 h : entre 182° (22 h) et 140° (minuit), sans faire le tour
-        let h = sun_at(xml, 23.0).unwrap().heading;
-        assert!((h - 161.0).abs() < 1e-3, "{h}");
+        // 23 h : entre 182° (22 h) et 140° (minuit), sans faire le tour, au milieu de l'arc
+        let m = sun_at(xml, 23.0).unwrap();
+        assert!(m.heading > 160.0 && m.heading < 182.0 && m.pitch > 17.5 && m.pitch < 21.0, "{m:?}");
         // cap ramené à -180..180
         let st = Sun { heading: 250.0, pitch: 10.0, color: [1.0; 3], intensity: 1.0 }.state();
         assert_eq!(st.azimuth, -110.0);
@@ -1286,7 +1337,7 @@ mod tests {
         assert!(s[1].sun && !s[1].additive() && s[1].uv == [0.5, 0.25, 0.5, 0.25] && s[1].size == 0.075);
         // 2 h 30 : à mi-chemin entre 250° et -40° (320°) par le plus court chemin
         let h = satellites_at(xml, 2.5)[1].heading;
-        assert!((h.rem_euclid(360.0) - 285.0).abs() < 1e-3, "{h}");
+        assert!((h.rem_euclid(360.0) - 285.0).abs() < 0.5, "{h}");
         let inc = includes(r#"<Includes><Include File="a.xml" /><Include File="b.xml" /></Includes>"#);
         assert_eq!(inc, ["a.xml", "b.xml"]);
     }

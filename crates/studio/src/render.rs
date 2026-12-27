@@ -54,6 +54,11 @@ struct Globals {
     char_vp: mat4x4<f32>,
     // x actives, w décalage le long de la normale (m)
     char_shadow: vec4<f32>,
+    // ombres lointaines du décor : projection du soleil cadrée sur tout le décor proche de la
+    // scène, couche 2 ; elle prend le relais de la couche 1 au-delà de sa zone
+    far_vp: mat4x4<f32>,
+    // x actives, w décalage le long de la normale (m)
+    far_shadow: vec4<f32>,
     // qualité (suite) : x anticrénelage des reflets, y distance du détail du terrain (m),
     // z eau (0 simple, 1 vagues animées, 2 vagues + reflet du ciel de la carte), w temps (s)
     quality2: vec4<f32>,
@@ -103,7 +108,8 @@ struct Globals {
 @group(0) @binding(0) var<uniform> g: Globals;
 @group(0) @binding(1) var t_env: texture_2d<f32>;
 @group(0) @binding(2) var s_env: sampler;
-// couche 0 : personnages seuls (cadrage serré) ; couche 1 : décor (zone large)
+// couche 0 : personnages seuls (cadrage serré) ; couche 1 : décor (zone large) ; couche 2 : décor
+// lointain (texels de l'ordre du mètre)
 @group(0) @binding(3) var t_shadow: texture_depth_2d_array;
 @group(0) @binding(4) var s_shadow: sampler_comparison;
 // dôme du ciel de la carte (colonne u = cap / 360°, voir `sky_color`)
@@ -262,14 +268,14 @@ fn fog_terms(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 }
 
 // Part du brouillard éclairée par le soleil (variante ombrée du shader `fog` du jeu) : le rayon
-// est parcouru à travers la carte d'ombre du décor, la densité de chaque pas comptée éclairée ou
-// non ; hors de cette carte, tout est éclairé. Pas serrés près de l'œil (t = L·s²), où les rais se
+// est parcouru à travers les cartes d'ombre du décor, la densité de chaque pas comptée éclairée ou
+// non ; hors de ces cartes, tout est éclairé. Pas serrés près de l'œil (t = L·s²), où les rais se
 // voient. Le soleil diffusé est multiplié par (1 − e^(−épaisseur éclairée)) / (1 − e^(−totale)).
 fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
     if (g.shadow.x < 0.5 || g.screen.z <= 0.0 || od < 0.005) { return 1.0; }
     let len = min(dist, g.screen.w);
     if (len <= 0.0) { return 1.0; }
-    let n = 16;
+    let n = 24;
     // décalage des pas : bruit de gradient entrelacé sur le pixel de l'écran
     let clip = g.view_proj * vec4<f32>(wpos, 1.0);
     let px = floor((clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5) * g.screen.xy);
@@ -283,7 +289,7 @@ fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
         // densité × longueur du pas (dt = 2 L s / n)
         let w = exp(min(-(p.y - g.fog.w) * g.fog.z, 20.0)) * (2.0 * len * s / f32(n));
         tot += w;
-        var v = shadow_point(g.light_vp, 1, p, false);
+        var v = decor_point(p);
         if (g.char_shadow.x > 0.5) { v = v * shadow_point(g.char_vp, 0, p, false); }
         shade += w * (1.0 - v);
     }
@@ -381,8 +387,29 @@ fn shadow_point(vp: mat4x4<f32>, layer: i32, p: vec3<f32>, masked: bool) -> f32 
     return v * smoothstep(0.0, 0.08, edge);
 }
 
+// soleil en un point de l'air à travers le décor (une lecture par carte) : la carte précise là où
+// elle porte, la lointaine au-delà
+fn decor_point(p: vec3<f32>) -> f32 {
+    let near = shadow_weight(g.light_vp, p);
+    var v = 1.0;
+    if (near < 1.0 && g.far_shadow.x > 0.5) {
+        v = mix(1.0, shadow_point(g.far_vp, 2, p, false), shadow_weight(g.far_vp, p));
+    }
+    if (near <= 0.0) { return v; }
+    return mix(v, shadow_point(g.light_vp, 1, p, false), near);
+}
+
+// poids d'une carte d'ombre en un point : 1 dedans, fondu à 0 sur ses bords (pas de limite nette
+// entre ombre et lumière)
+fn shadow_weight(vp: mat4x4<f32>, p: vec3<f32>) -> f32 {
+    let lp = vp * vec4<f32>(p, 1.0);
+    let uv = vec2<f32>(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
+    if (lp.z >= 1.0) { return 0.0; }
+    return smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+}
+
 // 1 = éclairé par le soleil, 0 = dans l'ombre ; filtrage 3×3 pour adoucir les bords
-fn shadow_layer(vp: mat4x4<f32>, layer: i32, wpos: vec3<f32>, fade: bool) -> f32 {
+fn shadow_layer(vp: mat4x4<f32>, layer: i32, wpos: vec3<f32>) -> f32 {
     let lp = vp * vec4<f32>(wpos, 1.0);
     let uv = vec2<f32>(lp.x * 0.5 + 0.5, 0.5 - lp.y * 0.5);
     if (uv.x <= 0.0 || uv.x >= 1.0 || uv.y <= 0.0 || uv.y >= 1.0 || lp.z >= 1.0) { return 1.0; }
@@ -394,16 +421,13 @@ fn shadow_layer(vp: mat4x4<f32>, layer: i32, wpos: vec3<f32>, fade: bool) -> f32
         }
     }
     let side = f32(2 * r + 1);
-    if (!fade) { return s / (side * side); }
-    // fondu sur les bords de la carte d'ombre : pas de limite nette entre ombre et lumière
-    let edge = min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y));
-    return mix(1.0, s / (side * side), smoothstep(0.0, 0.08, edge));
+    return s / (side * side);
 }
 
 // ombre des personnages (la carte les contient tous : hors de la carte, rien ne fait d'ombre)
 fn char_shadow_at(wpos: vec3<f32>, n: vec3<f32>) -> f32 {
     if (g.char_shadow.x < 0.5) { return 1.0; }
-    return shadow_layer(g.char_vp, 0, wpos + n * g.char_shadow.w, false);
+    return shadow_layer(g.char_vp, 0, wpos + n * g.char_shadow.w);
 }
 
 // courbe du shader `globalLight` du jeu : 6x⁵ − 15x⁴ + 10x³
@@ -439,11 +463,20 @@ fn cloud_shadow_at(wpos: vec3<f32>) -> f32 {
     return 1.0 - a;
 }
 
-// ombre du décor (zone limitée autour des personnages, fondue sur ses bords), nuages compris
+// ombre du décor, nuages compris : carte précise autour des personnages, fondue sur ses bords dans
+// la carte lointaine
 fn decor_shadow_at(wpos: vec3<f32>, n: vec3<f32>) -> f32 {
     let clouds = cloud_shadow_at(wpos);
     if (g.shadow.x < 0.5) { return clouds; }
-    return clouds * shadow_layer(g.light_vp, 1, wpos + n * g.shadow.w, true);
+    let p = wpos + n * g.shadow.w;
+    let near = shadow_weight(g.light_vp, p);
+    var v = 1.0;
+    if (near < 1.0 && g.far_shadow.x > 0.5) {
+        let q = wpos + n * g.far_shadow.w;
+        v = mix(1.0, shadow_layer(g.far_vp, 2, q), shadow_weight(g.far_vp, q));
+    }
+    if (near > 0.0) { v = mix(v, shadow_layer(g.light_vp, 1, p), near); }
+    return clouds * v;
 }
 
 // même base que environment::sh_basis
@@ -1957,8 +1990,21 @@ fn sway_offset(o: vec3<f32>, p: vec3<f32>, w: f32, s: vec4<f32>, s2: vec4<f32>) 
 }
 "#;
 
+/// Luminosité du disque du soleil, de jour : assez pour sortir blanc, sans l'auréole que le jeu n'a
+/// pas (la lune garde la couleur du fichier).
+const SUN_DISC: f32 = 5.0;
+
 /// Côté de la carte d'ombre par défaut (texels).
 const DEFAULT_SHADOW_SIZE: u32 = 4096;
+/// Cartes d'ombre : personnages (0), décor autour d'eux (1), décor lointain (2).
+const SHADOW_LAYERS: usize = 3;
+/// Demi-côté de la zone des ombres lointaines (m) : la carte de 4096 y a des texels de 73 cm.
+const DECOR_SHADOW_FAR: f32 = 1500.0;
+/// Pas (m) sur lequel son centre est calé : elle ne suit pas les personnages à chaque image.
+const FAR_SHADOW_STEP: f32 = 64.0;
+/// Recul du plan proche des ombres du décor (m) : un soleil rasant porte l'ombre d'une montagne à
+/// des kilomètres, et le terrain est chargé jusqu'à 2,5 km.
+const DECOR_SHADOW_BACK: f32 = 4000.0;
 
 /// Ciel : dôme équirectangulaire de la carte, dessiné en fond sur tout l'écran.
 const SKY_SHADER: &str = r#"
@@ -2205,8 +2251,9 @@ fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     var a = tex.a * smoothstep(-0.01, 0.03, d.y);
     // derrière le brouillard du ciel, et derrière les nuages (le jeu dessine les astres après eux
     // en `InvDestAlpha` : leur opacité les cache)
-    a = a * (1.0 - fog_terms(d, 1.0e6).a);
-    if (u.eye.w > 0.5) { a = a * (1.0 - clouds(d).a); }
+    // (sauf le soleil : le jeu le montre blanc et net même à l'aube dans la brume)
+    a = a * (1.0 - fog_terms(d, 1.0e6).a * (1.0 - sat.color.w));
+    if (u.eye.w > 0.5) { a = a * (1.0 - clouds(d).a * (1.0 - sat.color.w)); }
     // disque du soleil et de la lune : sa texture est presque unie (211 à 222 en sRGB) alors que
     // les captures de nuit du jeu montrent des cratères bien marqués (×2 entre les taches et le
     // fond, en linéaire) ; le contraste est accentué autour de la valeur médiane (0,68)
@@ -2836,6 +2883,8 @@ struct Globals {
     fog_color: [f32; 4],
     char_vp: [[f32; 4]; 4],
     char_shadow: [f32; 4],
+    far_vp: [[f32; 4]; 4],
+    far_shadow: [f32; 4],
     quality2: [f32; 4],
     vol: [f32; 4],
     skyp: [f32; 4],
@@ -3762,13 +3811,21 @@ pub struct Renderer {
     pub decor_lights_strength: f32,
     /// demi-côté (m) de la zone du décor couverte par la carte d'ombre, autour des personnages
     pub decor_shadow_range: f32,
+    /// demi-côté (m) des ombres lointaines du décor, au-delà de cette zone (0 = sans)
+    pub decor_shadow_far: f32,
+    /// ce que contient la carte des ombres lointaines : le décor est fixe, elle n'est redessinée
+    /// que si l'un d'eux change
+    far_shadow_drawn: Option<FarShadowKey>,
+    /// numéro du décor posé (change à chaque [`Self::set_decor`])
+    decor_serial: u64,
     /// le décor a son terrain : le sol invisible qui reçoit l'ombre n'est plus dessiné
     pub decor_terrain: bool,
     ground_pipeline: wgpu::RenderPipeline,
-    /// cartes d'ombre lues par les maillages (tableau de 2 couches)
+    /// cartes d'ombre lues par les maillages (tableau de [`SHADOW_LAYERS`] couches)
     shadow_view: wgpu::TextureView,
-    /// mêmes couches, une vue chacune pour y dessiner : personnages (0), décor (1)
-    shadow_layers: [wgpu::TextureView; 2],
+    /// mêmes couches, une vue chacune pour y dessiner : personnages (0), décor (1),
+    /// décor lointain (2)
+    shadow_layers: [wgpu::TextureView; SHADOW_LAYERS],
     shadow_sampler: wgpu::Sampler,
     /// côté des cartes d'ombre (texels)
     shadow_size: u32,
@@ -3809,8 +3866,8 @@ pub struct Renderer {
     env_view: wgpu::TextureView,
     shader: wgpu::ShaderModule,
     line_layout: wgpu::PipelineLayout,
-    shadow_bufs: [wgpu::Buffer; 2],
-    shadow_binds: [wgpu::BindGroup; 2],
+    shadow_bufs: [wgpu::Buffer; SHADOW_LAYERS],
+    shadow_binds: [wgpu::BindGroup; SHADOW_LAYERS],
     sky_shader: wgpu::ShaderModule,
     sky_layout: wgpu::PipelineLayout,
     sky_bind_layout: wgpu::BindGroupLayout,
@@ -4272,8 +4329,8 @@ impl Renderer {
             compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
-        // une projection par carte : personnages (0), décor (1)
-        let shadow_bufs: [wgpu::Buffer; 2] = std::array::from_fn(|_| {
+        // une projection par carte
+        let shadow_bufs: [wgpu::Buffer; SHADOW_LAYERS] = std::array::from_fn(|_| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("shadow"),
                 // projection du soleil (64 octets), balancement des plantes (2 × 16)
@@ -4612,6 +4669,9 @@ impl Renderer {
             decor_lights_on: true,
             decor_lights_strength: 1.0,
             decor_shadow_range: 60.0,
+            decor_shadow_far: DECOR_SHADOW_FAR,
+            far_shadow_drawn: None,
+            decor_serial: 0,
             decor_terrain: false,
             ground_pipeline,
             shadow_view,
@@ -5204,10 +5264,10 @@ impl Renderer {
     fn make_shadow_binds(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
-        bufs: &[wgpu::Buffer; 2],
+        bufs: &[wgpu::Buffer; SHADOW_LAYERS],
         noise: &wgpu::TextureView,
         repeat: &wgpu::Sampler,
-    ) -> [wgpu::BindGroup; 2] {
+    ) -> [wgpu::BindGroup; SHADOW_LAYERS] {
         std::array::from_fn(|i| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("shadow"),
@@ -5292,10 +5352,15 @@ impl Renderer {
         // étoiles s'ajoutent toujours.
         let sun_lum = self.sun_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
         let occlusion = if s.additive() { 0.0 } else { (1.0 - sun_lum * 1.6).clamp(0.0, 1.0) };
+        // le soleil est un disque blanc pur sur toutes les captures du jeu, même à l'aube ; la lune
+        // (faible, ou bleutée) garde sa couleur et ses taches
+        let warm = ((s.color[0] / s.color[2].max(1e-4) - 0.5) / 0.4).clamp(0.0, 1.0);
+        let day = if s.sun { ((sun_lum - 0.08) / 0.06).clamp(0.0, 1.0) * warm } else { 0.0 };
+        let c = Vec3::from(s.color).lerp(Vec3::splat(SUN_DISC), day);
         SatUniform {
             dir: [dir.x, dir.y, dir.z, s.size],
             uv: s.uv,
-            color: [s.color[0], s.color[1], s.color[2], 0.0],
+            color: [c.x, c.y, c.z, day],
             roll: [s.roll.to_radians(), occlusion, if s.sun { 1.0 } else { 0.0 }, MOON_CONTRAST],
         }
     }
@@ -5450,14 +5515,15 @@ impl Renderer {
         }
         (self.shadow_view, self.shadow_layers) = Self::make_shadow_maps(&self.device, size);
         self.shadow_size = size;
+        self.far_shadow_drawn = None;
         self.rebuild_globals_bind();
     }
 
-    /// Cartes d'ombre : une couche pour les personnages, une pour le décor.
-    fn make_shadow_maps(device: &wgpu::Device, size: u32) -> (wgpu::TextureView, [wgpu::TextureView; 2]) {
+    /// Cartes d'ombre : [`SHADOW_LAYERS`] couches.
+    fn make_shadow_maps(device: &wgpu::Device, size: u32) -> (wgpu::TextureView, [wgpu::TextureView; SHADOW_LAYERS]) {
         let tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 2 },
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: SHADOW_LAYERS as u32 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -6221,6 +6287,7 @@ impl Renderer {
     }
 
     pub fn set_decor(&mut self, instances: &[DecorInstance], ground: f32) {
+        self.decor_serial += 1;
         self.decor_base_ground = ground;
         self.decor_ground = ground;
         self.decor_glows = instances
@@ -6600,8 +6667,8 @@ impl Renderer {
         }
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let (sway, sway2) = self.sway_uniform();
-        let (char_shadow, shadow) = if self.shadows { self.fit_shadows(items) } else { (None, None) };
-        for (i, s) in [&char_shadow, &shadow].into_iter().enumerate() {
+        let [char_shadow, shadow, far_shadow] = if self.shadows { self.fit_shadows(items) } else { [None, None, None] };
+        for (i, s) in [&char_shadow, &shadow, &far_shadow].into_iter().enumerate() {
             if let Some(s) = s {
                 self.queue.write_buffer(&self.shadow_bufs[i], 0, bytemuck::cast_slice(&s.light_vp.to_cols_array()));
                 self.queue.write_buffer(&self.shadow_bufs[i], 64, bytemuck::cast_slice(&[sway, sway2]));
@@ -6620,6 +6687,8 @@ impl Renderer {
         let rays = if self.decor_active() { self.sun_rays.max(0.0) } else { 0.0 };
         let rays_extra = if fog.is_some() { (rays - 1.0).max(0.0) } else { rays };
         let rays_reach = shadow.as_ref().map_or(0.0, |s| ((eye - s.center).length() + self.decor_shadow_range.max(1.0) * 1.5).min(500.0));
+        // la brume, elle, est suivie jusqu'au bout des ombres lointaines
+        let fog_reach = far_shadow.as_ref().map_or(rays_reach, |s| (eye - s.center).length() + self.decor_shadow_far * 1.5);
         let g = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             light_dir: self.light_dir.extend(0.0).to_array(),
@@ -6695,6 +6764,11 @@ impl Renderer {
                 Some(s) => [1.0, 0.0, 0.0, s.texel * 1.5],
                 None => [0.0; 4],
             },
+            far_vp: far_shadow.as_ref().map(|s| s.light_vp).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
+            far_shadow: match &far_shadow {
+                Some(s) => [1.0, 0.0, 0.0, s.texel * 1.5],
+                None => [0.0; 4],
+            },
             quality2: [
                 flag(self.specular_aa),
                 self.terrain_detail.max(20.0),
@@ -6732,7 +6806,7 @@ impl Renderer {
             lights: [[0.0; 4]; MAX_LIGHTS * 3],
             sway,
             sway2,
-            screen: [screen.0 as f32, screen.1 as f32, if fog.is_some() { rays.min(1.0) } else { 0.0 }, rays_reach],
+            screen: [screen.0 as f32, screen.1 as f32, if fog.is_some() { rays.min(1.0) } else { 0.0 }, fog_reach],
             cloud_sw: [0.0; 4],
             cloud_st: [0.0; 4],
             cloud_sa: [0.0; 4],
@@ -6885,9 +6959,17 @@ impl Renderer {
                 }
             }
         }
-        if shadow.is_some() {
-            let mut pass = shadow_pass(&mut enc, &self.shadow_layers[1]);
-            pass.set_bind_group(0, &self.shadow_binds[1], &[]);
+        // décor (1) à chaque image, décor lointain (2) quand il a changé
+        let far_key = far_shadow.as_ref().map(|s| FarShadowKey {
+            light_vp: s.light_vp,
+            decor: self.decor_serial,
+            lift: self.decor.as_ref().map_or(0.0, |d| d.lift),
+            models: self.models.len(),
+        });
+        let far_stale = far_key.is_some() && far_key != self.far_shadow_drawn;
+        for (layer, _) in [(1, shadow.is_some()), (2, far_stale)].into_iter().filter(|l| l.1) {
+            let mut pass = shadow_pass(&mut enc, &self.shadow_layers[layer]);
+            pass.set_bind_group(0, &self.shadow_binds[layer], &[]);
             if let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) {
                 pass.set_pipeline(&self.shadow_static_pipeline);
                 pass.set_bind_group(1, &d.bind, &[]);
@@ -6900,6 +6982,9 @@ impl Renderer {
                     }
                 }
             }
+        }
+        if far_stale {
+            self.far_shadow_drawn = far_key;
         }
         {
             let [r, g, b] = self.clear_color;
@@ -7264,8 +7349,9 @@ impl Renderer {
 
     /// Cadre les cartes d'ombre. Personnages : au plus près de leurs os courants (skin × position
     /// de repos), ou de leur boîte englobante pour les modèles rigides, avec une marge pour
-    /// l'épaisseur des maillages. Décor : une zone large autour d'eux.
-    fn fit_shadows(&self, items: &[DrawItem]) -> (Option<ShadowFit>, Option<ShadowFit>) {
+    /// l'épaisseur des maillages. Décor : une zone large autour d'eux, puis une bien plus grande
+    /// pour le lointain.
+    fn fit_shadows(&self, items: &[DrawItem]) -> [Option<ShadowFit>; SHADOW_LAYERS] {
         let mut pts: Vec<Vec3> = Vec::new();
         for it in items {
             let Some(model) = self.models.get(&it.asset) else { continue };
@@ -7286,7 +7372,7 @@ impl Renderer {
         let chars = shadow_fit(self.light_dir, &pts, self.shadow_size, 0.0);
         // décor : carré autour des personnages (ou de l'origine), et plan proche reculé pour que les
         // bâtiments entre le soleil et la scène projettent leur ombre
-        let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) else { return (chars, None) };
+        let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) else { return [chars, None, None] };
         let c = if pts.is_empty() { Vec3::ZERO } else { pts.iter().copied().sum::<Vec3>() / pts.len() as f32 };
         let r = self.decor_shadow_range.max(1.0);
         let (lo, hi) = d.bounds;
@@ -7301,7 +7387,13 @@ impl Renderer {
                 ));
             }
         }
-        (chars, shadow_fit(self.light_dir, &pts, self.shadow_size, 600.0))
+        let near = shadow_fit(self.light_dir, &pts, self.shadow_size, DECOR_SHADOW_BACK);
+        let far = if self.decor_shadow_far > r {
+            shadow_fit(self.light_dir, &far_shadow_box(c, self.decor_shadow_far, d.bounds), self.shadow_size, DECOR_SHADOW_BACK)
+        } else {
+            None
+        };
+        [chars, near, far]
     }
 
     pub fn create_target(&self, width: u32, height: u32) -> Target {
@@ -7501,6 +7593,34 @@ struct ShadowFit {
     center: Vec3,
 }
 
+/// Contenu de la carte des ombres lointaines (voir [`Renderer::far_shadow_drawn`]).
+#[derive(Clone, Copy, PartialEq)]
+struct FarShadowKey {
+    light_vp: Mat4,
+    decor: u64,
+    lift: f32,
+    models: usize,
+}
+
+/// Coins de la zone des ombres lointaines : `r` mètres autour de `c` (calé sur une grille, pour ne
+/// pas bouger à chaque pas d'un personnage), sans dépasser le décor.
+fn far_shadow_box(c: Vec3, r: f32, (lo, hi): (Vec3, Vec3)) -> Vec<Vec3> {
+    let c = (c / FAR_SHADOW_STEP).round() * FAR_SHADOW_STEP;
+    let (a, b) = ((c - Vec3::splat(r)).max(lo), (c + Vec3::splat(r)).min(hi));
+    if a.cmpgt(b).any() {
+        return Vec::new();
+    }
+    (0..8)
+        .map(|k| {
+            Vec3::new(
+                if k & 1 == 0 { a.x } else { b.x },
+                if k & 2 == 0 { a.y } else { b.y },
+                if k & 4 == 0 { a.z } else { b.z },
+            )
+        })
+        .collect()
+}
+
 /// Projection orthographique vue du soleil qui contient tous les points (avec une marge de
 /// 40 cm pour l'épaisseur des corps autour des os). Le plan lointain va bien au-delà, pour que le
 /// sol et tout ce qui est derrière reçoivent l'ombre.
@@ -7598,6 +7718,17 @@ mod tests {
     }
 
     /// Tous les points cadrés tombent dans la carte, en profondeur 0..1.
+    #[test]
+    fn far_shadows_stay_put_and_inside_the_scenery() {
+        let bounds = (Vec3::new(-4000.0, -100.0, -300.0), Vec3::new(4000.0, 250.0, 4000.0));
+        let a = far_shadow_box(Vec3::new(3.0, 1.0, -8.0), 1500.0, bounds);
+        // un personnage qui marche ne déplace pas la carte
+        assert_eq!(a, far_shadow_box(Vec3::new(11.0, 2.0, 6.0), 1500.0, bounds));
+        assert_eq!((a[0], a[7]), (Vec3::new(-1500.0, -100.0, -300.0), Vec3::new(1500.0, 250.0, 1500.0)));
+        // hors du décor : pas de carte
+        assert!(far_shadow_box(Vec3::new(0.0, 0.0, -9000.0), 1500.0, bounds).is_empty());
+    }
+
     #[test]
     fn shadow_fit_contains_points() {
         let pts = [Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.3, 1.8, 0.2), Vec3::new(-2.0, 1.0, 5.0)];
