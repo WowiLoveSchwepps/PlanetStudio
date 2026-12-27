@@ -605,6 +605,14 @@ fn env_brdf(f0: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
     return f0 * ab.x + ab.y;
 }
 
+// Dose de reflet du ciel que donne la table du jeu (`g_brdfLookupTexture`), approchée à 0,025 près :
+// bien plus forte que `env_brdf` sous un angle rasant. Pour l'eau des marais.
+fn game_dose(f0: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
+    let k = 1.0 - clamp(ndv, 0.0, 1.0);
+    let b = k * k * k * k * k / (1.0 + 6.0 * rough * rough);
+    return f0 * (1.0 - b) + b;
+}
+
 // Sortie des passes de la scène : la couleur, et la lumière d'ambiance (ciel, reflets) qu'elle
 // contient, brouillard compris. L'occlusion ambiante du post-traitement ne retire que celle-ci,
 // comme l'éclairage du jeu (`globalLight`) qui n'occulte pas le soleil. Les deux cibles sont
@@ -625,10 +633,13 @@ var<private> shade_amb: vec3<f32>;
 var<private> shade_rough: f32;
 // sa normale, relief des textures compris, que suivent ces reflets
 var<private> shade_n: vec3<f32>;
+// sa dose de reflet non métallique (0 à 1), que l'eau des marais posée dessus reprend
+var<private> shade_gloss: f32;
 // lumière des lampes du décor qui traverse une plante à contre-jour (voir `decor_lamps`)
 var<private> lamps_through: vec3<f32>;
 
-// sortie des modèles : en plus de `SceneOut`, la normale ramenée de [−1, 1] à [0, 1]
+// sortie des modèles : en plus de `SceneOut`, la normale ramenée de [−1, 1] à [0, 1] et la dose de
+// reflet (`shade_gloss`)
 struct MeshOut {
     @location(0) color: vec4<f32>,
     @location(1) ambient: vec4<f32>,
@@ -965,16 +976,9 @@ fn wave(p: vec2<f32>, d: vec2<f32>, freq: f32, amp: f32, speed: f32, t: f32, fp:
     let k = 1.0 - smoothstep(0.08, 0.3, freq * fp / 6.2831853);
     return d * cos(dot(p, d) * freq + t * speed) * amp * k;
 }
-// eau des marais (matériau `SwampWater`) : côté d'une répétition de ses textures (m). Calés à
-// l'œil sur des captures d'Hossin (algues larges d'un à deux mètres, bulles de quelques cm).
-const ALGAE_TILE: f32 = 9.0;
-const FOAM_TILE: f32 = 2.5;
+// eau dont le relief est celui de ses rides et tourbillons : côté d'une répétition (m)
 const RIPPLE_TILE: f32 = 3.1;
 const TWIRL_TILE: f32 = 7.3;
-
-// couleur des algues : `Algae_OC` est sombre (sRGB 60 au plus) ; ×2,2 en linéaire (calé sur une
-// capture d'Hossin : algues claires vers sRGB 112 / 119 / 60 en plein jour)
-const ALGAE_GAIN: f32 = 2.2;
 
 fn hash2(c: vec2<f32>) -> vec2<f32> {
     let q = vec2<f32>(dot(c, vec2<f32>(127.1, 311.7)), dot(c, vec2<f32>(269.5, 183.3)));
@@ -1034,6 +1038,12 @@ fn vnoise(p: vec2<f32>) -> f32 {
 // Fond vu à travers l'eau (xyz) et hauteur d'eau au-dessus de lui (w, m), donnés par `fs_water`
 // avant `shade` ; w < 0 : inconnus (l'eau n'est plus dessinée que par `fs_water`).
 var<private> water_ground: vec4<f32> = vec4<f32>(0.0, 0.0, 0.0, -1.0);
+// marais : normale (xyz) et dose de reflet (w) du fond, données par `fs_swamp`
+var<private> water_bed: vec4<f32> = vec4<f32>(0.0, 1.0, 0.0, 0.09);
+// marais : lumière que renvoie le fond, sans la brume ni l'exposition, et ce qu'y change la
+// réfraction ; négative : pas de fond connu
+var<private> water_behind: vec3<f32> = vec3<f32>(-1.0);
+var<private> water_shift: vec3<f32> = vec3<f32>(0.0);
 
 // Couleur de l'eau vue du dessus, comme la calcule le jeu sous la surface (passes
 // `SubsurfaceOcean` et `SubsurfaceStream` de `Water2013`, désassemblées), en sRGB : 0,65 × `Tint`
@@ -1095,6 +1105,115 @@ fn water_subsurface(i: VOut, t: f32) -> vec4<f32> {
         s = mix(s, fc, foam);
     }
     return vec4<f32>(to_linear(s), foam);
+}
+
+// Eau des marais (matériau `SwampWater`), d'après les principes des passes `SubsurfaceSwamp` (couleur)
+// et `Swamp` (surface) de l'effet `Water2013`, désassemblées. Tout se lit à la position dans la carte.
+// La surface remplace le fond dans le G-buffer (couleur, relief, rugosité, métal), sauf l'alpha, que ses
+// masques d'écriture (`ColorWrite` : 7) laissent intact : la dose de reflet non métallique reste celle
+// du fond (`water_bed`). L'eau libre, noire et lisse, reflète donc peu, et les algues prennent le soleil.
+struct Swamp {
+    // couleur sous l'eau (linéaire), écume comprise
+    base: vec3<f32>,
+    n: vec3<f32>,
+    // rugosité et métal, comme le A et le R d'un `_S`
+    rough: f32,
+    metal: f32,
+    // part opaque de la surface (algues et écume)
+    cover: f32,
+    // algues de la couleur, qui éteignent la réfraction
+    algae: f32,
+};
+// lecture sans filtre anisotrope, comme celles de l'eau du jeu : de biais, le relief fin s'y fond plus
+// vite. `step` : répétitions de la texture que couvre un pixel
+fn tex_even(t: texture_2d<f32>, uv: vec2<f32>, step: f32, bias: f32) -> vec4<f32> {
+    let lod = log2(max(step * f32(textureDimensions(t).x), 1e-6)) + bias;
+    return textureSampleLevel(t, s_tex, uv, lod);
+}
+// relief DXT5nm vu de dessus : x du monde dans G, z dans A
+fn swamp_nm(t: texture_2d<f32>, uv: vec2<f32>, step: f32, bias: f32) -> vec2<f32> {
+    return tex_even(t, uv, step, bias).ga * 2.0 - 1.0;
+}
+// part d'algues : le bruit `noise` du jeu (R), contrasté par la courbe 6x⁵ − 15x⁴ + 10x³ ; à moins de
+// 30 m, un second bruit, plus fin, en ronge les bords. `vz` : profondeur de vue
+fn swamp_algae(q: vec2<f32>, fine: vec2<f32>, vz: f32) -> f32 {
+    let x = clamp(textureSampleLevel(t_spec, s_tex, q, 0.0).r, 0.0, 1.0);
+    let s = x * x * x * (x * (x * 6.0 - 15.0) + 10.0);
+    let c = s + 0.5 * pow(max(s, 1e-6), 1.25);
+    let u = 1.0 - c;
+    let bite = c * u * u * u * textureSampleLevel(t_spec, s_tex, fine, 0.0).r * 4.0;
+    return clamp(c - bite * clamp((30.0 - vz) / 30.0, 0.0, 1.0), 0.0, 1.0);
+}
+// `foot` : taille d'un pixel sur l'eau (m) ; `wk` : sillage, qui écarte les algues et les amasse sur
+// ses bords (propre au studio)
+fn swamp_water(i: VOut, t: f32, foot: f32, bias: f32, wk: Wake) -> Swamp {
+    let k0 = mat.eco_layer[0]; // WaterTiling, TexScrollU1, TexScrollV1
+    let k1 = mat.eco_layer[1]; // FoamDepthBias, FoamFallOff, FoamUVScale
+    let k2 = mat.eco_layer[2]; // Ambience, LightScattering
+    let p = i.wpos.xz + g.cloud_so.xz;
+    // (motifs de quelques cm : lus depuis le centre du décor, sinon les décimales manquent)
+    let lp = i.wpos.xz;
+    let tt = k0.x * k0.x;
+    let vz = dot(transpose(g.view_proj)[3], vec4<f32>(i.wpos, 1.0));
+    let dist = distance(g.cam_pos.xyz, i.wpos);
+    let d = select(water_ground.w, 1.0e3, water_ground.w < 0.0);
+
+    // algues de la couleur (taches de quelques dizaines de mètres), et de la surface (mouchetis de
+    // quelques décimètres : le jeu ne les lit pas à la même échelle)
+    let part = clamp(1.0 - (1.0 - swamp_algae(p * tt * 0.002, p * tt * 0.035, vz)) * (1.0 - wk.edge * 0.8), 0.0, 1.0) * (1.0 - wk.clear);
+    let cov = clamp(1.0 - (1.0 - swamp_algae(p * 0.11, p * 1.925, vz)) * (1.0 - wk.edge * 0.8), 0.0, 1.0) * (1.0 - wk.clear);
+    // motif de près et de loin, le premier ondulant lentement
+    let near = clamp((120.0 - vz) / 120.0, 0.0, 1.0);
+    let sway = (k0.yz + 0.1) * 0.1;
+    let sc = 0.2 * (2.0 + abs(k0.y) + abs(k0.z));
+    let w1 = textureSampleLevel(t_spec, s_tex, p * (tt * 0.01 * sc) + 0.01 * t, 0.0).r;
+    let w2 = textureSampleLevel(t_spec, s_tex, p * (0.55 * sc) + 0.01 * t, 0.0).r;
+
+    // écume du bord : deux lectures qui défilent (le jeu y ajoute des poussées de 1,6 cm, non reprises)
+    let b = k1.x;
+    let foam = min(1.5 * pow(1.0 - clamp(d - b, 0.0, 1.0), k1.y), 1.0) * min(clamp((15.0 - vz) / 15.0, 0.0, 1.0) + 0.25, 1.0);
+    let fm = pow(clamp((2.5 * b - d) / (2.0 * b), 0.0, 1.0), 10.0);
+    let fs = k0.yz * (k0.x * t * k1.z);
+
+    // couleur, en sRGB : `Tint` éclairé par le soleil (selon le relief du fond) et éteint avec la
+    // profondeur, les algues, puis l'écume
+    var s = mat.detail.rgb * clamp(dot(water_bed.xyz, -normalize(g.light_dir.xyz)) + k2.x, 0.0, 1.0)
+        * clamp(clamp((k2.y - d) / k2.y, 0.0, 1.0) + k2.x, 0.0, 1.0);
+    let a1 = to_srgb(tex_even(t_overlay, p * (tt * 0.0075), foot * tt * 0.0075, bias).rgb);
+    let a2 = to_srgb(tex_even(t_overlay, p * (tt * 0.2) + sway * w1, foot * tt * 0.2, bias).rgb);
+    s = mix(s, mix(a1, a2, near) * (1.0 - 0.35 * clamp(vz * 0.002, 0.0, 1.0)), part);
+    let fc = tt * 0.01 * k1.z;
+    let f1 = to_srgb(tex_even(t_diffuse, p * fc + fs * 0.0075, foot * fc, bias).rgb);
+    let f2 = to_srgb(tex_even(t_diffuse, p * fc + fs * 0.015, foot * fc, bias).rgb);
+    s = mix(s, mix(f2, f1, fm), foam);
+
+    // surface : rides de l'eau libre, très fines et qui s'effacent avec la distance (la troisième
+    // couche du jeu, répétée tous les 0,3 mm, est toujours plate), relief des algues, puis des bulles
+    let kd = max((30.0 - dist) / 30.0, 0.0);
+    let ru = lp * 4.4 + k0.yz * (0.1 * t * k0.x);
+    let r = mix(swamp_nm(t_dsel, ru * 5.0, foot * 22.0, bias), swamp_nm(t_dsel, ru * 40.0, foot * 176.0, bias), 0.333 * kd) * (1.0 - 0.333 * kd);
+    let rs = r * (max(kd, 0.08) * 0.1);
+    var n = vec3<f32>(rs.x, sqrt(1.0 - min(dot(r, r), 1.0)), rs.y);
+    let au = lp * 11.0 + sway * w2;
+    let q = mix(swamp_nm(t_normal, p * 0.4125, foot * 0.4125, bias), swamp_nm(t_normal, au, foot * 11.0, bias), near);
+    let na = normalize(vec3<f32>(q.x, sqrt(1.0 - min(dot(q, q), 1.0)) + clamp(vz * 0.01, 0.0, 1.0), q.y));
+    n = mix(n, na, cov * cov * cov);
+    let fu = lp * (0.55 * k1.z);
+    let fst = foot * 0.55 * k1.z;
+    let e = mix(swamp_nm(t_camo, fu + fs * 0.015, fst, bias), swamp_nm(t_camo, fu + fs * 0.0075, fst, bias), fm);
+    n = mix(n, vec3<f32>(e.x, sqrt(1.0 - min(dot(e, e), 1.0)), e.y), foam);
+
+    // matière : l'eau libre est lisse, à demi métallique ; les algues, un peu mates
+    let oa = mix(tex_even(t_overlay, p * 0.4125, foot * 0.4125, bias).a, tex_even(t_overlay, au, foot * 11.0, bias).a, near);
+    let fa = clamp(1.5 * mix(tex_even(t_diffuse, fu + fs * 0.015, fst, bias).a, tex_even(t_diffuse, fu + fs * 0.0075, fst, bias).a, fm), 0.0, 1.0);
+    return Swamp(
+        to_linear(s),
+        normalize(n),
+        clamp(mix(cov * 0.55, 1.0 - fa, foam), 0.0, 1.0),
+        clamp(mix(mix(0.5, oa, cov), fa, foam), 0.0, 1.0),
+        cov + foam,
+        part,
+    );
 }
 
 // Sillage des personnages qui marchent dans l'eau (points calculés par `wake.rs` à partir de la
@@ -1250,8 +1369,10 @@ fn glow_bands(i: VOut, bias: f32) -> vec4<f32> {
     return vec4<f32>(to_linear(c1 * a1 + c2 * a2 + c3 * a3), clamp(a1 + a2 + a3, 0.0, 1.0));
 }
 
-// eau des marais : part couverte par les algues (opaque), laissée par `shade` pour `fs_water`
+// eau, notés par `shade` : part opaque de la surface (algues, écume), et algues des marais, qui
+// éteignent la réfraction
 var<private> water_cover: f32;
+var<private> water_algae: f32;
 
 // Auraxium : point de la table `AurLookup` lu pour le point `p` du bruit 3D (voir `shade`) :
 // cos(bruit · π + `auNoiseBoilSpeed` · t) décale U de `auColorShiftStrength` et V de
@@ -1656,6 +1777,9 @@ fn shade(i: VOut) -> vec4<f32> {
     let terrain = mat.flags.w > 0.5 && mat.flags.w < 1.5;
     var water_rough = 0.05;
     var water_refl = 1.0;
+    var water_metal = 0.0;
+    // eau des marais (celle dont toutes les textures sont chargées)
+    let swamp = water && mat.extra.w > 0.5;
     if (water) {
         // eau : sombre (couleur `Tint` du matériau), presque tout est reflet
         base = mat.detail.rgb * 0.1;
@@ -1672,7 +1796,20 @@ fn shade(i: VOut) -> vec4<f32> {
         var wk = Wake(0.0, 0.0, 0.0, 0.0, vec2<f32>(0.0));
         if (g.wake_n.x > 0.5) { wk = water_wake(p, i.wpos.y, g.quality2.w, foot); }
         var wslope = vec2<f32>(0.0);
-        if (mat.extra.x > 0.5 || mat.extra.y > 0.5) {
+        var wn = ng;
+        if (swamp) {
+            let t = select(0.0, g.quality2.w, g.quality2.z > 0.5);
+            let sw = swamp_water(i, t, foot, bias, wk);
+            base = sw.base;
+            wn = select(sw.n, -sw.n, ng.y < 0.0);
+            water_rough = sw.rough;
+            water_refl = water_bed.w;
+            water_metal = sw.metal * sw.metal;
+            water_cover = sw.cover;
+            water_algae = sw.algae;
+            // ronds dans l'eau libre (gouttes, poissons), seulement si l'eau est animée
+            if (g.quality2.z > 0.5) { wslope = water_rings(p, t, foot) * (1.0 - min(sw.cover, 1.0)); }
+        } else if (mat.extra.x > 0.5 || mat.extra.y > 0.5) {
             // reliefs du jeu, répétés en mètres et animés par la timeline (qualité haute) :
             // deux couches de rides qui glissent en sens contraires, et les tourbillons
             // (`water_twirl90`, tournés d'un quart de tour)
@@ -1680,32 +1817,7 @@ fn shade(i: VOut) -> vec4<f32> {
             var rip = water_nm(t_normal, p / RIPPLE_TILE + vec2<f32>(0.031, 0.012) * t, bias);
             rip += water_nm(t_normal, vec2<f32>(p.y, -p.x) / (RIPPLE_TILE * 1.53) + vec2<f32>(-0.019, 0.027) * t, bias);
             let tw = water_nm(t_spec, vec2<f32>(-p.y, p.x) / TWIRL_TILE + vec2<f32>(0.0, 0.011) * t, bias) * mat.extra.y;
-            var slope = rip * (0.17 * mat.extra.x) + tw * 0.3;
-            if (mat.extra.w > 0.5) {
-                // nappe d'algues des marais : RGB leur couleur, A l'eau libre. Elle dérive
-                // lentement, déformée par les tourbillons.
-                let oc = textureSampleBias(t_overlay, s_tex, p / ALGAE_TILE + tw * 0.01 + vec2<f32>(0.0011, 0.0006) * t, bias);
-                // (le passage d'un personnage écarte les algues, qui s'amassent sur ses bords)
-                let open = max(smoothstep(0.45, 0.85, oc.a) * (1.0 - wk.edge * 0.8), wk.clear);
-                water_cover = 1.0 - open;
-                // grain de bulles des algues (`water_foam_algae_C` : luminosité autour de 0,07,
-                // bulles claires dans l'alpha)
-                let foam = textureSampleBias(t_diffuse, s_main, p / FOAM_TILE, bias);
-                let grain = mix(1.0, clamp(luma(foam.rgb) / 0.07, 0.0, 2.5), 0.8) + foam.a * 0.6;
-                // teinte `Tint` du matériau (olive sans bleu) à mi-force : algues jaune-vert
-                let hue = mat.detail.rgb / max(max(mat.detail.r, mat.detail.g), max(mat.detail.b, 1e-3));
-                let algae = oc.rgb * ALGAE_GAIN * grain * mix(vec3<f32>(1.0), hue, 0.5);
-                // l'eau libre garde un peu du marbré des algues en suspension
-                base = mix(algae, base * (0.5 + 2.0 * luma(oc.rgb * OVERLAY_GAIN)), open);
-                // les algues amortissent les rides : relief des bulles à la place
-                let fb = water_nm(t_camo, p / FOAM_TILE, bias) * mat.extra.z;
-                // ronds dans l'eau libre (gouttes, poissons), seulement si l'eau est animée
-                if (g.quality2.z > 0.5) { slope += water_rings(p, t, foot) * open; }
-                slope = mix(fb * 0.45, slope, open);
-                water_rough = mix(0.6, 0.05, open);
-                water_refl = 0.6;
-            }
-            wslope = slope;
+            wslope = rip * (0.17 * mat.extra.x) + tw * 0.3;
         } else if (g.quality2.z > 0.5) {
             // houle animée
             wslope = water_slope(p, g.quality2.w, foot);
@@ -1719,9 +1831,17 @@ fn shade(i: VOut) -> vec4<f32> {
         wslope += wk.slope;
         base = mix(base, WAKE_MILKY, wk.churn * 0.5);
         base = mix(base, WAKE_FOAM, wk.foam);
-        water_rough = mix(water_rough, 0.35, max(wk.foam, foam_part));
-        water_refl = mix(water_refl, 0.35, max(wk.foam, foam_part));
-        n = normalize(ng + vec3<f32>(-wslope.x, 0.0, -wslope.y));
+        if (swamp) {
+            // (eau blanchie : mate et opaque, sans le métal de l'eau libre)
+            let white = max(wk.foam, wk.churn * 0.5);
+            water_metal *= 1.0 - white;
+            water_rough = mix(water_rough, 0.9, wk.foam);
+            water_cover = max(water_cover, white);
+        } else {
+            water_rough = mix(water_rough, 0.35, max(wk.foam, foam_part));
+            water_refl = mix(water_refl, 0.35, max(wk.foam, foam_part));
+        }
+        n = normalize(wn + vec3<f32>(-wslope.x, 0.0, -wslope.y));
     }
     // personnage mouillé sous la ligne d'eau (le décor a `actor.flags.y` à 1)
     var wet = 0.0;
@@ -1897,7 +2017,7 @@ fn shade(i: VOut) -> vec4<f32> {
     // convention : sans cela, le feuillage scintille)
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
-    var metal = select(ts.r * ts.r, 0.0, leaf);
+    var metal = select(select(ts.r * ts.r, 0.0, leaf), water_metal, water);
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
     // flore du sol (shader `floraModel`) : G lissé, R reflet
     let rough_leaf = select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water);
@@ -1911,7 +2031,6 @@ fn shade(i: VOut) -> vec4<f32> {
     let bulbs = mat.motion.w > 0.5;
     var emis = select(select(ts.b, 0.0, leaf), clamp(tn.b, 0.0, 1.0), bulbs);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
-    // (l'eau des marais reflète moins : eau trouble, film d'algues)
     // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
     let glaze = select(select(ts.g, flora_s.x, flora), terrain_spec.x, terrain);
     var occ = select(glaze * glaze, water_refl, water);
@@ -1975,12 +2094,27 @@ fn shade(i: VOut) -> vec4<f32> {
         ao_share = mix(ao_share, max(vec3<f32>(1.0) - base, vec3<f32>(0.0)), s);
         sun_diff = (wrap_sun + back) * sun_c * sun_d;
     }
+    if (swamp && water_behind.x >= 0.0) {
+        // Marais : le jeu mélange la couleur de l'eau à celle du fond dans son G-buffer, en valeurs
+        // sRGB, puis éclaire le tout une seule fois. La couleur du fond est retrouvée en divisant ce
+        // qu'il renvoie par la lumière reçue ici (une erreur sur celle-ci s'annule presque : le
+        // mélange est de nouveau éclairé par elle)
+        var e = vec3<f32>(0.32 * g.flags.z);
+        if (g.env.x > 0.5) { e = env_irradiance(env_dir(n)) * g.env.w; }
+        e = e + nl_sun * sun_c * sun_d * g.sun.rgb * g.sun.w;
+        let bed = clamp((water_behind + water_shift * (1.0 - water_algae)) / max(e, vec3<f32>(1e-5)), vec3<f32>(0.0), vec3<f32>(1.0));
+        base = to_linear(mix(to_srgb(bed), to_srgb(base), min(0.75 + 0.01 * max(water_ground.w, 0.0) + water_cover, 1.0)));
+    }
     let ndh = max(dot(n, h), 0.0);
-    let scenery = actor.flags.y > 0.5 && !water && !glowing && (!leaf || terrain || flora);
+    // (l'eau des marais, écrite dans le G-buffer du jeu comme le décor, suit la même règle)
+    let scenery = actor.flags.y > 0.5 && (!water || swamp) && !glowing && (!leaf || terrain || flora || swamp);
     let a = select(rough * rough, rough_floor(rough * rough), scenery);
     let a2 = min(a * a + kernel, 1.0);
     // rugosité élargie, pour les reflets d'ambiance
     let rough_r = sqrt(sqrt(a2));
+    // (le plancher de rugosité du jeu ne vaut que pour le soleil et les lampes : l'eau des marais, lisse,
+    // reflète le ciel sans lui)
+    let rough_e = select(rough_r, sqrt(sqrt(min(rough * rough * rough * rough + kernel, 1.0))), swamp);
     let shin = clamp(2.0 / a2 - 2.0, 2.0, 4096.0);
     let f0 = mix(vec3<f32>(0.04), base, metal);
     let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
@@ -1990,8 +2124,10 @@ fn shade(i: VOut) -> vec4<f32> {
     // matière du décor : règle du jeu (les personnages, sans capture pour en juger, et l'eau
     // gardent la leur)
     let mg = vec4<f32>(metal, occ, a2, select(0.0, 1.0, scenery));
-    shade_rough = select(1.0, rough_r, scenery);
+    // (l'eau des marais : sa rugosité telle quelle, nulle entre les algues)
+    shade_rough = select(1.0, select(rough_r, water_rough, swamp), scenery);
     shade_n = n;
+    shade_gloss = occ;
     let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ, base, mg, thin);
     // eau de qualité haute avec le ciel de la carte : elle reflète ce ciel net (le panorama
     // d'ambiance n'a que 256×128 pixels) ; un rayon renvoyé vers le bas par une vague est
@@ -2009,13 +2145,20 @@ fn shade(i: VOut) -> vec4<f32> {
         // ambiance du jeu : diffus par harmoniques sphériques, reflets dans le panorama flouté
         let irr = env_irradiance(env_dir(n)) * g.env.w;
         let r = env_dir(reflect(-v, n));
-        var pre = env_radiance(r, rough_r * g.env.z) * g.env.w;
-        if (water_sky) { pre = sky_refl; }
+        var pre = env_radiance(r, rough_e * g.env.z) * g.env.w;
+        // (le marais, éclairé comme le décor, reflète comme lui la sonde du ciel)
+        if (water_sky && !swamp) { pre = sky_refl; }
         let spec_env = pre * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ;
         if (scenery) {
             let nv = max(dot(n, v), 0.0);
-            let am = mix(base * irr, pre * env_brdf(base, rough_r, nv), metal);
-            amb = mix(am, pre, clamp(env_brdf(vec3<f32>(0.04), rough_r, nv) * occ, vec3<f32>(0.0), vec3<f32>(1.0)));
+            var dose_m = env_brdf(base, rough_r, nv);
+            var dose_d = env_brdf(vec3<f32>(0.04), rough_r, nv);
+            if (swamp) {
+                dose_m = game_dose(base, rough_e, nv);
+                dose_d = game_dose(vec3<f32>(0.04), rough_e, nv);
+            }
+            let am = mix(base * irr, pre * dose_m, metal);
+            amb = mix(am, pre, clamp(dose_d * occ, vec3<f32>(0.0), vec3<f32>(1.0)));
             let front = scenery_lit(base, mg, n, v, l, nl_sun, wrap_sun);
             let sun = sun_c * sun_d * g.sun.rgb * g.sun.w;
             c = amb + (front + base * back * (1.0 - metal)) * sun;
@@ -2096,10 +2239,17 @@ fn shade(i: VOut) -> vec4<f32> {
     return vec4<f32>(apply_fog_shadowed(c, i.wpos), out_a);
 }
 
+// Profondeur seule de l'eau des marais, écrite après sa couleur, comme dans le jeu : les reflets
+// d'écran et l'occlusion la voient. Vue de dessous, elle ne cache rien.
+@fragment
+fn fs_swamp_depth(i: VOut) {
+    if (g.cam_pos.y <= i.wpos.y) { discard; }
+}
+
 @fragment
 fn fs_main(i: VOut) -> MeshOut {
     let c = shade(i);
-    return MeshOut(c, vec4<f32>(shade_amb, shade_rough), vec4<f32>(shade_n * 0.5 + 0.5, 1.0));
+    return MeshOut(c, vec4<f32>(shade_amb, shade_rough), vec4<f32>(shade_n * 0.5 + 0.5, shade_gloss));
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -3201,6 +3351,8 @@ struct ScenePipelines {
     /// eau du décor, mélangée au décor qu'elle recouvre (lit la profondeur) : acteurs et décor
     water_mesh: wgpu::RenderPipeline,
     water_decor: wgpu::RenderPipeline,
+    swamp: [wgpu::RenderPipeline; 2],
+    swamp_depth: [wgpu::RenderPipeline; 2],
     line_depth: wgpu::RenderPipeline,
     line_overlay: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -3438,11 +3590,15 @@ struct GpuMesh {
     water_bump2: Option<String>,
     water_foam_n: Option<String>,
     water_overlay: Option<String>,
+    /// relief des algues (marais)
+    water_overlay_n: Option<String>,
     water_tint: [f32; 3],
     /// eau : caustiques et leur relief (minuscules), réglages du jeu (voir `water_params`)
     water_caustics: Option<String>,
     water_caustics_nm: Option<String>,
     water_k: [f32; 12],
+    /// eau des marais (`SwampWater`)
+    swamp: bool,
     /// eau récente : troisième relief (minuscules) et réglages (voir `recent_water_params`)
     water_bump3: Option<String>,
     recent_water: Option<[f32; 36]>,
@@ -3580,6 +3736,7 @@ impl GpuMesh {
             &self.water_bump2,
             &self.water_foam_n,
             &self.water_overlay,
+            &self.water_overlay_n,
             &self.water_caustics,
             &self.water_caustics_nm,
             &self.water_bump3,
@@ -3590,7 +3747,7 @@ impl GpuMesh {
         .map(String::as_str)
         .chain(self.detail.iter().map(|d| d.0.as_str()))
         .chain(self.blend_layers.iter().flatten().map(String::as_str))
-        .chain(self.ff.as_ref().filter(|f| f.kind.reads_noise()).map(|_| forgelight::FORCEFIELD_DISTORTION_TEXTURE))
+        .chain((self.ff.as_ref().is_some_and(|f| f.kind.reads_noise()) || self.swamp).then_some(forgelight::FORCEFIELD_DISTORTION_TEXTURE))
     }
 
     /// Texture de camouflage pour un acteur (minuscules), si ce maillage en reçoit une.
@@ -4080,18 +4237,34 @@ pub struct Target {
     /// scène copiée sans anticrénelage, pour les effets qui déforment ce qu'ils recouvrent (créée au
     /// besoin)
     scene_copy: std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>,
+    /// normales et doses de reflet copiées de même, pour l'eau des marais (créée au besoin)
+    normal_copy: std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>,
+    /// de même, la lumière d'ambiance
+    amb_copy: std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl Target {
     fn scene_copy(&self, device: &wgpu::Device) -> &wgpu::TextureView {
-        let c = self.scene_copy.get_or_init(|| {
+        self.copy_target(device, &self.scene_copy, HDR_FORMAT, "copie de la scène")
+    }
+
+    /// Normales et lumière d'ambiance du fond, copiées pour l'eau des marais.
+    fn bed_copies(&self, device: &wgpu::Device) -> [&wgpu::TextureView; 2] {
+        [
+            self.copy_target(device, &self.normal_copy, NORMAL_FORMAT, "copie des normales"),
+            self.copy_target(device, &self.amb_copy, HDR_FORMAT, "copie de l'ambiance"),
+        ]
+    }
+
+    fn copy_target<'a>(&self, device: &wgpu::Device, slot: &'a std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>, format: wgpu::TextureFormat, label: &str) -> &'a wgpu::TextureView {
+        let c = slot.get_or_init(|| {
             let t = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("copie de la scène"),
+                label: Some(label),
                 size: wgpu::Extent3d { width: self.width, height: self.height, depth_or_array_layers: 1 },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: HDR_FORMAT,
+                format,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             });
@@ -4103,10 +4276,20 @@ impl Target {
 
     /// Copie la scène dessinée jusqu'ici dans `to` (voir [`Self::scene_copy`]).
     fn copy_scene(&self, enc: &mut wgpu::CommandEncoder, to: &wgpu::TextureView) {
-        match &self.msaa {
+        Self::copy_image(enc, self.msaa.as_ref(), &self.post.hdr, to, &self.scene_copy);
+    }
+
+    /// Copie le fond dessiné jusqu'ici (voir [`Self::bed_copies`]).
+    fn copy_bed(&self, enc: &mut wgpu::CommandEncoder, [normal, amb]: [&wgpu::TextureView; 2]) {
+        Self::copy_image(enc, self.msaa_normal.as_ref(), &self.post.normal, normal, &self.normal_copy);
+        Self::copy_image(enc, self.msaa_amb.as_ref(), &self.post.amb, amb, &self.amb_copy);
+    }
+
+    fn copy_image(enc: &mut wgpu::CommandEncoder, msaa: Option<&wgpu::TextureView>, from: &wgpu::Texture, to: &wgpu::TextureView, slot: &std::sync::OnceLock<(wgpu::Texture, wgpu::TextureView)>) {
+        match msaa {
             Some(ms) => {
                 enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("copie de la scène"),
+                    label: Some("copie d'une image de la scène"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                         view: ms,
                         resolve_target: Some(to),
@@ -4118,8 +4301,8 @@ impl Target {
                 });
             }
             None => {
-                if let Some((t, _)) = self.scene_copy.get() {
-                    enc.copy_texture_to_texture(self.post.hdr.as_image_copy(), t.as_image_copy(), t.size());
+                if let Some((t, _)) = slot.get() {
+                    enc.copy_texture_to_texture(from.as_image_copy(), t.as_image_copy(), t.size());
                 }
             }
         }
@@ -4180,6 +4363,8 @@ impl Target {
             resolve_view: resolve.create_view(&Default::default()),
             resolve,
             scene_copy: Default::default(),
+            normal_copy: Default::default(),
+            amb_copy: Default::default(),
         }
     }
 }
@@ -4268,6 +4453,9 @@ pub struct Renderer {
     field_layout: wgpu::BindGroupLayout,
     water_mesh_pipeline: wgpu::RenderPipeline,
     water_decor_pipeline: wgpu::RenderPipeline,
+    /// eau des marais (acteurs, décor) : couleur, ambiance et relief, puis profondeur seule
+    swamp_pipelines: [wgpu::RenderPipeline; 2],
+    swamp_depth_pipelines: [wgpu::RenderPipeline; 2],
     /// décor chargé d'une carte (instances regroupées par modèle)
     decor: Option<GpuDecor>,
     /// flore du sol autour de la caméra (même repère que `decor`, remplacée quand la caméra se
@@ -4750,6 +4938,8 @@ impl Renderer {
             field_layout,
             water_mesh: water_mesh_pipeline,
             water_decor: water_decor_pipeline,
+            swamp: swamp_pipelines,
+            swamp_depth: swamp_depth_pipelines,
             line_depth: line_depth_pipeline,
             line_overlay: line_overlay_pipeline,
             ground: ground_pipeline,
@@ -5205,6 +5395,8 @@ impl Renderer {
             field_layout,
             water_mesh_pipeline,
             water_decor_pipeline,
+            swamp_pipelines,
+            swamp_depth_pipelines,
             decor: None,
             flora: None,
             decor_visible: true,
@@ -5366,7 +5558,7 @@ impl Renderer {
         });
         // champs de force du jeu : même module, plus la profondeur de l'image (groupe 3)
         let ms = samples > 1;
-        // profondeur de l'image, et copie de la scène sous l'eau (réfraction)
+        // profondeur de l'image, copie de la scène sous l'eau (réfraction), relief et ambiance du fond (marais)
         let field_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("champs de force et eau : profondeur, scène"),
             entries: &[
@@ -5390,6 +5582,26 @@ impl Renderer {
                     },
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
             ],
         });
         let field_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5405,8 +5617,9 @@ impl Renderer {
                     .into(),
             ),
         });
-        // `translucent` : champs de force, mélangés (couleur prémultipliée) sans écrire la profondeur
-        let mk_mesh_with = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, translucent: bool| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        // `translucent` : champs de force, mélangés (couleur prémultipliée) sans écrire la profondeur ;
+        // `depth_write` : profondeur écrite
+        let mk_mesh_to = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, translucent: bool, depth_write: bool, targets: &[Option<wgpu::ColorTargetState>]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
             layout: Some(layout),
             vertex: wgpu::VertexState {
@@ -5423,12 +5636,12 @@ impl Renderer {
                 module: shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                targets: &Self::mesh_targets(translucent, fs != "fs_self_lit"),
+                targets,
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
-                depth_write_enabled: !translucent,
+                depth_write_enabled: depth_write,
                 depth_compare: wgpu::CompareFunction::Greater,
                 stencil: Default::default(),
                 bias: Default::default(),
@@ -5443,11 +5656,23 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
+        let mk_mesh_with = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, translucent: bool| {
+            mk_mesh_to(shader, layout, entry, fs, translucent, !translucent, &Self::mesh_targets(translucent, fs != "fs_self_lit"))
+        };
         let mk_mesh = |entry: &str, fs: &str, translucent: bool| mk_mesh_with(shader, &mesh_layout, entry, fs, translucent);
         let field_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_field", true);
         let field_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_field", true);
         let water_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_water", true);
         let water_decor = mk_mesh_with(&field_shader, &field_pl, "vs_static", "fs_water", true);
+        // eau des marais : couleur mélangée au fond, mais ambiance, rugosité et relief à la place des
+        // siens ; sa profondeur, que ce shader lit, est écrite ensuite
+        let swamp_targets = [
+            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL }),
+            Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+            Some(wgpu::ColorTargetState { format: NORMAL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::ALL }),
+        ];
+        let swamp = ["vs_main", "vs_static"].map(|vs| mk_mesh_to(&field_shader, &field_pl, vs, "fs_swamp", true, false, &swamp_targets));
+        let swamp_depth = ["vs_main", "vs_static"].map(|vs| mk_mesh_to(shader, &mesh_layout, vs, "fs_swamp_depth", true, true, &[]));
         let mesh_pipeline = mk_mesh("vs_main", "fs_main", false);
         let decor_pipeline = mk_mesh("vs_static", "fs_main", false);
         let ff_mesh = mk_mesh("vs_main", "fs_self_lit", true);
@@ -5519,7 +5744,7 @@ impl Renderer {
             cache: None,
         });
 
-        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, water_mesh, water_decor, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
+        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, water_mesh, water_decor, swamp, swamp_depth, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
     }
 
     /// Fond de ciel : sans test ni écriture de profondeur, dessiné avant la scène.
@@ -6085,6 +6310,8 @@ impl Renderer {
         self.field_layout = p.field_layout;
         self.water_mesh_pipeline = p.water_mesh;
         self.water_decor_pipeline = p.water_decor;
+        self.swamp_pipelines = p.swamp;
+        self.swamp_depth_pipelines = p.swamp_depth;
         self.line_depth_pipeline = p.line_depth;
         self.line_overlay_pipeline = p.line_overlay;
         self.ground_pipeline = p.ground;
@@ -6345,8 +6572,18 @@ impl Renderer {
             s = bump2.unwrap_or(&self.default_normal);
             c = foam_n.unwrap_or(&self.default_normal);
             ov = algae.unwrap_or(&self.default_camo);
+            // marais : relief des algues et bruit du jeu à la place des rides et des tourbillons, que son
+            // shader ne lit pas
+            let caustics_nm = mesh.water_caustics_nm.as_deref().and_then(flat);
+            let algae_n = mesh.water_overlay_n.as_deref().and_then(flat);
+            let mut swamp = false;
+            if let (true, Some(an), Some(noise)) = (mesh.swamp && foam && foam_n.is_some() && algae.is_some() && caustics_nm.is_some(), algae_n, flat(forgelight::FORCEFIELD_DISTORTION_TEXTURE)) {
+                n = an;
+                s = noise;
+                swamp = true;
+            }
             let [r, g, b] = mesh.water_tint;
-            params[4..12].copy_from_slice(&[r, g, b, 0.0, on(bump1), on(bump2), on(foam_n), flag(algae.is_some() && foam)]);
+            params[4..12].copy_from_slice(&[r, g, b, 0.0, on(bump1), on(bump2), on(foam_n), flag(swamp)]);
             // réglages du jeu (couleur sous l'eau, caustiques, écume) ; caustiques à la place de
             // la décalcomanie
             let caustics = mesh.water_caustics.as_deref().and_then(flat);
@@ -6357,7 +6594,7 @@ impl Renderer {
                 dv = c;
             }
             // relief des caustiques (réfraction) à la place du choix `_DS`
-            if let Some(c) = mesh.water_caustics_nm.as_deref().and_then(flat) {
+            if let Some(c) = caustics_nm {
                 sel = c;
             }
             // eau récente : son troisième relief à la place de celui des bulles. Une texture chargée
@@ -6715,6 +6952,8 @@ impl Renderer {
                     water_bump2: water_slot(m, slot::WATER_BUMP2),
                     water_foam_n: water_slot(m, slot::WATER_FOAM_NORMAL),
                     water_overlay: water_slot(m, slot::WATER_OVERLAY),
+                    water_overlay_n: water_slot(m, slot::WATER_OVERLAY_NM),
+                    swamp: m.is_swamp_water(),
                     water_tint: recent_water_tint(m).unwrap_or_else(|| water_color(m.water_tint)),
                     water_caustics: water_slot(m, slot::WATER_CAUSTICS),
                     water_caustics_nm: water_slot(m, slot::WATER_CAUSTICS_NM),
@@ -7848,6 +8087,8 @@ impl Renderer {
                 .filter(|(_, b)| has_water(&b.asset))
                 .collect();
             let waters = !water_items.is_empty() || !water_batches.is_empty();
+            let has_swamp = |asset: &str| self.models.get(asset).is_some_and(|m| m.meshes.iter().any(|m| m.swamp));
+            let swamps = water_items.iter().any(|it| has_swamp(&it.asset)) || water_batches.iter().any(|(_, b)| has_swamp(&b.asset));
             if fx_draw || shot_draw || fields || waters {
                 drop(pass);
                 let attach = |store| {
@@ -7892,6 +8133,14 @@ impl Renderer {
                     let v = target.scene_copy(&self.device);
                     target.copy_scene(&mut enc, v);
                 }
+                // (et le relief, la dose de reflet et l'ambiance du fond, dont l'eau des marais a besoin)
+                let bed = if swamps {
+                    let v = target.bed_copies(&self.device);
+                    target.copy_bed(&mut enc, v);
+                    v
+                } else {
+                    [target.scene_copy(&self.device); 2]
+                };
                 let depth = (fields || waters).then(|| {
                     self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                         label: Some("champs de force et eau : profondeur, scène"),
@@ -7902,17 +8151,18 @@ impl Renderer {
                                 binding: 1,
                                 resource: wgpu::BindingResource::TextureView(target.scene_copy(&self.device)),
                             },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bed[0]) },
+                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(bed[1]) },
                         ],
                     })
                 });
-                if let Some(depth) = depth.as_ref().filter(|_| waters) {
-                    let mut p = read_depth(&mut enc, "eau");
-                    p.set_pipeline(&self.water_mesh_pipeline);
-                    p.set_bind_group(3, depth, &[]);
-                    for it in water_items {
+                // maillages choisis par `keep`, des acteurs puis du décor, chacun avec son pipeline
+                let draw = |p: &mut wgpu::RenderPass<'static>, items: &[&DrawItem], batches: &[(&GpuDecor, &DecorBatch)], [actor, decor]: [&wgpu::RenderPipeline; 2], keep: &dyn Fn(&GpuMesh) -> bool| {
+                    p.set_pipeline(actor);
+                    for it in items {
                         let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
                         p.set_bind_group(1, &ga.bind, &[]);
-                        for m in model.meshes.iter().filter(|m| m.water) {
+                        for m in model.meshes.iter().filter(|m| keep(m)) {
                             let Some(mat) = self.materials.get(&m.resolve(it).0) else { continue };
                             p.set_bind_group(2, mat, &[]);
                             p.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -7920,11 +8170,11 @@ impl Renderer {
                             p.draw_indexed(0..m.index_count, 0, 0..1);
                         }
                     }
-                    p.set_pipeline(&self.water_decor_pipeline);
-                    for (d, b) in water_batches {
+                    p.set_pipeline(decor);
+                    for (d, b) in batches {
                         let Some(model) = self.models.get(&b.asset) else { continue };
                         p.set_bind_group(1, &d.bind, &[]);
-                        for m in model.meshes.iter().filter(|m| m.water) {
+                        for m in model.meshes.iter().filter(|m| keep(m)) {
                             let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
                             p.set_bind_group(2, mat, &[]);
                             p.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -7932,36 +8182,38 @@ impl Renderer {
                             p.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
                         }
                     }
+                };
+                if let Some(depth) = depth.as_ref().filter(|_| waters) {
+                    let mut p = read_depth(&mut enc, "eau");
+                    p.set_bind_group(3, depth, &[]);
+                    draw(&mut p, &water_items, &water_batches, [&self.water_mesh_pipeline, &self.water_decor_pipeline], &|m| m.water && !m.swamp);
+                    if swamps {
+                        draw(&mut p, &water_items, &water_batches, self.swamp_pipelines.each_ref(), &|m| m.swamp);
+                    }
+                }
+                if swamps {
+                    let mut p = enc
+                        .begin_render_pass(&wgpu::RenderPassDescriptor {
+                            label: Some("eau des marais : profondeur"),
+                            color_attachments: &[],
+                            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                                view: &target.depth,
+                                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                                stencil_ops: None,
+                            }),
+                            timestamp_writes: None,
+                            occlusion_query_set: None,
+                        })
+                        .forget_lifetime();
+                    p.set_bind_group(0, &self.globals_bind, &[]);
+                    draw(&mut p, &water_items, &water_batches, self.swamp_depth_pipelines.each_ref(), &|m| m.swamp);
                 }
                 if let Some(depth) = depth.as_ref().filter(|_| fields) {
                     // (ce que les champs de force déforment, eau comprise)
                     target.copy_scene(&mut enc, target.scene_copy(&self.device));
                     let mut p = read_depth(&mut enc, "champs de force");
-                    p.set_pipeline(&self.field_mesh_pipeline);
                     p.set_bind_group(3, depth, &[]);
-                    for it in field_items {
-                        let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
-                        p.set_bind_group(1, &ga.bind, &[]);
-                        for m in model.meshes.iter().filter(|m| m.field()) {
-                            let Some(mat) = self.materials.get(&m.resolve(it).0) else { continue };
-                            p.set_bind_group(2, mat, &[]);
-                            p.set_vertex_buffer(0, m.vbuf.slice(..));
-                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                            p.draw_indexed(0..m.index_count, 0, 0..1);
-                        }
-                    }
-                    p.set_pipeline(&self.field_decor_pipeline);
-                    for (d, b) in field_batches {
-                        let Some(model) = self.models.get(&b.asset) else { continue };
-                        p.set_bind_group(1, &d.bind, &[]);
-                        for m in model.meshes.iter().filter(|m| m.field()) {
-                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
-                            p.set_bind_group(2, mat, &[]);
-                            p.set_vertex_buffer(0, m.vbuf.slice(..));
-                            p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                            p.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
-                        }
-                    }
+                    draw(&mut p, &field_items, &field_batches, [&self.field_mesh_pipeline, &self.field_decor_pipeline], &|m| m.field());
                 }
                 let copy = fx_copy.then(|| {
                     let v = target.scene_copy(&self.device);

@@ -89,6 +89,8 @@ pub mod slot {
     /// algues, A eau libre (blanc) ou couverte (gris). Même nom, donc même emplacement, pour la
     /// couleur superposée des matériaux `TwoSided` (voir [`super::Mesh::two_sided_overlay`])
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
+    /// `OverlayNM` : relief des algues des marais (`Hossin_Props_Water_Algae_N.dds`)
+    pub const WATER_OVERLAY_NM: u32 = 1_378_333_147;
     /// `AurLookup` : table de couleur des matériaux Auraxium (armures et armes
     /// `AuraxiumCharacter`, garnitures de véhicules `AuraxiumRigid`, `AuraxiumVehicle`… :
     /// `Auraxium_3.dds` TR, `Auraxium_2.dds` NC, `Auraxium_VS.dds`), lue selon le reflet de la vue. Ses réglages sont lus par leur nom
@@ -113,7 +115,8 @@ pub mod slot {
 pub const FORCEFIELD_COLOR: u32 = -1_823_134_255i32 as u32;
 
 /// Texture de la distorsion des champs de force (`ForceFieldDistortion`) : valeur par défaut de
-/// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux.
+/// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux. C'est
+/// aussi le bruit (`Noise`) de l'effet de l'eau `Water2013`, qui place les algues des marais.
 pub const FORCEFIELD_DISTORTION_TEXTURE: &str = "noise.dds";
 static FORCEFIELD_NOISE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| FORCEFIELD_DISTORTION_TEXTURE.to_string());
 
@@ -212,7 +215,12 @@ impl Mesh {
             .chain(self.aur_lookup())
             .chain(self.structure_textures())
             .chain(self.glow_textures().into_iter().flatten())
-            .chain((self.is_hologram() || self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
+            .chain((self.is_hologram() || self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow") || self.is_swamp_water()).then(|| &*FORCEFIELD_NOISE))
+    }
+
+    /// Eau des marais (`SwampWater`, technique `Swamp` de l'effet `Water2013`).
+    pub fn is_swamp_water(&self) -> bool {
+        self.material_definition.eq_ignore_ascii_case("SwampWater")
     }
 
     /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
@@ -256,7 +264,7 @@ impl Mesh {
     /// remplissages (`grey.dds`, couleurs unies).
     pub fn water_textures(&self) -> impl Iterator<Item = &String> {
         let water = self.material_definition.to_ascii_lowercase().contains("water");
-        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_BUMP3, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
+        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_BUMP3, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_OVERLAY_NM, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
             .into_iter()
             .filter(move |_| water)
             .filter_map(|s| self.water_slot(s))

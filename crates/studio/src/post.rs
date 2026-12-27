@@ -28,7 +28,8 @@ use serde::{Deserialize, Serialize};
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Normales du décor, ramenées de [−1, 1] à [0, 1].
-pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
+/// (alpha : dose de reflet de la surface, trop fine pour les 2 bits d'un `Rgb10a2`)
+pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Lumière cachée autour de chaque point (demi-résolution), codée comme [`AO_CODE`].
 const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Occlusion prête à lire (pleine résolution).
@@ -2130,8 +2131,10 @@ pub struct PostTargets {
     pub hdr: wgpu::Texture,
     pub hdr_view: wgpu::TextureView,
     /// lumière d'ambiance de la scène (résolue si anticrénelage), que l'occlusion atténue
+    pub amb: wgpu::Texture,
     pub amb_view: wgpu::TextureView,
     /// normales du décor, pour les reflets d'écran et l'occlusion
+    pub normal: wgpu::Texture,
     pub normal_view: wgpu::TextureView,
     /// scène floutée par la profondeur de champ (occlusion comprise)
     dof_view: wgpu::TextureView,
@@ -2201,8 +2204,10 @@ impl PostTargets {
         let tex = |w: u32, h: u32, format, label| texture(w, h, format, label).create_view(&Default::default());
         let hdr = texture(width, height, HDR_FORMAT, "hdr");
         let hdr_view = hdr.create_view(&Default::default());
-        let amb_view = tex(width, height, HDR_FORMAT, "ambiance");
-        let normal_view = tex(width, height, NORMAL_FORMAT, "normales");
+        let amb = texture(width, height, HDR_FORMAT, "ambiance");
+        let amb_view = amb.create_view(&Default::default());
+        let normal = texture(width, height, NORMAL_FORMAT, "normales");
+        let normal_view = normal.create_view(&Default::default());
         let dof_view = tex(width, height, HDR_FORMAT, "dof");
         let dof_raw_view = tex(width, height, HDR_FORMAT, "dof_raw");
         let ao_size = ((width / 2).max(1), (height / 2).max(1));
@@ -2299,7 +2304,9 @@ impl PostTargets {
         let ldr_binds = [ldr_bind(&ldr_views[0]), ldr_bind(&ldr_views[1])];
         Self {
             hdr,
+            normal,
             hdr_view,
+            amb,
             amb_view,
             normal_view,
             dof_view,

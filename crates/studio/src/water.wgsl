@@ -31,7 +31,7 @@ fn water_refraction(i: VOut, z: f32, d: f32) -> vec2<f32> {
     var off = ((mix(a.ga, b.ga, 9.99) * 2.0 - 1.0) * 3.0 - 0.5) * 0.0002;
     let foam = min(pow(1.0 - clamp(d - k1.x, 0.0, 1.0), k1.y) * 1.5, 1.0) * min(clamp((15.0 - z) / 15.0, 0.0, 1.0) + 0.25, 1.0);
     off *= 1.0 - foam * foam;
-    if (swamp) { off *= 1.0 - water_cover; }
+    // (marais : les algues la réduisent dans `shade`, qui les calcule)
     let f30 = clamp((30.0 - z) / 30.0, 0.0, 1.0);
     let f5 = clamp((5.0 - z) / 5.0, 0.0, 1.0);
     off *= f30 * f30 * (1.0 + 9.0 * f5 * f5);
@@ -41,13 +41,26 @@ fn water_refraction(i: VOut, z: f32, d: f32) -> vec2<f32> {
     return off / l * sin(l * 1.5707963) * (2.0 * length(res) / 16.0);
 }
 
-fn water_color(i: VOut) -> vec4<f32> {
+// relief (ramené à [0, 1]) et dose de reflet du fond : copie de l'image des normales, faite avant l'eau
+@group(3) @binding(2) var t_fbed: texture_2d<f32>;
+// sa lumière d'ambiance, copiée de même
+@group(3) @binding(3) var t_famb: texture_2d<f32>;
+
+// Fond vu à travers ce pixel (`water_ground` ; le ciel : très loin, l'eau y est opaque). Rend la
+// distance de la surface et la hauteur d'eau.
+fn water_depth(i: VOut) -> vec2<f32> {
     let z = distance(g.cam_pos.xyz, i.wpos);
-    // fond vu à travers ce pixel (le ciel : très loin, l'eau y est opaque)
     let dist = ff_scene_dist(i.clip.xy, i.wpos, z);
     let ground = g.cam_pos.xyz + (i.wpos - g.cam_pos.xyz) * (dist / max(z, 1e-4));
     let d = max(i.wpos.y - ground.y, 0.0);
     water_ground = vec4<f32>(ground, d);
+    return vec2<f32>(z, d);
+}
+
+fn water_color(i: VOut) -> vec4<f32> {
+    let zd = water_depth(i);
+    let z = zd.x;
+    let d = zd.y;
     let c = shade(i);
     let a = clamp(8.0 * d, 0.0, 1.0) * min(0.75 + 0.01 * d + water_cover, 1.0);
     // réfraction : le décor vu à travers est relu décalé (sur la copie de la scène) ; le mélange
@@ -182,6 +195,32 @@ fn recent_water(i: VOut) -> vec4<f32> {
     // mélange : la part du fond déjà dessiné, l'écart de teinte ajouté à part
     let left = luma(keep);
     return vec4<f32>(c - behind * left, 1.0 - left);
+}
+
+// Eau des marais : elle remplace le fond (couleur, ambiance, rugosité pour les reflets d'écran, relief),
+// sauf sa dose de reflet, et s'efface sur les 12 premiers centimètres. Ce qui se voit du fond à travers
+// est mélangé à sa couleur avant l'éclairage (voir `shade`).
+@fragment
+fn fs_swamp(i: VOut) -> MeshOut {
+    let bed = textureLoad(t_fbed, vec2<i32>(i.clip.xy), 0);
+    var n = bed.xyz * 2.0 - 1.0;
+    // (rien de dessiné derrière : normale nulle)
+    n = select(vec3<f32>(0.0, 1.0, 0.0), n, dot(n, n) > 0.1);
+    water_bed = vec4<f32>(normalize(n), clamp(bed.w, 0.0, 1.0));
+    let zd = water_depth(i);
+    let edge = clamp(8.0 * zd.y, 0.0, 1.0);
+    // lumière du fond, débarrassée de la brume qui le sépare de l'œil (au plus 60 m sous la surface)
+    let ray = water_ground.xyz - i.wpos;
+    let p = i.wpos + ray * min(1.0, 60.0 / max(length(ray), 1e-3));
+    let air = apply_fog_shadowed(sun_shafts(vec3<f32>(0.0), p, i.clip.xy), p);
+    let k = 1.0 / (max(shafts_keep(p) * fog_keep(p), 0.02) * max(g.quality.y, 1e-3));
+    water_behind = max(textureLoad(t_fscene, vec2<i32>(i.clip.xy), 0).rgb - air, vec3<f32>(0.0)) * k;
+    water_shift = screen_shift(i.clip, water_refraction(i, zd.x, zd.y)) * k;
+    let c = shade(i);
+    if (edge <= 0.0) { discard; }
+    let amb = textureLoad(t_famb, vec2<i32>(i.clip.xy), 0);
+    let m = normalize(mix(water_bed.xyz, shade_n, edge) + vec3<f32>(0.0, 1e-4, 0.0));
+    return MeshOut(vec4<f32>(c.rgb * edge, edge), mix(amb, vec4<f32>(shade_amb, shade_rough), edge), vec4<f32>(m * 0.5 + 0.5, bed.w));
 }
 
 // eau : translucide, sans ambiance à occulter (voir `SceneOut`) ; elle estompe celle du fond
