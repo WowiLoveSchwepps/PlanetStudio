@@ -55,7 +55,8 @@ impl Loader {
         self.busy.load(Ordering::Relaxed) > 0
     }
 
-    pub fn open_game(&self, root: PathBuf) {
+    /// `recent` : jeu installé plus récent, dont on reprend les cartes et les textures des bâtiments.
+    pub fn open_game(&self, root: PathBuf, recent: Option<PathBuf>) {
         let tx = self.tx.clone();
         let progress = self.progress.clone();
         let total = self.total.clone();
@@ -65,6 +66,10 @@ impl Loader {
         std::thread::spawn(move || {
             let r = (|| -> anyhow::Result<GameData> {
                 let mut gd = GameData::open(&root)?;
+                // (un second dossier illisible n'empêche pas d'ouvrir le premier)
+                if let Err(e) = gd.set_recent(recent.as_deref()) {
+                    eprintln!("jeu récent : {e:#}");
+                }
                 total.store(gd.index.len(), Ordering::Relaxed);
                 progress.store(0, Ordering::Relaxed);
                 gd.load_namelist(&forgelight::default_namelist_path(), &progress)?;

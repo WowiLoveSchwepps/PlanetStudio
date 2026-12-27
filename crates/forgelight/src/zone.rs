@@ -1,4 +1,4 @@
-//! Cartes (`.zone`, version 1 de PlanetSide 2) : objets du décor placés par le jeu.
+//! Cartes (`.zone`, versions 1 et 2 de PlanetSide 2) : objets du décor placés par le jeu.
 //!
 //! En-tête : `ZONE`, version (u32), puis six offsets absolus (écosystèmes, flore, murs
 //! invisibles, objets, lumières, inconnu), puis la grille du terrain : quads par tuile, taille
@@ -10,6 +10,11 @@
 //! position (4 × f32, w = 1), rotation (4 × f32, radians : x = lacet autour de Y, y = tangage
 //! autour de X, z = roulis autour de Z), échelle (4 × f32), identifiant (u32), « pas d'ombre »
 //! (u8) et multiplicateur de LOD (f32).
+//!
+//! Version 2 (jeu de 2026) : un octet de plus par instance, après « pas d'ombre » (58 octets). Il ne
+//! vaut 1 que sur quelques bassins d'eau et rochers d'Oshur ; son rôle est inconnu, il est ignoré.
+//! Tout le reste est identique : relu sur les huit cartes de cette version, la section des objets
+//! finit à chaque fois exactement où commence celle des lumières.
 
 use anyhow::{bail, Context, Result};
 use glam::{Mat4, Quat, Vec3};
@@ -317,7 +322,7 @@ impl Zone {
             bail!("signature ZONE absente");
         }
         let version = r.u32()?;
-        if version != 1 {
+        if !(1..=2).contains(&version) {
             bail!("version de zone {version} non gérée");
         }
         let ecos_off = r.u32()? as usize;
@@ -370,7 +375,13 @@ impl Zone {
                     rotation: Vec3::new(q[0], q[1], q[2]),
                     scale: Vec3::new(s[0], s[1], s[2]),
                     id: r.u32()?,
-                    no_shadow: r.u8()? != 0,
+                    no_shadow: {
+                        let no_shadow = r.u8()? != 0;
+                        if version >= 2 {
+                            r.u8()?;
+                        }
+                        no_shadow
+                    },
                     lod_mul: r.f32()?,
                 });
             }
@@ -483,6 +494,50 @@ pub const KNOWN_ZONES: &[&str] = &["Indar", "Amerish", "Esamir", "Hossin", "VR",
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Carte minimale : un acteur, deux instances, sans flore ni lumières.
+    fn tiny_zone(version: u32) -> Vec<u8> {
+        let mut d = b"ZONE".to_vec();
+        let u = |d: &mut Vec<u8>, v: u32| d.extend(v.to_le_bytes());
+        u(&mut d, version);
+        let size = if version == 1 { 57 } else { 58 };
+        let objects = 64 + 4 + 4;
+        let lights = objects + 4 + 6 + 8 + 2 * size;
+        for o in [64, 68, 68, objects, lights, lights + 4] {
+            u(&mut d, o);
+        }
+        d.resize(64 + 8, 0);
+        u(&mut d, 1);
+        d.extend(b"a.adr\0");
+        d.extend(500f32.to_le_bytes());
+        u(&mut d, 2);
+        for k in 0..2u32 {
+            for v in [k as f32, 2.0, 3.0, 1.0, 0.5, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0] {
+                d.extend(v.to_le_bytes());
+            }
+            u(&mut d, 70 + k);
+            d.push(k as u8);
+            if version > 1 {
+                d.push(1);
+            }
+            d.extend(0.25f32.to_le_bytes());
+        }
+        u(&mut d, 0);
+        d
+    }
+
+    /// Les versions 1 (2019) et 2 (2026) donnent les mêmes objets ; une version inconnue est refusée.
+    #[test]
+    fn reads_both_versions() {
+        for v in [1, 2] {
+            let z = Zone::parse(&tiny_zone(v)).unwrap();
+            let i = &z.objects[0].instances;
+            assert_eq!((z.header.version, z.instance_count()), (v, 2));
+            assert_eq!((i[1].position.x, i[1].id, i[1].no_shadow, i[1].lod_mul), (1.0, 71, true, 0.25));
+            assert!(!i[0].no_shadow);
+        }
+        assert!(Zone::parse(&tiny_zone(3)).is_err());
+    }
 
     /// Les conversions pixel ↔ monde de la vue d'ensemble sont inverses l'une de l'autre, et
     /// le nord de l'image (v = 0) est au x maximal.

@@ -33,7 +33,7 @@ Pour un gros plan, `--zoom 4 --aim 0.35` rapproche la caméra et monte la visée
 Qualité : `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,
 `--flora-quality basse|haute`, `--water-quality basse|haute`, `--terrain-quality basse|moyenne|haute|ultra`,
 `--shadow-quality off|low|medium|high|ultra`, `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`,
-`--ao 0.8`, `--ao-size 0.1`, `--no-bloom` et `--no-ao` (capture : « Équilibré » sans
+`--ao 0.8`, `--ao-size 0.1`, `--no-bloom`, `--no-ao` et `--no-ssr` (capture : « Équilibré » sans
 suréchantillonnage par défaut), `--texture-sharpness 0.5` et `--no-bicubic`.
 Post-traitement : `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
 `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (ou
@@ -54,8 +54,9 @@ ou un nom comme `Decal_AGONcyan_128`) pose une décalcomanie, avec `--decal-opac
 `--tread 0.5` fait défiler les chenilles des véhicules comme s'ils avaient avancé de 0,5 m.
 `--decor Indar:139,-2376,250` charge le décor d'une carte autour du point (x, z) du jeu, dans un
 rayon de 250 m. `--no-flora` retire la végétation, `--no-terrain` le terrain, `--decor-ground 218.9`
-impose la hauteur du sol
-et `--decor-shadow 300` la zone ombrée. `--sky-hour 21` choisit le ciel de la carte (heure de 0 à
+impose la hauteur du sol, `--recent DOSSIER` prend les cartes du jeu actuel, `--old-map` garde celle de 2019
+et `--decor-shadow 300` la zone aux ombres précises (`--decor-shadow-far 0` retire les ombres
+lointaines). `--sky-hour 21` choisit le ciel de la carte (heure de 0 à
 24) et `--no-sky` le retire. Sans option `--sun*`, le soleil et l'ambiance suivent aussi cette
 heure. `--no-fog` retire le brouillard et `--fog-density 2` le double ; `--no-sky-light` garde
 l'ambiance de `--ambiance` au lieu de celle du ciel ; `--indar-perso` (après `--look`) applique
@@ -113,7 +114,7 @@ cargo run --release -p flcli -- fbx Dancing.fbx
 ```
 crates/forgelight   bibliothèque de lecture des formats du jeu
   pack.rs           archives .pack2 (index CRC64, zlib)
-  namelist.rs       reconstruction des noms de fichiers (et noms devinés des acteurs non cités)
+  namelist.rs       reconstruction des noms de fichiers (cités, lus dans les sons et effets, construits, devinés)
   dme.rs            modèles DMOD v4 et matériaux DMAT (taille d'index : le bit de poids fort est un drapeau)
   materials.rs      materials_3.xml (dispositions des sommets)
   model.rs          décodage des sommets, poids et os
@@ -228,6 +229,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   - `_N` est au format DXT5nm : X dans A, Y dans G (R copie G, B est un masque). La convention est
     celle d'OpenGL (Y vers le haut de l'image), vérifiée par le rotationnel de la carte. Les
     sommets des personnages n'ont pas de normale mais une tangente (+u) et une binormale (−v) ;
+    la normale est leur produit, dans le sens donné par le W de la tangente (textures en miroir) ;
     `flcli info` affiche cette orientation.
   - `_S` : R métal, G brillance (rugosité = 1 − G), B émissif, A occlusion des reflets. Le B est
     certain (il allume exactement les LED et emblèmes). G est une brillance et non une rugosité :
@@ -238,6 +240,20 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     paramètre flottant `-560293637` du matériau (`forgelight::slot::DETAIL_REPEAT`) : 40 sur les
     tenues et les véhicules, 6 sur un petit objet de décor. Sans lui, un seul motif couvre tout
     le corps et dessine de grandes taches.
+  - Salles et mobilier (`BumpRigid`, shader `bump` du jeu, désassemblé) : même principe sur UV0,
+    mais la cubemap est à l'emplacement `-1856785929` et la dose dans le paramètre `0x5bd277a0`
+    (0,6 dans les salles ; `Mesh::bump_detail`). Le relief s'ajoute à la normale (× dose / 2) et la
+    rugosité devient √(A² + (R² × dose / 4)²). C'est le grain des dalles.
+  - Un relief ou un `_S` est une donnée, pas une couleur, quel que soit son nom : dans près de
+    480 cas, un maillage y met une texture au nom ordinaire (`norm.dds`, `glass.dds`, `grey.dds`…), que le
+    studio charge en sRGB. Le shader les ramène alors à leurs valeurs brutes (`raw_value`, drapeaux
+    y et z de `motion`) ; sinon, le 126 d'un relief plat penchait la normale de 35°. Le `_S` n'est
+    corrigé que sur le décor. Le shader `Lava` (veines des rochers corrompus d'Esamir) en est exclu :
+    il range autre chose dans ces emplacements, et le studio ne le reproduit pas.
+  - Matériaux `TwoSided` (caillebotis, marquages des pistes : 58 modèles) : découpés là où l'alpha de
+    la couleur est sous 0,5, sans relief de détail par défaut, avec une texture `Overlay` superposée
+    partout sur UV1 (`Mesh::two_sided_overlay`). Sans la découpe, 43 d'entre eux montraient des
+    plaques pleines à la place des grilles.
   - **Armures Auraxium** (matériaux `AuraxiumCharacter` et `AuraxiumCharacterRigid`, technique
     `AuraxiumOpaque` de `Character.efb`, d'après son désassemblage, dans sa version haute qualité :
     celle des personnages avec relief de détail, n° 8 et 11 de l'effet ; la version basse, n° 7 et
@@ -327,19 +343,26 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   des bords doux. Contre l'« acné » d'ombre : biais de profondeur à la passe d'ombre, et décalage
   de 1,5 texel le long de la normale géométrique tournée vers le soleil. Le sol est un carré de
   200 m à la hauteur de la grille (y = 0), dessiné en noir avec pour alpha l'ombre reçue.
-  Avec un décor, une seconde couche de la carte (tableau de 2) reçoit le décor seul, cadrée sur
-  sa zone large ; les personnages gardent leur couche cadrée serrée (ombre nette). Le décor
+  Avec un décor, une seconde couche de la carte (tableau de 3) reçoit le décor seul, cadrée sur
+  sa zone large ; les personnages gardent leur couche cadrée serrée (ombre nette). Une troisième
+  couvre le décor jusqu'à 1 500 m (texels de l'ordre du mètre) et prend le relais, en fondu, au
+  bord de la seconde : montagnes et ponts portent leur ombre au loin, et la brume y est coupée. Le
+  décor étant fixe, elle n'est redessinée que si le soleil, le décor ou sa zone (calée sur une
+  grille de 64 m) change. Le terrain lointain (`.cnk3`) y projette aussi son ombre. Le décor
   multiplie sa couleur par `1 − opacité × (1 − ombre perso) × soleil non masqué par le décor`.
-- **Cartes (`.zone`, version 1)** : `ZONE`, version, six offsets absolus (écosystèmes, flore, murs
+- **Cartes (`.zone`, versions 1 et 2)** : `ZONE`, version, six offsets absolus (écosystèmes, flore, murs
   invisibles, objets, lumières, inconnu), puis la grille du terrain (tuiles de 64 m ; Indar,
   Amerish, Esamir et Hossin font 128 × 128 tuiles, soit 8 192 m de côté). La section objets donne,
   par acteur (`.adr`), sa distance d'affichage puis ses instances de 57 octets : position,
   rotation et échelle (4 × f32 chacune), identifiant (u32), « pas d'ombre » (u8) et
-  multiplicateur de LOD (f32). La rotation est en radians, x = lacet (autour de Y), y = tangage,
+  multiplicateur de LOD (f32). La version 2 (presque toutes les cartes de 2026) n'ajoute qu'un
+  octet, avant ce multiplicateur : 58 octets par instance. Il vaut 1 sur quelques bassins et des
+  rochers d'Oshur ; son rôle est inconnu et il est ignoré. La rotation est en radians, x = lacet (autour de Y), y = tangage,
   z = roulis, composée comme `D3DXMatrixRotationYawPitchRoll` (Ry · Rx · Rz) ; les bâtiments
   faits de plusieurs pièces s'assemblent bien ainsi. La lecture tombe exactement sur l'offset des
   lumières pour toutes les cartes. Les noms des cartes ne sont dans aucun autre fichier : ils sont
-  essayés directement (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload).
+  essayés directement (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload ; et dans le jeu de
+  2026 Oshur, Nexus, Sanctuary, OutfitWars).
   La section lumières donne un nombre (u32), puis pour chacune : nom et nom de teinte (chaînes :
   `PointLight_…`, `White`, `WarmLight`, `Orange`, `blue_ampstationlegs`, `WarpGateBlue`…), type
   (u16 : 1 ponctuelle, 2 projecteur), 3 octets à 0, position et rotation (4 f32 chacune, rotation
@@ -366,11 +389,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   textures enneigées d'Esamir (variante d'alias « Default1 », sans doute un reste d'Auraxmas :
   il existe un `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Hors d'Esamir, une couleur `Esamir_*` dont
   le relief appartient à une autre famille est remplacée par la couleur assortie au relief
-  (`FacilityBioLab_Dirt_C`, `MutatedTrees_Bark_C`), et une texture `Esamir_*` qui a une
-  variante `_NoSnow` prend celle-ci (lierre). Les feuilles des grands arbres
-  (`Flora_TallTree_01`) n'ont pas de couleur propre : la forme est le canal B de
-  `TallTree_Leaves_S` et la couleur vient des teintes du `.adr` (violet, jaune). Le studio compose
-  donc `TallTree_Leaves_C.dds` (`MASKED_FOLIAGE`) ; les nuances sont une approximation. Les
+  (`FacilityBioLab_Dirt_C`, `MutatedTrees_Bark_C`, et `TallTree_Leaves_C` pour les feuilles des
+  grands arbres `Flora_TallTree_01`, dont le modèle de 2019 cite les branches enneigées d'Esamir),
+  et une texture `Esamir_*` qui a une variante `_NoSnow` prend celle-ci (lierre). Les
   maillages `Invisible` ou `OcclusionModel` (volumes de collision, qui faisaient des plaques
   grises sous les arbres mutants) et `Designer` sans texture ou peints de la couleur de
   remplissage `medium_slate_blue.dds` (occluders des bâtiments de cour
@@ -378,11 +399,16 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   lavande) ne sont pas dessinés.
 - **Ciel (`sky_<carte>.xml`)** : absent de la namelist, retrouvé par son nom. La section `<Dome>`
   liste par heure la texture du dôme (`sky_Indar_Dome_1200.tga`…, 128 × 256, équirectangulaire :
-  zénith en haut, horizon au milieu). Hossin et VR reprennent les dômes d'Indar ;
-  Esamir a les siens. Sans fichier (quickload), le ciel d'Indar sert de repli.
-  **Amerish** : la table des terrains (`ObjectTerrainData`) cite `sky_amerish.xml`, un ancien
-  ciel (dômes d'Indar, brouillard gris-blanc dense, étalonnage neutre) qui délavait tout le
-  décor. Le jeu live affiche en fait un ciel de `data_x64_0.pack2` au nom inconnu (hash
+  zénith en haut, horizon au milieu). VR reprend les dômes d'Indar ; Esamir et Hossin ont les leurs.
+  Sans fichier (quickload), le ciel d'Indar sert de repli.
+  **Hossin** : `sky_hossin.xml` n'est qu'un brouillon en 2019, mais le vrai ciel du jeu de 2026. Quand
+  le jeu actuel est ouvert, le studio l'y lit (`RECENT_SKIES`), avec son propre brouillard : il met le
+  soleil à moins de 1° de sa place sur cinq captures, de 17,8 h à 20,1 h. Sans lui, Hossin garde le
+  ciel sans nom utilisé avant (hash `0x846A5E589613E65F`), plus vert et plus brumeux.
+  **Amerish** : de même, le jeu de 2026 affiche son `sky_amerish.xml`, refait depuis 2019. Le studio le
+  prend quand le jeu actuel est ouvert, sans décalage d'heure. Ce qui suit ne vaut que sans lui : en
+  2019, ce même nom désigne un ancien ciel (dômes d'Indar, brouillard gris-blanc dense, étalonnage
+  neutre) qui délavait tout le décor. Le jeu affichait en fait un ciel de `data_x64_0.pack2` au nom inconnu (hash
   `0x3490E7B6CF249CF5`, identique à `sky_searhus.xml`) : dômes `sky_amerish_dome_*`, lune et
   étoiles de `amerish_starfield.xml`, tables `amerish_colorkey_*` (sarcelle la nuit, rouge
   écrasé), pas de brouillard le jour et un voile léger (1 575 m, 0,25). Les captures de nuit
@@ -411,7 +437,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   valeurs sont interpolées entre les heures (le cap par le plus court chemin).
   Le brouillard suit le shader `fog` du jeu, désassemblé pour PlanetSideLocal : sa couleur vient
   d'une sonde du ciel (dôme, relief `<Probe>`, brume elle-même, voir `environment::from_sky`) et
-  du soleil diffusé. Ce shader ne lit ni `Range` ni le voile `<Haze>` de `<Post>` : le studio ne
+  du soleil diffusé. Une seconde sonde éclaire la scène (diffus et reflets) : la même brume, mais avec
+  25 % seulement du soleil diffusé (`HAZE_LIGHT_SUN`), sinon les ombres de l'aube et les salles
+  sortent trop claires et trop roses par rapport aux captures ; les cartes qui ne suivent pas
+  l'exposition du jeu (plus bas) s'y passent de brume. Les deux sont les couches d'une même texture. Ce shader ne lit ni `Range` ni le voile `<Haze>` de `<Post>` : le studio ne
   s'en sert plus.
   La section `<Post>` donne l'exposition et l'étalonnage, que le studio applique avec « Étalonnage
   du jeu » (post-traitement) :
@@ -423,14 +452,35 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     `0,5 + 0,5 x / (1 + |x|^p)^(1/p)`, avec p = 3 dans les ombres et 4,5 dans les lumières. La
     teinte est gardée ; au-dessus du gris, les couleurs chaudes glissent vers le jaune, puis
     vers le blanc avec x². Le point blanc fait donc office d'exposition : bas la nuit, il
-    éclaircit l'image.
+    éclaircit l'image. C'est la règle des cartes qui n'ont pas été comparées au jeu actuel ; pour
+    Indar, Esamir et Hossin, voir « Exposition du jeu » plus bas.
   - `<ColorGrading>` : tables `colorkey` par heure (RGB, 256 × 16 : x = tranche de bleu × 16 +
     rouge, y = vert), mêlées entre deux clés. Sur Indar, `colorkey_mildcontrast.tga` de 8 h à
     19 h 30 (courbe en S légère : −0,04 dans les ombres, +0,02 dans les lumières) et
     `colorkey_identity.tga` la nuit ; Amerish, Esamir, Hossin et Nexus ont leurs tables
     d'aube, de midi, de coucher et de nuit. Lues en trilinéaire sur l'image encodée sRGB.
+    Une exception, mesurée : sur Esamir, le fichier de 2026 écrit la table de nuit à 22 h, mais huit
+    captures du jeu entre 20 h 28 et 21 h 42 la montrent monter plus lentement : environ un tiers par
+    heure depuis 20 h au lieu de la moitié, dans les ombres comme dans les clairs. Leur heure est
+    calée sur le soleil et la planète dans deux d'entre elles, et suit l'heure d'envoi pour les
+    autres. Le studio la fait donc jouer en entier à 23 h (`ESAMIR_NIGHT`) ; suivre le fichier
+    donnait des soirs trop bleus. La cause n'est pas connue, et aucune capture ne montre la suite :
+    23 h prolonge simplement la montée mesurée.
 
-  Le bloom, l'occlusion et les reflets de l'objectif (`<Lens>`) de cette section ne sont pas lus.
+  Les reflets de l'objectif (`<Lens>`) de cette section ne sont pas lus.
+  La force du halo (`<Bloom Strength>`) l'est : 0,05 à 0,15 sur Indar selon l'heure. Avec
+  l'étalonnage du jeu et un ciel de carte, le bloom suit alors le jeu (`tonemap` de 2026) : l'image
+  entière floutée, sans seuil, mêlée à la nette à cette force, et la nette réduite d'autant là où
+  elle est claire. Le shader `bloom` décale aussi le rouge du halo vers le centre et le bleu vers les
+  bords. La portée du halo et ce décalage sont calés sur des captures d'Esamir. Le réglage
+  « Bloom » multiplie la force (1 = comme le jeu) ; le joueur peut couper cet effet dans le jeu.
+  Les lampes peintes du décor (canal B de `_S`) suivent `globalLight` : couleur × 2^(8 B − 4), un
+  gain, puis, depuis 2019, un plafond sur le canal le plus fort (`g_emissiveCorrectionScale` et
+  `Limit`). La couleur est celle de la surface finie, motifs superposés et crasse compris : un métal
+  sale, peint d'une dose moyenne, ne luit presque pas. Avec la couleur de `_C` seule, comme pour les
+  LED des personnages, le métal des pistes d'atterrissage sortait presque deux fois trop clair. Le
+  programme du jeu fixe le gain et le plafond : 26 à l'aube (`SCENERY_EMISSIVE`, variable avec
+  l'heure, voir « Deux facteurs » plus bas) et 24, calés sur des captures.
   La saleté de l'objectif de `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise` : disques flous
   et granuleux, éclairés par le bloom) est reproduite par le réglage « Saleté de l'objectif »
   du post-traitement, avec les valeurs d'Indar (les mêmes sur tous les continents, à l'intensité
@@ -447,35 +497,104 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   d'Amerish et d'Esamir. C'est cet alpha qui assombrit la nuit et qui met Esamir et Nexus
   (`EvComp` de 5,5 et 4,3 IL à 13 h, pour un alpha bas) à la même échelle que les autres cartes.
   Le tout s'applique au dôme, à son horizon (brouillard, voile), à ses reflets et à la lumière
-  ambiante du ciel, relativement à un midi d'Indar inchangé (×1,23 : 0,9 IL sous l'`EvComp`, calé
+  ambiante du ciel, relativement à un midi d'Indar inchangé (×1,62 : 0,5 IL sous l'`EvComp`, calé
   sur des captures du jeu). Le jeu fond les dômes l'un dans l'autre, alpha compris ; le studio
   aussi.
+  **Indar** : le studio assemble deux ciels du jeu. `Sky.xml` (`data_x64_0.pack2`, hash
+  `0x2DC4719947363E85`) donne la nébuleuse, la sonde et l'absence de `<Lens>` ;
+  `sky_indar_oceans.xml` donne le soleil, l'exposition, le dôme, la brume et les nuages
+  (`LIVE_DAY`), avec l'étalonnage des canyons, comme dans le fichier du client de 2026. Comparé
+  à des captures du jeu live entre 4,9 h et 9 h, puis à une seule vers 19,75 h ; midi, le coucher et la
+  nuit ne l'ont pas été.
+  La direction du soleil et des astres va d'une clé à l'autre par l'arc le plus court, à vitesse
+  constante : cap et hauteur interpolés séparément mettaient le soleil 5° trop bas à 9 h. Le
+  disque du soleil est blanc, et les nuages le cachent, en entier ou en partie, comme sur une vidéo du
+  jeu.
+  **Exposition du jeu** (`follows_exposure` : Indar, et Amerish, Esamir et Hossin quand leur ciel vient
+  du jeu actuel). `WhitePoint`, `EvComp` et la `Brightness` du soleil se lisent comme des indices de pose (en
+  IL), pas comme des facteurs : un point blanc plus haut de 1 assombrit l'image de moitié. Trois
+  nombres suffisent, les mêmes pour toutes les cartes et toutes les heures :
+  - une lumière de luminosité L sort à l'écran à 2^(L + 7,1 − `WhitePoint`) (`SCREEN_EV`) : le dôme, avec
+    L = 16 a − 8 + `EvComp`, la lumière ambiante, la nappe haute des nuages (stratus) ;
+  - le soleil à 0,55 × 2^(`Brightness` − `WhitePoint`) (`SUN_LIGHT`), sur les surfaces et dans l'air ;
+  - la lumière du ciel compte pour 0,3 dans la brume (`FOG_SKY`), sinon celle-ci reste claire à l'ombre
+    et les rayons du soleil s'y perdent.
+
+  Cette part de 0,3 vaut aussi quand la brume se reflète dans sa propre sonde (`fog_in_probe`) : à 1,
+  la brume blanche et presque opaque d'Hossin la nuit s'éclairait elle-même et sortait deux fois trop
+  claire. Et la brume voile le ciel qui éclaire les ombres : sans elle, celles du couchant d'Esamir
+  sortaient trois fois trop claires et trop bleues.
+
+  Les trois sont réglés sur 41 captures d'Indar et d'Esamir, pas lus dans le jeu. Ils remplacent une
+  dizaine de corrections trouvées à l'œil, par carte et par heure, avec une erreur presque égale sur
+  ces captures : c'est la simplicité qui y gagne. La preuve vient d'Hossin, où ces trois nombres n'ont
+  pas été réglés : sur 16 captures, de 17,8 h à la nuit, l'écart moyen avec le jeu passe (sur 255) de 25
+  à 7 dans la moitié basse de l'image et de 37 à 13 dans la moitié haute, le nouveau ciel compris. Une
+  vue d'Indar en fin d'après-midi (19,75 h), hors réglage de ces trois nombres elle aussi, passe de 18 à
+  11 et de 44 à 13 ; le couchant d'Esamir (13 captures), de 15 à 13 et de 23 à 12. Restent faux : le sol
+  d'Esamir en journée, un peu trop sombre (écart de 9 avant, 10 maintenant).
+  Amerish est venu ensuite, sans toucher à ces trois nombres : sur 20 captures, de l'aube à midi,
+  l'écart moyen du ciel avec le jeu passe de 45 à 10, le nouveau ciel compris.
+  Midi n'est vérifié que sur Esamir et Amerish. Les autres cartes gardent l'ancienne règle tant
+  qu'aucune capture récente ne les montre.
+  **Nuages à cette exposition** : le shader `Cloud` divise la part de brume du nuage par
+  W = 2^(`WhitePoint` − 7,1) une fois de plus que le reste (`cloud_haze_gain`). La nuit, où W descend
+  vers 0,12 à 0,16, c'est cette part qui fait le voile clair autour de la lune. La lumière propre du
+  nuage suit la loi du soleil, et l'ombre du terrain n'y retire rien. Sa couleur (`Color`) est adoucie
+  (puissance 1/2,2, `cloud_tint`). Les nuages couvrent le ciel derrière eux, sauf sur Indar, où ils s'y
+  ajoutent (`cloud_cover`). Là où ils le couvrent, la division n'assombrit pas leur brume le jour et le
+  soleil ne les éclaire pas au-delà de 1 : à midi sur Esamir, ils sortaient sinon deux fois trop
+  contrastés. Ces deux différences sont mesurées sur les captures, pas lues dans les shaders.
+  **La sonde** a sa propre exposition : la nuit, les ciels de 2026 d'Amerish et d'Indar donnent au dôme
+  un `ProbeEvComp`, que `SkyDome` prend à la place d'`EvComp` pour le ciel qui éclaire la scène, la
+  brume et les nuages (`probe_exposure`). Le studio garde celui d'Indar dans la table `LIVE_PROBE_EV`,
+  car il lit son ciel dans le jeu de 2019. Deux captures d'Indar la nuit, qui n'ont servi à aucun
+  réglage, confirment l'ensemble : la lune est blanche, le ciel et son voile de 5 à 30 % trop clairs.
+  L'heure d'une capture se lit à la hauteur du soleil ou au dessin des ombres : à l'aube, huit
+  minutes d'erreur changent la lumière de 20 %.
+  L'ombre du décor ne retire qu'une part du soleil : 2 × `Opacity` (`<Shadows>` du ciel, shader
+  `ShadowProjector` du jeu), soit 60 % à 4 h et 95 % en journée sur Indar. Ces valeurs n'existent
+  que dans le jeu de 2026 : la table `LIVE_SHADOWS` les reprend pour Indar, Esamir et Hossin (Amerish
+  les lit dans son ciel de 2026) ; les autres cartes gardent une ombre pleine. Comme dans le jeu, un soleil rasant ou la lune éclaire
+  donc un peu l'intérieur des bâtiments. L'ombre des personnages n'est pas concernée.
+  Avec un ciel de carte, la lumière ne descend pas sous 5° (`MIN_LIGHT_ELEVATION`), alors que le
+  disque continue jusqu'à l'horizon : mesuré sur la longueur d'une ombre, dans une seule capture.
   `<Includes>` cite deux fichiers partagés entre cartes (Hossin, Oshur, le tutoriel et la VR
-  reprennent les étoiles d'Indar ; Amerish, Esamir, Koltyr et Nexus ont les leurs) :
+  reprennent les étoiles d'Indar ; Esamir, Koltyr et Nexus ont les leurs, Amerish aussi en 2019 seulement) :
   - `<carte>_starfield.xml`, `<Satellites>` : chaque astre est un carré texturé (case `UVs` d'un
     atlas comme `esamir_planets.dds`) dans la direction `Orientation` (`Yaw` = cap, `Pitch` =
     hauteur, même repère que le soleil), de largeur `Size` en tangente de l'angle (0,075 pour le
-    soleil, 0,65 à 0,85 pour la grosse planète), teinté par `Color` × `Brightness` (ramenée à 12
-    = couleur telle quelle). `<Sun/>` marque le soleil ; `Depth` donne l'ordre de dessin. Les
-    fonds d'étoiles (`indar_starfield01.dds`, `Size` 3, texture répétée 8 fois) sont ajoutés au
-    ciel, avec une luminosité au carré pour qu'ils s'éteignent le jour (le jeu les noie dans
-    l'exposition du ciel clair, que le studio ne reproduit pas). Les planètes aussi s'ajoutent
-    au ciel : la lumière de l'atmosphère est devant elles, si bien qu'en plein jour elles sont
-    pâles et jamais plus sombres que le ciel (la grosse planète d'Indar, basse sur l'horizon toute
-    la journée, faisait sinon un dôme noir). Elles ne cachent le fond qu'à la tombée de la nuit,
-    d'autant plus que le soleil est faible ;
+    soleil, 0,65 à 0,85 pour la grosse planète), teinté par `Color`. `<Sun/>` marque le soleil ; `Depth` donne l'ordre de dessin. Les
+    fonds d'étoiles (`indar_starfield01.dds`, `Size` 3) répètent leur texture 8 fois. Comme le
+    shader `Satellite` du jeu, le studio donne aux étoiles, planètes et nébuleuses la couleur brute
+    de la texture × `Color` × 2^(m × `Brightness` − 8), où m est la moyenne des trois canaux. La
+    luminosité est donc un exposant : le bord éclairé d'une planète brille des dizaines de fois
+    plus que sa face sombre, si bien qu'à l'aube et le jour il n'en reste qu'un mince croissant, et
+    les étoiles (12 la nuit, 2 à 6 h) s'éteignent. Ces astres s'ajoutent au ciel, atténués par le
+    brouillard et par les nuages ; une planète cache les astres plus lointains, jamais le ciel. Le
+    soleil et la lune suivent la même loi sur les cartes à l'exposition du jeu : la lune y vaut cent
+    fois le blanc à minuit, d'où son disque net dans la brume. L'air et les nuages y atténuent chaque
+    astre deux fois, sauf l'air devant le soleil, une seule (`star_or_planet`) : mesuré sur le soleil de
+    l'aube, la lune et l'arc de la planète, pas expliqué. Ailleurs, leur disque garde un réglage propre (`Brightness` ramenée à 12) ;
   - `<carte>_Clouds.xml`, `<Clouds>` : `DensityTexture` (`sky_<carte>_clouds.dds`) contient trois
     formes de cumulus (R, G, B) et un voile de stratus (A), mêlés par `TextureDensityWeights`, avec
     `CumulusContrast` (exposant), `CumulusTiling` et `StratusTiling` (répétitions),
     `CumulusScroll` (défilement) et `Color`. Le studio projette la texture sur un plafond plat,
     la lit en bicubique (sinon le contraste fait ressortir la grille de ses pixels, très
-    agrandis), et éclaire les nuages par le soleil courant. `SilverLining` et les réglages
+    agrandis), et éclaire les nuages par le soleil courant. Leurs seuils suivent la courbe du
+    shader `Cloud` (6x⁵ − 15x⁴ + 10x³). Comme dans le jeu de 2026, ils sont posés après le
+    brouillard, qui ne les efface donc pas, et en prennent la couleur dans la proportion
+    1 000 × min(`Density`, 0,0008) : 80 % sur Indar. `SilverLining` et les réglages
     d'animation interne (`CumulusAnimation*`) ne sont pas repris.
     `ShadowAlpha` règle l'opacité de leur ombre au sol (`g_cloudShadowAlphaPower` du shader
     `globalLight`, dans sa variante `HighQualityLighting`) : 0,6 à 0,7 sur Indar, 0,4 sur Amerish,
     nulle la nuit sur Esamir. Le jeu remonte du point éclairé vers le soleil jusqu'au plafond des
     cumulus (1 000 m), y lit la densité déjà pesée (shader `CloudBlend`), la multiplie par 4 puis
     par `ShadowAlpha`, et n'en retire que la lumière directe du soleil.
+    `CloudBlend` a changé entre les deux versions du jeu : en 2019, il additionne R, G et B ; en
+    2026, G recouvre B à hauteur de son poids, puis R recouvre le tout (`layer_weights`, dès que le
+    dossier du jeu actuel est donné). À 13 h sur Esamir (R 0,9, G 0,5), l'addition rendait les nuages
+    et leur ombre trop épais : le relief, presque sans soleil, semblait voilé.
 - **Terrain (`<carte>_<a>_<b>.cnk<n>`)** : en-tête `CNK<n>`, version, taille décompressée,
   taille compressée, puis un flux compressé. Ce flux est du **LZHAM alpha 8** (2012) dans une
   enveloppe zlib : `5E D1` = méthode 14 (LZHAM), fenêtre de 2^20 octets, somme de contrôle %31
@@ -513,7 +632,13 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     arêtes de bord : le terrain proche (un sommet tous les 2 m) et le lointain (8 m) ne tombent
     pas l'un sur l'autre, et le ciel passait par les fissures ;
   - les normales des sommets communs à deux quarts sont moyennées ;
-  - le détail des écosystèmes s'estompe près des bords dont le voisin a un autre détail.
+  - le détail des écosystèmes s'estompe près des bords dont le voisin a un autre détail ;
+  - il reste entier jusqu'à 36 m de sa limite (240 m en qualité haute), puis laisse la couleur cuite.
+    Le shader `Terrain5LayerLod` du jeu ne l'estompe pas avec la distance, et les captures le montrent
+    entier jusque vers 220 m, puis absent. L'estomper dès 36 m, comme avant, ne laissait entre 110 et
+    200 m que 65 % du contraste fin du jeu (93 % maintenant) ;
+  - au loin, le reflet et le lissé du sol sont ceux de `SpecNY` (rouge et vert), comme dans le shader
+    `TerrainLodTile` du jeu, au lieu d'une constante.
 - **Flore du sol (`<carte>_<a>_<b>.cnk0`)** : même enveloppe que les autres chunks (`CNK0`,
   LZHAM alpha), 4 × 4 tuiles de 64 m. Les plantes y sont déjà placées par le jeu (34,6 millions
   sur Hossin, 55 millions sur Amerish). Contenu décompressé :
@@ -523,7 +648,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     des écosystèmes, dans un autre ordre, non utilisée) ;
   - un maillage fin du terrain : sommets par côté, grille de hauteurs (4 octets par point),
     indices (u16), sommets de 16 octets (x, z de 0 à 64 dans la tuile, hauteur lointaine et
-    proche en 1/32 m, 8 octets) et un lot de rendu par tuile (jusqu'à 5 120 triangles).
+    proche en 1/32 m, normale sur 4 octets, teinte du sol en octets B, V, R, A) et un lot de
+    rendu par tuile (jusqu'à 5 120 triangles).
   - Une plante = position compactée (u32) + teinte (octets B, V, R, A, comme une couleur
     Direct3D). Bits 0 à 13 : le triangle de la tuile ; bits 14 à 22 et 23 à 31 : coordonnées
     barycentriques sur 512 (leurs histogrammes décroissent en ligne droite et sont corrélés à
@@ -543,21 +669,73 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     Le studio assemble les quatre tuiles d'un quart de 128 m en une carte de 128 px, lue sans
     déborder d'une tuile sur l'autre (les canaux n'y désignent pas les mêmes écosystèmes), et
     range les détails de tous les écosystèmes employés dans deux tableaux de textures (couleur
-    rapportée à sa moyenne et hauteur de mélange ; relief).
+    telle quelle et hauteur de mélange ; relief).
+    Ces détails se lisent à la position dans la carte, comme dans le jeu, et non à celle du décor,
+    dont l'origine est le point choisi : sinon les motifs (blocs de roche nus, fissures enneigées)
+    glissent quand on déplace ce point.
+  - **Teinte du sol** : couleur = overlay(teinte des sommets, détail mélangé). La teinte est
+    dessinée en 128 × 128 points sous la carte de mélange (`quad_tint`), le premier et le dernier
+    sur les bords du quart. Le studio la déduisait avant de la texture de couleur cuite : là où
+    deux tuiles voisines n'ont pas les mêmes écosystèmes, la déduction virait à l'olive d'un côté,
+    avec un bord net.
   - Matériau `FloraModel` : couleur (atlas) multipliée par la teinte de la plante là où le masque
     `_TM` est blanc. La teinte passe au GPU dans la ligne w (inutilisée) de la matrice de
-    l'instance.
+    l'instance. Règles du shader `FloraModelInstanced` : d = distance / 60 m (la hauteur compte
+    moitié moins) ; la plante perd jusqu'à la moitié de sa hauteur avec d, le seuil de découpe
+    monte de 0,5 à 1 entre d = 0,75 et 1, et sa normale, relief compris et la même des deux côtés,
+    est tirée vers la verticale de la plante de b + t (1 − b), b = `BiasNormals` et
+    t = `Transmittance`. Ces réglages sont dans le matériau de chaque plante, sous l'empreinte de
+    leur nom (`flora_params`) : t vaut 0,71 pour l'herbe d'Indar, 0,85 pour celle d'Esamir, 0,31
+    pour un caillou d'Esamir. t sert aussi à l'éclairage, comme le s des feuilles ci-dessous (à
+    contre-jour, seulement si `DoubleSided`). `SpecMin`/`Max` et `SpecSmoothnessMin`/`Max` bornent
+    reflet et lissé ; `EnableSway` à 0 (cailloux, blocs de neige) coupe le vent. Tangente et
+    binormale sont des `Float3` déjà signés, et non des octets : ramenés entre −1 et 1 comme les
+    autres, ils donnaient des normales fausses de 130° environ. Les plantes suivent la pente du
+    sol (déduit des deux rotations que reçoit chaque instance). Elles ne portent pas d'ombre :
+    leur matériau n'a pas de passe `CastShadow`.
+  - Matériau `Foliage` (arbres, buissons) : il a une passe `CastShadow`, découpée à 0,5 par
+    l'alpha de la couleur (`vs_shadow_leaf`, `fs_shadow_leaf`). Là où un texel de la carte d'ombre
+    couvre plusieurs feuilles, il est gardé au hasard selon l'alpha, sinon l'arbre lointain
+    perdrait son ombre. Le bleu s de `_S` est la transparence de la feuille (`globalLight` du
+    jeu) : au soleil, l'éclairage déborde, sat(N·L + s²) / (1 + s²)² ; à contre-jour s'ajoute
+    sat(−N·L) · N·V · s · min(1 / max(R, V, B) − 1, 2). À 254 / 255 et plus, s retombe à 0 : le jeu
+    n'en garde que la partie fractionnaire.
+    - Teinte (`foliage_params`) : celle du matériau, `OverlayB`, mélangée à la couleur en « overlay »
+      sur les valeurs sRGB, là où le rouge du relief le dit (0,5 = neutre). Les fougères d'Hossin
+      (0,14 ; 0,17 ; 0,13) renvoient ainsi neuf fois moins de lumière que leur texture. Le shader
+      `Foliage` mêle `OverlayB` à `OverlayA` par un bruit, mais les objets d'une carte passent par
+      `FoliageInstanced`, qui n'a qu'`OverlayB` ; les captures le confirment sur quatre plantes.
+    - Matière : `_S` donne métal (R²), brillance (V²) et rugosité (A), comme pour le reste du décor.
+      Une feuille dont la normale fuit l'œil est éclairée comme vue de l'autre côté. Au dos de ses
+      triangles, elle tire vers le blanc (`BacksideDesat`), reflète moins (`BacksideSpec`) et sa
+      texture est plus floue (`BacksideBlur`), chaque fois en proportion de s.
+    - Ombre reçue (`shadow_deep`, shader `ShadowProjector`) : chaque lecture de la carte d'ombre
+      avance un peu plus vers le soleil, jusqu'à `LEAF_DEPTH` × s mètres. Les feuilles voisines ne
+      font donc pas une ombre pleine, et le soleil entre dans les couronnes. Dans le jeu, cette
+      distance dépend de la taille de ses cartes d'ombre, qu'on ne connaît pas : les 100 m du studio
+      sont mesurés sur six captures.
+    - Une plante ajoutée par l'utilisateur prend la teinte, mais garde une matière mate.
+  - Matériau `Trunk` (écorce des arbres d'Indar, plantes du Biolab) : presque le shader `Structure`
+    des bâtiments (`structure_params`, genre 5). Une couleur superposée (`Overlay`, texture `_TC`, sur
+    le 2e jeu d'UV), dosée par le rouge du relief, réchauffe le bois ; le relief de détail
+    (`DetailMask`, `DetailBump`, `DetailFrequency`) l'accompagne. Sans cette règle, les troncs
+    d'Indar sortaient gris-violet au lieu de brun-rouge.
 - **Anticrénelage** :
   - MSAA : les échantillons sont résolus par le post-traitement, en moyenne pondérée par
     1 / (1 + luminosité). Une moyenne simple en HDR, écrêtée ensuite à 1, gardait un bord
-    crénelé partout où un côté dépasse 1 (ciel clair, émissifs, reflet du soleil). 2× et 8× ne
+    crénelé partout où un côté dépasse 1 (ciel clair, émissifs, reflet du soleil). Chaque
+    échantillon est d'abord borné à 0 : la distorsion des boucliers peut en rendre un négatif, et
+    une luminosité de −1 divisait par zéro, ce que le bloom étalait en carré noir. 2× et 8× ne
     sont proposés que si la carte les accepte pour `Rgba16Float` et `Depth32Float` (fonction
     `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` demandée à la création de l'appareil) ;
-  - feuillages : « alpha to coverage » sur les pipelines opaques. L'alpha est aiguisé sur un
-    pixel (`(a − 0,5) / fwidth(a) + 0,5`), donc la découpe reste nette de près mais ses bords
-    sont répartis sur les échantillons MSAA. L'alpha est aussi renforcé de 10 % par niveau de mip
-    (4 au plus) : les mips moyennent l'alpha, et un arbre lointain se dégarnissait. Plus fort,
-    le renfort fait ressortir les bords colorés (souvent cyan) des textures de feuillage ;
+  - feuillages : `shade` lit l'alpha à la place de chaque échantillon MSAA (`sample_pos`), à un
+    niveau de mip d'autant plus net, et ne garde que ceux où il atteint 0,5 (`sample_mask`). La
+    découpe est celle d'une image calculée plus grande puis réduite. Avant, un « alpha to coverage »
+    donnait les mêmes échantillons à deux feuilles superposées : le ciel perçait entre elles, et les
+    couronnes se dégarnissaient. Comme dans le jeu, l'alpha n'est pas renforcé au loin ;
+  - bord des plans de feuilles : le centre d'un pixel à cheval sur ce bord est hors du plan, où la
+    texture, répétée, rend la feuille du bord opposé (des pointillés dans le ciel autour des
+    arbres). La couleur, le relief et `_S` sont donc lus au « centroïde » (`VOut::uvc`) ;
   - reflets : la variance de la normale entre pixels voisins (`dpdx`, `dpdy`) élargit la
     rugosité (Kaplanyan et Tokuyoshi, noyau borné à 0,18) ;
   - FXAA : version compacte de celui de Timothy Lottes, sur l'image finale (copie intermédiaire
@@ -575,12 +753,35 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   de 1 024 m posé 122 fois sur la carte, à des hauteurs différentes. Dans `Algae_OC`, RGB est la
   couleur des algues et A l'eau libre (blanc) ou couverte (gris, 73) ; les deux sont corrélés à
   −0,92. Les reliefs sont en DXT5nm (X dans A, Y dans G) sans le suffixe `_N` : ils sont lus en
-  linéaire. Le studio répète les textures en mètres (algues 9 m, bulles 2,5 m, rides 3,1 et
-  4,7 m, tourbillons 7,3 m, calés à l'œil sur des captures du jeu), teinte les algues par
-  `Tint` à mi-force (×2,2 en linéaire : vers sRGB 112 / 119 / 60 au soleil de midi, comme en
-  jeu), leur donne une rugosité de 0,6 et le relief des bulles, et laisse à l'eau libre les
-  rides, les tourbillons et 60 % du reflet (eau trouble). Les ronds sont procéduraux : une case
-  de 4 m sur deux fait naître un rond toutes les 3,5 à 8,5 s en un point tiré au hasard ; il
+  linéaire. Le studio suit les principes des passes `SubsurfaceSwamp` et `Swamp`, désassemblées
+  (`swamp_water` dans `render.rs`), sans réglage à l'œil :
+  - les algues ne viennent pas d'`Overlay` mais d'un masque : la texture de bruit du moteur
+    (`noise.dds`), contrastée par 6x⁵ − 15x⁴ + 10x³, lue à la position dans la carte, à deux
+    échelles différentes pour la couleur (taches de quelques dizaines de mètres) et pour la surface
+    (mouchetis) ;
+  - la couleur est `Tint`, éclairé par le soleil selon la normale du fond et éteint avec la
+    profondeur, puis `Overlay` là où il y a des algues : ses couleurs sont aussi sombres que l'eau ;
+  - l'eau libre est lisse et à demi métallique (métal 0,5, soit 0,25 après le carré du jeu) ; les
+    algues ont une rugosité de 0,55 et le relief d'`OverlayNM`. C'est la différence de reflet, plus
+    que la couleur, qui dessine les taches ;
+  - les masques d'écriture de ces passes (`ColorWrite` : 7) laissent intact l'alpha du G-buffer. La
+    dose de reflet non métallique reste donc celle du **fond** : faible sur la vase, plus forte sur
+    une dalle de béton, qui se voit alors sous l'eau. Le studio range cette dose dans l'alpha de
+    l'image des normales (`shade_gloss`, d'où son format `Rgba16Float`), copie cette image avant
+    l'eau et la relit (`fs_swamp`) ;
+  - le jeu mélange la couleur de l'eau à celle du fond dans son G-buffer, donc en valeurs sRGB, puis
+    éclaire le tout une seule fois : le fond se voit bien moins qu'avec un mélange de lumières. Le
+    studio, qui n'a plus la couleur du fond à ce moment, la retrouve en divisant la lumière qu'il
+    renvoie (copie de la scène, brume retirée) par la lumière reçue à la surface ;
+  - le reflet du ciel suit la table du jeu (`g_brdfLookupTexture`), approchée par
+    (1 − cos)⁵ / (1 + 6 rugosité²) (`game_dose`, écart moyen de 0,025) et sans le plancher de rugosité,
+    que le jeu réserve au soleil et aux lampes ;
+  - l'eau remplace l'ambiance, la rugosité et la normale du pixel, puis écrit sa profondeur
+    (`fs_swamp_depth`) : l'occlusion et les reflets d'écran la voient. Le reflet des bulbes et du
+    soleil sur les rides en vient.
+
+  Comparé à sept captures d'Hossin de 2026, du soir à la nuit (aucune en plein midi). Les ronds sont
+  procéduraux : une case de 4 m sur deux fait naître un rond toutes les 3,5 à 8,5 s en un point tiré au hasard ; il
   s'élargit à 0,7 m/s (crêtes de 0,2 m) et s'éteint en 3 s. Les effets placés par le jeu
   (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`, `_Fishswarm`, 15 en tout) ne sont pas lus.
 - **Transparence de l'eau** (`water.wgsl`) : les trois matériaux d'eau des cartes (`Water`,
@@ -592,9 +793,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   écrite dans le G-buffer avec un alpha) et `Distortion` (réfraction). L'alpha de la surface vaut
   sat(8 d) · min(0,75 + 0,01 d + couverture, 1) : la même formule pour les trois, la couverture
   étant les algues (marais) ou l'écume du bord (océan). Le studio dessine l'eau après l'opaque,
-  sans écrire la profondeur, et la mélange au décor avec cet alpha, d tiré de la profondeur de
+  sans écrire la profondeur (sauf les marais), et la mélange au décor avec cet alpha, d tiré de la profondeur de
   l'image (comme les champs de force). La couleur de l'eau suit la passe `Subsurface` (mer et
-  rivières ; les marais gardent leur rendu) : en sRGB, 0,65 × `Tint` (gris 0,15 pour les
+  rivières ; les marais ont la leur, voir plus haut) : en sRGB, 0,65 × `Tint` (gris 0,15 pour les
   rivières) plus 3,5 × c² (c⁴ pour les rivières), c étant le produit de deux couches de
   `Caustics` posées sur le fond (× 0,05 / profondeur × `WaterTiling`, qui défilent de
   `TexScrollU1`/`V1`), éclairée par le soleil plus `Ambience` et éteinte au-delà de
@@ -618,6 +819,20 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   avant de dessiner l'eau, relit cette copie au point décalé s'il est derrière la surface, et
   ajoute l'écart au mélange. Quelques pixels au plus, près de la caméra : l'effet se voit surtout
   quand l'eau bouge (timeline en lecture, qualité « Eau » haute).
+- **Eau des cartes récentes** (`recent_water` dans `water.wgsl`, réglages dans
+  `recent_water_params`) : les matériaux `Water2019` et `Water2022` des cartes de 2026 ne suivent
+  plus `Water2013`. Le fond passe à travers × teinte^(densité · profondeur / 4), la teinte étant
+  `TintSemantic` (sRGB) réglée par l'heure (`MinDayColor`, `MaxDayColor`, `MinNightColor`,
+  `MaxNightColor`). La couleur propre de l'eau le couvre de 1 − 2^(−densité · distance) −
+  `DepthOpacityBias`. Le reflet prend la moitié du ciel (Schlick 0,02 × `Reflection`), lu avec l'axe
+  X retourné : il est inversé d'est en ouest, comme dans le jeu. S'y ajoutent l'éclat du soleil
+  (puissance 1536) et son halo (16). Trois reliefs (`BumpMap1` à `3`) défilent chacun à sa vitesse.
+  Comparé à des captures d'Esamir (une mare, et le lac dos au
+  soleil) ; l'éclat du soleil n'a pas pu l'être. Non repris : le décor reflété à l'écran
+  (`g_WaterReflectionTexture`), qu'un essai rendait taché sur les mares. Les rivières
+  `StreamWater2019` ont un autre shader et gardent les règles de 2019. Le lac d'Esamir est une
+  seule plaque (`Esamir_Props_Water_Massive`) au centre de la carte : une nappe d'eau est donc
+  gardée dès que son emprise touche le décor, et non plus seulement son centre (`reaches`).
 - **Sillage dans l'eau** (`wake.rs`) : pour chaque personnage (acteur racine qui a des os
   `L_ANKLE` et `R_ANKLE`, 6 au plus), la position des chevilles est relue dans ses pistes aux
   instants passés, sans toucher à la pose courante (seules les chaînes d'os jusqu'aux
@@ -648,6 +863,12 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   approche exponentielle du blanc à dérivée continue. ACES (approximation de Narkowicz) divise
   par 4 à 5 les tons très sombres : une scène de nuit demande alors +0,5 à +1 IL. Netteté :
   d'après AMD FidelityFX CAS, sur les 4 voisins, atténuée là où le contraste est déjà fort.
+- **Vignettage du jeu** (`g_enableVignette`, shaders `tonemap` et `ToneMapLowEnd`, allumé par
+  défaut) : avec l'étalonnage du jeu, la lumière est multipliée avant la courbe par
+  1 − 0,75 × min(r², 1), où r² = ((L v)² + (H u)²) / (L² + H²), u et v allant de −1 à 1 et L × H
+  étant la taille de l'image. Les axes sont croisés : sur une image large, le haut et le bas
+  s'assombrissent bien plus que les côtés. Le réglage « Vignettage » en dose la force
+  (1 = comme le jeu). L'exposition du look « Jeu » (+0,8 IL) est calée avec lui.
 - **Reflets du soleil** : portage des shaders `SkyMask` et `flare` du jeu, que le jeu laisse
   éteints (`FlareColor` vaut 0 dans `materials_3.xml`, et aucun fichier de ciel ne le règle). Un
   masque au quart de la résolution garde le ciel (profondeur infinie) × cos⁴ de l'angle au soleil
@@ -685,35 +906,105 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   (saturate(longueur / 12)²). Un objet rapide ne bave donc pas sur le fond immobile. Le jeu lit 4
   points ; ici une lecture tous les 1,5 pixel (4 à 64) : 4 points espacés faisaient un moiré sur
   le tissu des tenues. La pose dure une image du jeu à 60 images/s × la force (0 à 2). Le
-  `fogblur` du jeu, flou radial de sa carte de brouillard et des rayons du soleil, n'a pas
-  d'équivalent : les rayons du studio se calculent pixel par pixel, sans carte à flouter.
+  `fogblur` du jeu, flou radial de sa carte de brouillard et des rayons du soleil, n'est pas
+  repris : les rayons du studio se calculent pixel par pixel, sans carte à flouter. À la place,
+  `fog_sunlit` fait 48 pas (24 dans le jeu ; 36 si l'image est suréchantillonnée), décalés d'un
+  quart de pas entre les quatre pixels d'un bloc de 2 × 2, qui prennent ensuite leur moyenne.
 - **Post-traitement** : la scène est dessinée en HDR (`Rgba16Float`), puis :
   - occlusion ambiante à demi-résolution, celle du jeu (shaders `ambientOcclusion` et
-    `ambientOcclusionUpsample`, décompilés), à partir de la seule profondeur (relue dans la cible
-    multiéchantillonnée) : normale reconstruite à partir des voisins, 24 points de l'écran sur la
-    spirale du jeu (disque de 1/8 de la hauteur de l'image, au plus l'équivalent de 20 m),
-    réfléchis selon un motif de 2 × 2 pixels, puis lissage de 4 lectures filtrées à l'assemblage.
-    Comme dans l'éclairage du jeu, elle n'atténue que la lumière d'ambiance (ciel, reflets) :
-    chaque passe de la scène écrit aussi, dans une seconde cible, l'ambiance qu'elle contient après
-    le brouillard, qu'une surface translucide estompe de son alpha ; l'assemblage retire
-    ambiance × (1 − occlusion) ;
-  - bloom : extraction au-dessus d'un seuil de 1 (avec un genou progressif), 6 réductions
+    `ambientOcclusionUpsample`, décompilés), à partir de la profondeur (relue dans la cible multiéchantillonnée) et de la
+    normale que la scène enregistre, relief des textures compris (reconstruite à partir des voisins
+    là où il n'y en a pas) : 24 points de l'écran sur la spirale du jeu (disque de 1/8 de la hauteur
+    de l'image, au plus l'équivalent de 20 m), réfléchis selon un motif de 2 × 2 pixels. Ce calcul
+    donne une direction cachée et sa part ; `fs_ao_full` les relit en pleine résolution avec la
+    normale de chaque pixel, sur quatre voisins qui pèsent moins si leur normale s'écarte de la
+    sienne. L'herbe en dépend : sa normale est tirée vers la verticale, donc seul le pied des
+    touffes, couvert par les autres brins, s'assombrit. Avec une normale tirée de la profondeur,
+    toute la touffe devenait sombre.
+    Elle atténue entièrement l'ambiance (ciel, reflets), et en partie la lumière directe (soleil,
+    lampes) du décor : le jeu en garde √occlusion, que le studio approche par une part de 0,6
+    (`OPAQUE_AO`) ; une plante, sur sa partie translucide, en perd une part (1 − couleur), et la
+    lumière qui la traverse reste entière. Chaque passe de la scène écrit donc aussi, dans une
+    seconde cible, la lumière que l'occlusion peut retirer, après le brouillard, qu'une surface
+    translucide estompe de son alpha ; l'assemblage retire cette lumière × (1 − occlusion). Les
+    personnages et les objets ajoutés n'y perdent que l'ambiance. Sa netteté, sa taille et son exposant viennent du ciel de la carte
+    (`<Post><AmbientOcclusion>` : 2,667, 0,05 et 3,321 sur Indar) ; les réglages de qualité les
+    multiplient ;
+  - bloom (hors halo du jeu, voir l'étalonnage) : extraction au-dessus d'un seuil de 1 (avec un genou progressif), 6 réductions
     (filtre « dual Kawase »), remontée en additionnant les niveaux ;
   - profondeur de champ (au choix) ;
   - flou de mouvement (au choix) ;
-  - assemblage : couleur × occlusion + bloom, étalonnage, vers l'image finale sRGB (l'occlusion
+  - assemblage : couleur − lumière cachée + bloom, étalonnage, vers l'image finale sRGB (l'occlusion
     s'efface sur ce qui dépasse 1 à 2,5 : néons, LED, reflets vifs) ;
   - FXAA puis netteté (au choix).
 
   Sans effets, l'image est la même qu'avant, à l'anticrénelage près sur quelques bords, désormais
-  moyennés en lumière linéaire. L'occlusion s'applique à toute la lumière, soleil compris (un
-  choix courant en temps réel, plus simple que de l'isoler sur l'ambiance), et la grille et les
-  gizmos sont dessinés avant elle.
+  moyennés en lumière linéaire. La grille et les gizmos sont dessinés avant l'occlusion.
+- **Matière du décor** (`scenery_lit`, shaders `globalLight`, `pointLight`, `spotLight` du jeu,
+  désassemblés) : la part métallique (R² de `_S`) remplace le diffus par un reflet teinté, le
+  vernis (G²) pose dessus un reflet blanc de Beckmann ; les deux sont divisés par |L + V|². Les lampes de la carte et celles des effets du décor suivent la loi du jeu actuel : (1 − d/R)² (R : portée), couleur
+  prise sans décodage sRGB × intensité. Les shaders de 2019 avaient une autre loi, portée ×
+  (1/d² − 1/R²), que gardent les éclairs des tirs. Une lampe déborde sur les bords d'une feuille et la
+  traverse à contre-jour, par la même règle que le soleil. La même force sert aux deux sortes de
+  lampes : vérifié la nuit sur les bâtons lumineux d'Hossin (six captures), pas sur les autres objets
+  à lampe d'effet (dépôts de munitions, tubes de réapparition, dômes des Biolabs). Le soleil et ces lampes suivent la
+  variante de haute qualité du jeu (`LightingQuality` au plus haut) : lobe GGX élargi par le vernis
+  pour le métal, masquage de Smith pour le vernis, et un Fresnel de vernis qui retire sa part au
+  diffus, même sur une matière sans vernis. Avec la loi simple (l'autre variante de `globalLight`),
+  le sol sous un soleil rasant face à la caméra brillait comme un miroir : 241 sur 255 contre 138 dans
+  le jeu, et 138 avec celle-ci. L'occlusion ambiante
+  les atténue à l'assemblage (voir plus haut). Les zones
+  lumineuses : couleur × 2^(8 B − 4), où B est le canal bleu de `_S`, sauf sur le feuillage (matériau
+  `Foliage`), qui range cette dose dans le bleu de son relief `_N` (le bleu de son `_S` dit combien la
+  feuille laisse passer la lumière). Cinq reliefs sur 26 en ont une : les bulbes et les fleurs
+  jaunes d'Hossin, et quelques points d'arbres d'Amerish et des Biolabs. Lue ainsi, sans autre
+  réglage, elle donne aux bulbes l'éclat de cinq captures d'Hossin, de 21 h à 1 h 20 ; de jour, rien
+  ne la vérifie. Dans le jeu, ils n'éclairent pas ce qui les entoure (`EFX_PlantBulbs` ne joue que des
+  particules) : ce sont les bâtons lumineux posés près d'eux, invisibles
+  (`Hossin_Props_Lightstick_*`, 2 495 sur la carte), dont la lampe porte à 20 ou 25 m.
+  Deux facteurs sont calés sur des captures : 30 pour les lampes (`PLACED_LIGHT` ; 20 avec les
+  textures de 2019, aux sols mats) et 26 pour les zones lumineuses (`SCENERY_EMISSIVE`), à l'aube
+  d'Indar (point blanc 4,65). Aux autres heures, `sky::lamp_gains` les fait suivre le point blanc,
+  qui se comporte comme un indice de pose (en IL) et non comme un diviseur : quand il monte de 1, une
+  lampe posée perd la moitié de son éclat à l'écran, une zone lumineuse 40 % (mesuré sur sept heures
+  d'Indar et d'Esamir, à 0,33 IL près). Le ciel et le soleil suivent la même loi (« Exposition du jeu », plus haut) ; les
+  panneaux `Glow`, les particules et les éclairs des tirs ne la suivent pas encore. Hors des points
+  blancs mesurés (4,25 à 8,75), l'éclat ne change plus : midi sur Indar n'est pas vérifié. L'herbe lit `_S` autrement (`floraModel` : R reflet,
+  G lissé). Les personnages et les objets ajoutés gardent l'ancienne règle, sauf pour cette lumière propre du feuillage.
+- **Cartes du jeu actuel** (`GameData::set_recent`, `--recent DOSSIER` en capture) : si l'utilisateur
+  indique le jeu installé, le décor vient de lui en entier : `.zone`, terrain, modèles, textures,
+  effets, balises (`read_zone` dans `decor.rs`). Une carte absente ou illisible revient à celle de
+  2019 ; `--old-map` (case « Carte de 2019 ») la choisit exprès, elle est gardée dans le projet. Les
+  personnages, armes et animations restent ceux de 2019. Un fichier absent de 2019 est cherché dans
+  le jeu actuel. Les boucliers et hologrammes de faction ne sont pas dans les `.zone`.
+- **Textures récentes**, sur une carte de 2019 et hors du décor :
+  une trentaine de textures de bâtiments et de mobilier (`Common_Structures_*`, `Common_Props_*`)
+  sont lues, si l'utilisateur l'indique, dans le jeu installé, refaites depuis 2019 sur le même
+  dépliage. Les autres restent celles de 2019, comme leurs modèles. Rien n'est écrit dans ce dossier.
+  Le ciel d'Esamir (`takes_recent_sky`) en vient aussi : réglages, dômes, nuages, astres, aurore, et
+  la neige soufflée, sans sa nappe de brouillard de 2019. Il suit l'exposition du jeu, comme
+  Indar, Hossin et Amerish. L'aurore est à 0,3 de sa force. Comme dans le jeu, l'aurore se voit aussi le jour, derrière les nuages et la brume.
+  Les ciels d'Hossin et d'Amerish en viennent de même (`RECENT_SKIES`).
+- **Effets lancés au hasard** (`RandomEffect` de `<Carte>Areas.xml`, `fx/gpu.rs`) : autour de la
+  caméra, ou près du centre de la zone avec `AreaRelative` (rafales de neige des crêtes d'Esamir).
+  `MinFrequency` et `MaxFrequency` sont lus comme des secondes entre deux lancements : par seconde,
+  ces rafales feraient un brouillard que les captures du jeu ne montrent pas.
+- **Reflets d'écran** (`fs_ssr`, d'après le principe de `SslrCast` et `SslrCompose` du jeu) : à
+  demi-résolution, le rayon renvoyé par la surface est suivi dans l'image (48 pas égaux à l'écran,
+  puis dichotomie) jusqu'à passer derrière quelque chose. Force : 0,19 × (1 − (rugosité / 0,6)^0,55),
+  soit 3 à 4 % sur le sol d'une salle ; fondu sur le dernier cinquième de l'image. Comme dans la
+  version de haute qualité du jeu, le rayon suit la normale du décor, relief des textures compris
+  (troisième cible de la scène, `NORMAL_FORMAT`), et le flou croît avec la rugosité et avec l'écart
+  des normales voisines : le reflet d'un néon se disperse sur le grain du sol. La rugosité voyage dans l'alpha de la cible d'ambiance (1 : pas de reflet, valeur vers
+  laquelle toute surface translucide la ramène). Seul le décor en reçoit. Une photo par tuiles
+  cherche ses reflets dans l'image entière réduite, comme l'occlusion.
 - **Champs de force** (`forcefield.wgsl`) : shaders `ForceFieldColor`, `ForceFieldColor_planar` et
   `AdditiveGlow` du jeu, d'après leur désassemblage, avec les réglages du matériau et de la palette
   de l'acteur (`Mesh::params`). La lumière des éclairs est une radiance, divisée par le point blanc,
   alors que `ForceFieldOpacity` × `ShieldColor` est en unités de l'image. PlanetSideLocal, lui, ne
-  fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les boucliers lisent
+  fait pas cette division : ses éclairs sont une dizaine de fois plus lumineux. Les champs plans
+  (`_planar` : tubes de réapparition, portes) sont pleins de face, et triplés (`PLANAR_FIELD`)
+  d'après une capture. Les boucliers lisent
   la profondeur, dans une passe à part.
 - **Brouillard au sol** (`ground_fog`, shader `GroundFog` du jeu, décompilé) : deux lectures du
   bruit 3D sur les UV (× `Scale`, × `DetailScale`, défilant de `ScrollU`, `ScrollV`), leur produit

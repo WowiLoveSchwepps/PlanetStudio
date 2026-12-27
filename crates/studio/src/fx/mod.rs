@@ -163,16 +163,20 @@ fn anchor(m: Mat4, seed: f32) -> Anchor {
 
 /// Définitions des effets du jeu, lues une fois par installation (une à deux secondes).
 pub fn definitions(game: &GameData) -> Arc<FxDefs> {
-    static CACHE: Mutex<Option<(Vec<PathBuf>, Arc<FxDefs>)>> = Mutex::new(None);
+    // (deux jeux peuvent être ouverts : celui des armes et celui de la carte)
+    static CACHE: Mutex<Vec<(Vec<PathBuf>, Arc<FxDefs>)>> = Mutex::new(Vec::new());
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, d)) = c.as_ref().filter(|(packs, _)| *packs == game.index.packs) {
+    if let Some((_, d)) = c.iter().find(|(packs, _)| *packs == game.index.packs) {
         return d.clone();
     }
     let d = Arc::new(FxDefs::load(game));
     if d.is_empty() {
         eprintln!("effets : définitions du jeu introuvables, fichiers devinés d'après leur nom");
     }
-    *c = Some((game.index.packs.clone(), d.clone()));
+    if c.len() >= 2 {
+        c.remove(0);
+    }
+    c.push((game.index.packs.clone(), d.clone()));
     d
 }
 
@@ -190,7 +194,7 @@ pub fn once_light(l: &LightDef, m: Mat4, age: f32) -> Option<DecorLight> {
     Some(out)
 }
 
-/// Lumière d'effet posée par le repère `m` (studio).
+/// Lumière d'effet posée par le repère `m` (studio), aux valeurs du jeu de 2019.
 fn light(l: &LightDef, m: Mat4) -> Option<DecorLight> {
     if l.range <= 0.0 || l.intensity <= 0.0 {
         return None;
@@ -202,10 +206,19 @@ fn light(l: &LightDef, m: Mat4) -> Option<DecorLight> {
         let outer = (outer * 0.5).clamp(inner + 0.02, 1.57);
         (m.transform_vector3(Vec3::Z).normalize_or(Vec3::NEG_Y), inner.cos(), outer.cos())
     });
-    Some(DecorLight { pos: m.transform_point3(Vec3::ZERO), range: l.range.max(0.1), color, spot, game_law: Some(power) })
+    Some(DecorLight { pos: m.transform_point3(Vec3::ZERO), range: l.range.max(0.1), color, spot, game_law: Some(power), placed: false })
 }
 
-/// Lumière d'un `.fxd`.
+/// Lumière d'un effet du décor : dans le jeu actuel, un seul shader (`pointLight`, `spotLight`) sert aux
+/// lampes de la carte et à celles des effets. Elle suit donc la même loi, à la même force, et sa
+/// couleur est prise telle quelle, sans décodage sRGB (voir [`DecorLight::from_zone`]). Vérifié la nuit
+/// sur les bâtons lumineux d'Hossin, orange et bleus.
+fn placed_light(l: &LightDef, m: Mat4) -> Option<DecorLight> {
+    let out = light(l, m)?;
+    Some(DecorLight { color: Vec3::from(l.color) * l.intensity, placed: true, ..out })
+}
+
+/// Lumière d'un `.fxd` du décor.
 fn fxd_light(l: &fxd::FxdLight, m: Mat4) -> Option<DecorLight> {
     let def = LightDef {
         bone: None,
@@ -217,7 +230,7 @@ fn fxd_light(l: &fxd::FxdLight, m: Mat4) -> Option<DecorLight> {
         duration: 0.0,
         ease_out: 0.0,
     };
-    light(&def, m)
+    placed_light(&def, m)
 }
 
 /// Ce qui joue un effet : un acteur de la carte (ses instances) ou une zone.
@@ -372,7 +385,7 @@ impl Loader<'_> {
         let bone = |b: &Option<String>| d.socket(&models, b.as_deref());
         for l in &p.fx.lights {
             let local = bone(&l.bone) * l.local;
-            self.out.lights.extend(p.at.iter().filter_map(|(m, _)| light(l, *m * local)));
+            self.out.lights.extend(p.at.iter().filter_map(|(m, _)| placed_light(l, *m * local)));
         }
         for x in &p.fx.fxd {
             let Some(f) = self.fxd(&x.file) else { continue };
@@ -608,6 +621,11 @@ mod tests {
         assert_eq!(l.pos, Vec3::new(1.0, 2.0, 3.0));
         assert!((l.spot.unwrap().0 - Vec3::NEG_Y).length() < 1e-5);
         assert!((l.color - Vec3::new(2.0, 0.0, 0.0)).length() < 1e-5);
-        assert!(light(&LightDef { intensity: 0.0, ..def }, m).is_none());
+        assert!(light(&LightDef { intensity: 0.0, ..def.clone() }, m).is_none());
+        // décor : loi des lampes de la carte, couleur sans décodage
+        let p = placed_light(&LightDef { color: [0.5, 0.25, 0.0], ..def }, m).unwrap();
+        assert!(p.placed && !l.placed);
+        assert!((p.color - Vec3::new(1.0, 0.5, 0.0)).length() < 1e-5);
+        assert_eq!((p.pos, p.range, p.game_law), (l.pos, l.range, l.game_law));
     }
 }

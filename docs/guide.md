@@ -422,7 +422,7 @@ the view, photos and videos use it):
   one game frame at 60 fps. Shot view, photos and videos; in the work view, only animated
   actors;
 - three ready-made looks: **Neutral** (the image as rendered), **Cinema** and **Game (live)**.
-  The last one uses the game's tone mapping and color grading by hour, plus +0.5 EV, matched on
+  The last one uses the game's tone mapping, color grading by hour and vignette, plus +0.8 EV, matched on
   captures of Indar from the live server (desert, canyons, savanna at sunset). Contrast,
   saturation and tint stay neutral. The game does not clip the desert sand (the neutral studio
   burns it). It goes with the map's sky, fog and ambient light.
@@ -477,7 +477,9 @@ game's maps:
   Their color is that of `_C` alone (no camo, no repeated detail); an LED painted dark and
   saturated (VS turquoise, TR red, NC yellow) is brought back toward full intensity, then pushed
   beyond the bloom threshold (×4): it glows like a neon, with a halo. Ambient occlusion does not
-  darken these lights.
+  darken these lights. On the scenery (base neons and indicator lights), the glow follows the game's
+  rule and keeps the painted color; with a map's sky, it fades in full day and stands out at dawn and
+  at night.
 - **Auraxium armors** (`Look001Upgrade02_Auraxium`): liquid metal as in the game, black chrome
   facing the camera, flames in the faction's colors on the edges (TR red, NC blue and gold, VS
   purple and turquoise), marbled and embossed, rippling with the timeline (the game shader's
@@ -508,12 +510,16 @@ the game's options:
   gloss are filtered with Catmull-Rom instead of bilinear (no more diamonds or stair-step blur);
 - **texture sharpness**: in a supersampled image (export, view above 100%), finer texture levels
   are read (up to one mip level);
-- **bloom**: a halo around very bright areas (LEDs, emblems, weapon indicator lights);
-- **ambient occlusion**: darkening of hollows (armpits, folds, under plates), with its size;
+- **bloom**: a halo around very bright areas (LEDs, emblems, weapon indicator lights). On a map
+  with the "Game" look, it is as subtle as in the game; 0 if you play without bloom;
+- **ambient occlusion**: darkening of hollows (armpits, folds, under plates, foot of grass tufts), with
+  its size;
+- **screen reflections**: smooth floors and metals of the scenery faintly reflect what is visible in
+  the image, characters included (the game's "SSLR" setting); off in "Preview";
 - **particles**: number of ambient particles (×0.5 to ×1.5, on top of the scenery's density);
 - **terrain**: distance up to which ground and rock detail is visible (60 to 350 m);
-- **flora**: on high quality, foliage edges are smoothed by MSAA ("alpha to coverage") and
-  foliage stays full from afar; on low, the original sharp cutout;
+- **flora**: on high quality, foliage edges are smoothed by MSAA; on low, the original
+  sharp cutout;
 - **water**: on high quality, animated swell (following the timeline) reflecting the map's sky;
   on low, still ripples and the ambiance's reflection;
 - three presets: **Preview** (view at 75%, medium shadows, 1/2 textures, no occlusion, medium
@@ -578,13 +584,16 @@ of the timeline (drag, right click). The choice of panorama itself is not animat
 **Map scenery** (Scenery menu > "🗺 Choose a map and a place…"): the
 buildings, props, rocks and vegetation that the game places on Indar, Amerish, Esamir, Hossin,
 VR, the tutorial and `quickload`.
+- If the **current game**'s folder is set (**File > Change game folder…**), the maps are today's,
+  with Oshur, Nexus, Sanctuary and Outfit Wars added. The **2019 map** checkbox goes back to the old
+  map.
 - The map overview is assembled from the terrain tiles; objects are marked in orange to spot
   the bases. A click picks the place, the wheel zooms.
 - Everything within the chosen radius (30 to 1,000 m) is loaded in the background, with or
   without vegetation. The place becomes the scene's origin, where the characters are.
 - Vegetation includes the ground flora, placed by the game plant by plant (grass, ferns,
   bromeliads, cattails, water lilies on Hossin's water, Amerish pebbles…) with each plant's own
-  tint. As in the game, it follows the camera: it is placed up to 150 m around the work view and
+  tint. As in the game, it follows the camera: it is placed up to 60 m around the work view and
   the shot camera (and the export's camera), wherever they go, and placed again when one moves
   20 m away.
 - The game's terrain is loaded with the scenery ("Terrain" box): detailed relief (one point every
@@ -595,7 +604,7 @@ VR, the tutorial and `quickload`.
   shift live while you drag the value, without reloading. Without terrain, it is estimated from
   the objects placed near the place.
 - The ground gets the fine relief stored in the terrain textures (one normal every 25 cm, more
-  precise than the mesh) and, up close (up to about 110 m, adjustable with the terrain quality),
+  precise than the mesh) and, up close (up to about 240 m, adjustable with the terrain quality),
   the detail texture of its ecosystems, blended to the meter as in the game: dry or green grass,
   packed dirt, track, pebbles, rock… The blend follows the game's shader (`Terrain5LayerLod`,
   read from its DX11 shaders): each detail keeps its color (grass blades, gravel), its relief
@@ -615,12 +624,16 @@ VR, the tutorial and `quickload`.
   rivers take the color the game gives them, with the bottom's **caustics** (and their glints
   at sea), and the sea has its **foam** along the banks. The bottom seen through ripples
   slightly (**refraction**), mostly near the camera.
-- **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: the marbled
-  yellow-green algae mat (`Hossin_Props_Water_Algae_OC.dds`) with its bubble grain
-  (`water_foam_algae_C.dds`), the dark, murky water between the algae, the game's ripples and
-  swirls (`water_ripple.dds`, `water_twirl90.dds`) gliding with the timeline, and rings in the
-  water (drops, fish) that appear and spread here and there on open water ("Water" quality
-  high).
+- With the game's **recent maps** (2026), lakes and pools follow the game's new water: visible
+  bottom, scrolling ripples, a subtler sky reflection. Esamir's
+  great lake shows up wherever the scenery is centered. Rivers keep the old rendering.
+- **Hossin and Amerish swamps** (`SwampWater` material) use the game's textures: dark, murky water
+  speckled with algae almost as dark (`Hossin_Props_Water_Algae_OC.dds`), which stand out mostly
+  by their reflection: open water returns the sky, the low sun and the light of the bulbs, algae
+  do not. Bubbly foam (`water_foam_algae_C.dds`) lines the banks, ripples glide with the timeline,
+  and rings in the water (drops, fish) appear and spread here and there on open water ("Water"
+  quality high). The bottom matters too, as in the game: a sunken concrete slab shines more than
+  the mud.
 
   ![Hossin swamp](eau_hossin.png)
 - **Walking in water**: a character moving through the scenery's water (up to 1.6 m deep)
@@ -635,18 +648,20 @@ VR, the tutorial and `quickload`.
 
   ![Soldier running in the Hossin swamp](sillage_hossin.png)
 - Scenery is drawn with instancing (one matrix per object, one draw call per model) and casts
-  its shadows on the characters. "Scenery shadows over" sets the area covered by the shadow map.
-  Foliage is cut out by its texture's alpha.
+  its shadows on the characters. "Scenery shadows over" sets the area where they are
+  precise; beyond it, softer shadows go on up to 1.5 km.
+  Trees and bushes cast a shadow cut out leaf by leaf; grass casts none, as in the game.
 - The map's sky (the dome painted by the game for each continent) is drawn behind the scenery.
   In the Scenery menu, "Map sky" shows or hides it, and the "hour" slider picks the time of day:
   night, dawn, full day or sunset.
 - The sky also has its **celestial bodies** and **clouds**, read from the game files for each
-  map: the sun's disc (the moon at night), the planets (Esamir's big blue planet and green one,
-  Indar's…), star fields that light up at night, and the game's cloud layer (animated cumulus and
-  stratus, lit by the sun, with a bright rim against the light). Esamir has its **aurora** at
-  night, with the game's meshes and shader. The sun's disc follows the studio's light: it stays
+  map: the sun's disc (the moon at night), the planets (Esamir's big pale planet and small one,
+  Indar's, reduced to a crescent by day…), star fields that light up at night, and the game's cloud layer (animated cumulus and
+  stratus, lit by the sun, with a bright rim against the light). If the current game's
+  folder is set, Amerish, Esamir and Hossin get their present-day skies, with Esamir's **aurora**, bright at
+  night and pale by day. The sun's disc follows the studio's light: it stays
   where the shadows are, even with a sun set by hand or animated. Clouds drift with the
-  timeline. As in the game, the cumulus clouds **cast shadows on the ground**: their patches
+  timeline, and hide the sun when they pass in front of it. As in the game, the cumulus clouds **cast shadows on the ground**: their patches
   move over the scenery and the characters, darker or lighter depending on the map and the hour.
 
 ![Esamir sky at 7:00, 13:00 and 23:00](ciel_esamir.png) ![Indar sky at 7:00, 13:00 and 23:00](ciel_indar.png)
@@ -666,7 +681,7 @@ VR, the tutorial and `quickload`.
   sunset on Esamir). In the distance, the scenery fades into the sky before the edge of the
   loaded terrain. The "density" slider makes it thicker or lighter.
 - "Sun rays" (the game's "Fog Shadows"): the sunlit haze is cut by the shadows of trees,
-  buildings and characters, within the scenery shadows area ("Scenery shadows over" setting).
+  buildings, terrain and characters, as far as the distant shadows reach.
   At 1×, it is the game's rendering; above that, the air lights up more. Without fog, the air
   alone makes the beams.
 - **Sun halo** when low: the sky brightens around the sun at sunrise and sunset, on maps whose
@@ -681,7 +696,8 @@ VR, the tutorial and `quickload`.
   Plants' track under its arches, for example). The 128 closest to the camera among those
   lighting the view count (those at the limit fade in and out), without shadows (their ranges are
   short: 10 m median). The "strength" slider boosts or dims them; the setting is saved in the
-  project.
+  project. With the map's sky, they follow the hour as in the game: faint by day, strong at dawn and at
+  night.
 - **Plants in the wind**: trees, bushes, ferns and grass sway. Each vertex's weight comes from
   the game (vertex color of foliage and trunks: zero at the base, up to 0.4 in the crowns; by
   height for the ground flora's grass), the rhythm from the map's wind (`<Wind><Sway>` of its sky:
@@ -754,8 +770,12 @@ VR, the tutorial and `quickload`.
 On first launch, PlanetStudio asks for the folder of the 2019 version of PlanetSide 2 (**Browse…**
 button). It never searches your disk for the game on its own. The path is saved in
 `%APPDATA%/PlanetStudio/config.json` and can be changed from **File > Change game folder…**.
-PlanetStudio then indexes the file names once (about 77,000 names) and caches them in
-`%APPDATA%/PlanetStudio/namelist.txt`.
+If the current PlanetSide 2 is installed too, its folder can be set in the same window (**Current
+game**, optional): the maps are then today's, with their buildings, terrain and textures. Characters
+and animations stay those of 2019. The
+studio reads that folder and never writes to it.
+PlanetStudio then indexes the file names once (about 158,000 names for 170,000 files) and caches them
+in `%APPDATA%/PlanetStudio`, in the `namelist*.txt` files.
 
 The interface is available in English and French. On first launch, it follows the language of
 Windows (French for a French Windows, English otherwise); change it any time from the

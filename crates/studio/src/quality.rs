@@ -88,7 +88,7 @@ impl TerrainQuality {
         match self {
             Self::Low => tr!("Basse (détail jusqu'à 60 m)", "Low (detail up to 60 m)"),
             Self::Medium => tr!("Moyenne (110 m)", "Medium (110 m)"),
-            Self::High => tr!("Haute (200 m)", "High (200 m)"),
+            Self::High => tr!("Haute (240 m, comme le jeu)", "High (240 m, like the game)"),
             Self::Ultra => "Ultra (350 m)",
         }
     }
@@ -98,7 +98,7 @@ impl TerrainQuality {
         match self {
             Self::Low => 60.0,
             Self::Medium => 110.0,
-            Self::High => 200.0,
+            Self::High => 240.0,
             Self::Ultra => 350.0,
         }
     }
@@ -197,9 +197,11 @@ pub struct Quality {
     pub ao: f32,
     /// taille de l'occlusion ambiante : part de la hauteur de l'image (`a_fAOSize` du jeu)
     pub ao_size: f32,
+    /// reflets d'écran : les surfaces lisses du décor reflètent ce qui est visible à l'image
+    pub ssr: bool,
     /// détail des écosystèmes du terrain
     pub terrain: TerrainQuality,
-    /// flore de qualité haute : bords des feuillages lissés (avec le MSAA), feuillage garni au loin
+    /// flore de qualité haute : bords des feuillages lissés (avec le MSAA)
     pub flora_hq: bool,
     /// nombre de particules d'ambiance
     pub particles: ParticleQuality,
@@ -209,7 +211,7 @@ pub struct Quality {
 
 /// Valeurs par défaut des effets.
 pub const DEFAULT_BLOOM: f32 = 1.0;
-/// force de l'occlusion : exposant `g_strength` du jeu (1)
+/// force de l'occlusion : multiplie l'exposant `g_strength` du ciel de la carte (1 sans ciel)
 pub const DEFAULT_AO: f32 = 1.0;
 
 /// Suréchantillonnage des exports par défaut.
@@ -241,19 +243,21 @@ impl Quality {
             bloom: DEFAULT_BLOOM,
             ao: DEFAULT_AO,
             ao_size: crate::post::AO_SIZE_MAX,
+            ssr: true,
             terrain: TerrainQuality::High,
             flora_hq: true,
             particles: ParticleQuality::High,
             water_hq: true,
         };
         match p {
-            // l'aperçu se passe d'occlusion ambiante, l'effet le plus coûteux
+            // l'aperçu se passe d'occlusion ambiante et de reflets, les effets les plus coûteux
             Preset::Preview => Self {
                 render_scale: 0.75,
                 shadows: ShadowQuality::Medium,
                 textures: TextureQuality::High,
                 texture_hq: false,
                 ao: 0.0,
+                ssr: false,
                 terrain: TerrainQuality::Medium,
                 particles: ParticleQuality::Medium,
                 ..base
@@ -302,6 +306,7 @@ impl Quality {
         r.brightness = self.brightness;
         r.post_settings.bloom = self.bloom.max(0.0);
         r.post_settings.ao = self.ao.clamp(0.0, 1.0);
+        r.post_settings.ssr = if self.ssr { 1.0 } else { 0.0 };
         r.post_settings.ao_size = self.ao_size.clamp(0.01, crate::post::AO_SIZE_MAX);
         match self.shadows.params() {
             Some((size, filter)) => {

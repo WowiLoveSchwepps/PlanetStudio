@@ -26,6 +26,11 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// Matériaux rigides opaques dessinés par le shader `bump` du jeu (`Bump.efb`).
+fn is_bump_rigid(definition: &str) -> bool {
+    ["BumpRigid", "BumpRigidInstanced", "BumpRigidNoOcclusion"].iter().any(|d| definition.eq_ignore_ascii_case(d))
+}
+
 /// Emplacements de texture des matériaux de personnage : hash du paramètre dans le DMAT, identique
 /// au `semanticHash` des alias de texture des `.adr`.
 pub mod slot {
@@ -41,6 +46,10 @@ pub mod slot {
     /// répétitions des motifs de [`DETAIL`] sur le 2e jeu d'UV (paramètre flottant : 40 sur les
     /// tenues et les véhicules, 6 sur un petit objet de décor)
     pub const DETAIL_REPEAT: u32 = -560_293_637i32 as u32;
+    /// mêmes motifs pour le shader `bump` (salles des bases, mobilier) : cubemap répétée en UV0
+    pub const BUMP_DETAIL: u32 = -1_856_785_929i32 as u32;
+    /// dose du relief de [`BUMP_DETAIL`] (paramètre flottant : 0,6 dans les salles)
+    pub const BUMP_DETAIL_DOSE: u32 = 0x5bd2_77a0;
     /// `Overlay2` : couleur superposée (`*_OC.dds`, `grey.dds` = sans effet), lue sur le 3e jeu
     /// d'UV et masquée par le canal B de la carte de relief (shader `Structure` du jeu) ; son
     /// alpha règle la rugosité
@@ -70,13 +79,19 @@ pub mod slot {
     pub const WATER_BUMP1: u32 = 1_092_061_151;
     /// `BumpMap2` : tourbillons (`water_twirl90.dds`), second relief animé
     pub const WATER_BUMP2: u32 = 1_949_429_259;
+    /// `BumpMap3` : troisième relief de l'eau récente (`Water2019`, `Water2022` : `water_clouds.dds`)
+    pub const WATER_BUMP3: u32 = 1_652_574_888;
     /// `Foam` : couleur de la mousse (`water_foam_algae_C.dds` : bulles des algues d'Hossin)
     pub const WATER_FOAM: u32 = 1_617_206_093;
     /// `FoamNormal` : relief des bulles (`water_foam_N.dds`)
     pub const WATER_FOAM_NORMAL: u32 = 60_282_692;
     /// `Overlay` : nappe d'algues des marais (`Hossin_Props_Water_Algae_OC.dds`) ; RGB couleur des
-    /// algues, A eau libre (blanc) ou couverte (gris)
+    /// algues, A eau libre (blanc) ou couverte (gris). Même nom, donc même emplacement, pour la
+    /// couleur superposée des matériaux `TwoSided` (voir [`super::Mesh::two_sided_overlay`]) et de
+    /// l'écorce des arbres (`Trunk`)
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
+    /// `OverlayNM` : relief des algues des marais (`Hossin_Props_Water_Algae_N.dds`)
+    pub const WATER_OVERLAY_NM: u32 = 1_378_333_147;
     /// `AurLookup` : table de couleur des matériaux Auraxium (armures et armes
     /// `AuraxiumCharacter`, garnitures de véhicules `AuraxiumRigid`, `AuraxiumVehicle`… :
     /// `Auraxium_3.dds` TR, `Auraxium_2.dds` NC, `Auraxium_VS.dds`), lue selon le reflet de la vue. Ses réglages sont lus par leur nom
@@ -101,7 +116,8 @@ pub mod slot {
 pub const FORCEFIELD_COLOR: u32 = -1_823_134_255i32 as u32;
 
 /// Texture de la distorsion des champs de force (`ForceFieldDistortion`) : valeur par défaut de
-/// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux.
+/// `DistortionTexture` dans l'effet du jeu (`TextureFile = noise`), absente des matériaux. C'est
+/// aussi le bruit (`Noise`) de l'effet de l'eau `Water2013`, qui place les algues des marais.
 pub const FORCEFIELD_DISTORTION_TEXTURE: &str = "noise.dds";
 static FORCEFIELD_NOISE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| FORCEFIELD_DISTORTION_TEXTURE.to_string());
 
@@ -178,7 +194,8 @@ pub struct Mesh {
     /// chenilles (`TankTread`) : défilement de la texture (UV0, en u) par mètre parcouru le long
     /// de l'axe +z du modèle, voir [`tread_rate`] ; 0 pour les autres matériaux
     pub tread: f32,
-    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
+    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol, structures,
+    /// flore du sol et feuillages : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
@@ -193,23 +210,32 @@ impl Mesh {
             .flatten()
             .chain(self.terrain_detail.iter().map(|d| &d.0))
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
+            .chain(self.slot_texture(slot::BUMP_DETAIL).filter(|_| self.bump_detail().is_some()))
+            .chain(self.two_sided_overlay())
             .chain(self.water_textures())
             .chain(self.aur_lookup())
             .chain(self.structure_textures())
             .chain(self.glow_textures().into_iter().flatten())
-            .chain((self.is_hologram() || self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow")).then(|| &*FORCEFIELD_NOISE))
+            .chain((self.is_hologram() || self.is_forcefield() && !self.material_definition.eq_ignore_ascii_case("AdditiveGlow") || self.is_swamp_water()).then(|| &*FORCEFIELD_NOISE))
+    }
+
+    /// Eau des marais (`SwampWater`, technique `Swamp` de l'effet `Water2013`).
+    pub fn is_swamp_water(&self) -> bool {
+        self.material_definition.eq_ignore_ascii_case("SwampWater")
     }
 
     /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
     /// `Structure`, `StructureNoOcclusion`, `StructureInstanced`), 2 pour `StructureBlend`
     /// (`structureblend.efb`, et sa version instanciée), 3 pour `StructureTint`, 4 pour
-    /// `StructureSnow`, 0 sinon.
+    /// `StructureSnow`, 5 pour l'écorce des arbres (`Trunk`, `trunk.efb` : même relief de détail et
+    /// même couleur superposée que `Structure`), 0 sinon.
     pub fn structure_kind(&self) -> u8 {
         match self.material_definition.to_ascii_lowercase().as_str() {
             "structure" | "structurenoocclusion" | "structureinstanced" => 1,
             "structureblend" | "structureblendinstanced" => 2,
             "structuretint" => 3,
             "structuresnow" => 4,
+            "trunk" | "trunkinstanced" => 5,
             _ => 0,
         }
     }
@@ -220,6 +246,7 @@ impl Mesh {
             1 | 4 => &[slot::TILING_OVERLAY],
             2 => &[slot::TILING_OVERLAY, slot::DIFFUSE_B, slot::SPEC_B, slot::BLEND_MASK],
             3 => &[slot::TILING_OVERLAY, slot::TILING_TINT],
+            5 => &[slot::WATER_OVERLAY],
             _ => &[],
         };
         slots.iter().filter_map(|s| self.slot_texture(*s))
@@ -241,7 +268,7 @@ impl Mesh {
     /// remplissages (`grey.dds`, couleurs unies).
     pub fn water_textures(&self) -> impl Iterator<Item = &String> {
         let water = self.material_definition.to_ascii_lowercase().contains("water");
-        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
+        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_BUMP3, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_OVERLAY_NM, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
             .into_iter()
             .filter(move |_| water)
             .filter_map(|s| self.water_slot(s))
@@ -253,6 +280,27 @@ impl Mesh {
             let t = t.to_ascii_lowercase();
             t != "grey.dds" && !t.contains("slate_blue") && !t.contains("_bark_")
         })
+    }
+
+    /// Relief de détail d'un matériau rigide du shader `bump` du jeu (salles des bases, mobilier) :
+    /// sa cubemap de motifs et sa dose. `None` pour les autres matériaux, ou sans relief de détail.
+    pub fn bump_detail(&self) -> Option<(&str, f32)> {
+        let cube = self.slot_texture(slot::BUMP_DETAIL).filter(|_| is_bump_rigid(&self.material_definition))?;
+        let (_, dose) = self.params.iter().find(|(k, _)| *k == slot::BUMP_DETAIL_DOSE)?;
+        let dose = dose.first().copied().filter(|k| (0.0..=16.0).contains(k))?;
+        Some((cube, dose))
+    }
+
+    /// Tôle ajourée et marquages (`TwoSided` et ses variantes) : caillebotis des passerelles, bandes
+    /// des pistes. Le shader du jeu les découpe par l'alpha de leur couleur ; aucun de ces matériaux
+    /// ne règle de relief de détail, que le shader laisse alors à zéro.
+    pub fn is_two_sided(&self) -> bool {
+        self.material_definition.get(..8).is_some_and(|d| d.eq_ignore_ascii_case("TwoSided"))
+    }
+
+    /// Couleur superposée d'un matériau [`Self::is_two_sided`], sur le 2e jeu d'UV et sans masque.
+    pub fn two_sided_overlay(&self) -> Option<&String> {
+        self.slot_texture(slot::WATER_OVERLAY).filter(|_| self.is_two_sided())
     }
 
     /// Paramètre numérique du matériau (voir [`Self::params`]).
@@ -326,6 +374,12 @@ pub struct Model {
     pub covered_slots: Vec<String>,
     /// effets composites de l'acteur (.adr `EffectList`), ex. `EFX_PlantBulbs_1`
     pub effects: Vec<String>,
+}
+
+/// Tangente ou binormale d'un sommet : octets de 0 à 1, à ramener entre −1 et 1, ou nombres décimaux
+/// déjà signés (`Float3` : flore du sol, `BumpSkin`).
+fn frame_vector(ty: ElemType, v: Vec4) -> Vec3 {
+    if ty == ElemType::Float3 { v.truncate() } else { v.truncate() * 2.0 - 1.0 }
 }
 
 fn read_elem(ty: ElemType, b: &[u8]) -> Vec4 {
@@ -550,6 +604,8 @@ impl Model {
                 let mut pos = Vec3::ZERO;
                 let mut normal: Option<Vec3> = None;
                 let mut tangent: Option<Vec3> = None;
+                // sens du repère (W de la tangente, −1 ou 1) : textures posées en miroir
+                let mut mirror = -1.0;
                 let mut binormal: Option<Vec3> = None;
                 let mut uv = Vec2::ZERO;
                 let mut uv1: Option<Vec2> = None;
@@ -567,8 +623,11 @@ impl Model {
                         ("Normal", 0) => {
                             normal = Some(if e.ty == ElemType::UByte4N { val.truncate() * 2.0 - 1.0 } else { val.truncate() })
                         }
-                        ("Tangent", 0) => tangent = Some(val.truncate() * 2.0 - 1.0),
-                        ("Binormal", 0) => binormal = Some(val.truncate() * 2.0 - 1.0),
+                        ("Tangent", 0) => {
+                            tangent = Some(frame_vector(e.ty, val));
+                            mirror = if val.w < 0.5 { -1.0 } else { 1.0 };
+                        }
+                        ("Binormal", 0) => binormal = Some(frame_vector(e.ty, val)),
                         ("Texcoord", 0) => uv = Vec2::new(val.x, val.y),
                         ("Texcoord", 1) => uv1 = Some(Vec2::new(val.x, val.y)),
                         ("Texcoord", 2) => uv2 = Some(Vec2::new(val.x, val.y)),
@@ -584,8 +643,10 @@ impl Model {
                         _ => {}
                     }
                 }
+                // normale absente : tangente × binormale × ce sens, comme les shaders du jeu. Sans lui, une
+                // face en miroir a sa normale à l'envers (la neige de `StructureBlend` se pose dessous).
                 let n = normal
-                    .unwrap_or_else(|| binormal.unwrap_or(Vec3::Y).cross(tangent.unwrap_or(Vec3::X)))
+                    .unwrap_or_else(|| tangent.unwrap_or(Vec3::X).cross(binormal.unwrap_or(Vec3::Y)) * mirror)
                     .normalize_or_zero();
                 // repère tangent : tangente orthogonalisée + sens de la binormale
                 let tangent4 = match (tangent, binormal) {
@@ -662,7 +723,10 @@ impl Model {
             let def_water = def_name.to_ascii_lowercase().contains("water");
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
             let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
-            let def_structure = def_name.to_ascii_lowercase().starts_with("structure");
+            let def_structure = ["structure", "trunk"].iter().any(|d| def_name.to_ascii_lowercase().starts_with(d));
+            let def_bump = is_bump_rigid(&def_name);
+            let def_flora = def_name.to_ascii_lowercase().starts_with("floramodel");
+            let def_foliage = def_name.to_ascii_lowercase().starts_with("foliage");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -694,7 +758,7 @@ impl Model {
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
                 tread,
-                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump || def_flora || def_foliage).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))
@@ -743,6 +807,13 @@ fn palette_indexed(map: &[crate::dme::BoneMapEntry], used: impl Iterator<Item = 
 mod tests {
     use super::*;
 
+    #[test]
+    fn frame_vectors_by_type() {
+        // flore du sol : déjà entre −1 et 1, à ne pas ramener une seconde fois
+        assert_eq!(frame_vector(ElemType::Float3, Vec4::new(-1.0, 0.0, 0.5, 1.0)), Vec3::new(-1.0, 0.0, 0.5));
+        assert_eq!(frame_vector(ElemType::UByte4N, Vec4::new(0.0, 0.5, 1.0, 1.0)), Vec3::new(-1.0, 0.0, 1.0));
+    }
+
     /// Boucle de chenille : brin du bas (y = 0) où u croît de 0,25 par mètre vers +z, brin du
     /// haut (y = 1) où il décroît, deux sommets de large.
     #[test]
@@ -774,6 +845,40 @@ mod tests {
 
     fn vert(p: [f32; 3], n: [f32; 3]) -> Vertex {
         Vertex { position: p, normal: n, uv: [0.0; 2], joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv1: [0.0; 2], uv2: [0.0; 2], color: [0.0; 4] }
+    }
+
+    /// Relief de détail des salles : cubemap et dose lues à leurs emplacements, textures à charger
+    /// comprises, et pour les matériaux rigides du shader `bump` seulement.
+    #[test]
+    fn bump_detail_reads_rooms_only() {
+        let mesh = |definition: &str| Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            material_definition: definition.into(),
+            layout: String::new(),
+            textures: Vec::new(),
+            texture_slots: vec![(slot::BUMP_DETAIL, "Shared_Building_Interior_DN.dds".into())],
+            diffuse: None,
+            normal_map: None,
+            specular: None,
+            camo: None,
+            decal: None,
+            terrain_detail: Vec::new(),
+            terrain_edges: 0,
+            terrain_blend: None,
+            terrain_ecos: Vec::new(),
+            terrain_layers: None,
+            color: None,
+            detail_repeat: 17.0,
+            water_tint: None,
+            tread: 0.0,
+            params: vec![(slot::BUMP_DETAIL_DOSE, vec![0.6])],
+        };
+        let room = mesh("BumpRigid");
+        assert_eq!(room.bump_detail(), Some(("Shared_Building_Interior_DN.dds", 0.6)));
+        assert!(room.render_textures().any(|t| t == "Shared_Building_Interior_DN.dds"));
+        assert_eq!(mesh("Vehicle").bump_detail(), None);
+        assert_eq!(Mesh { params: Vec::new(), ..room }.bump_detail(), None);
     }
 
     #[test]

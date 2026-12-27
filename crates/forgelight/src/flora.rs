@@ -82,6 +82,19 @@ impl FloraTile {
     }
 }
 
+impl FloraTile {
+    /// Normale du sol (unitaire, vers le haut, axes du monde) du triangle qui porte une plante.
+    pub fn ground_normal(&self, p: &FloraInstance) -> [f32; 3] {
+        let up = glam::Vec3::Y;
+        let Some(t) = self.triangles.get(p.triangle()) else { return up.into() };
+        // (sommets : x, z, hauteur)
+        let [a, b, c] = t.map(|i| self.vertices.get(i as usize).map(|v| glam::Vec3::new(v[0], v[2], v[1])));
+        let (Some(a), Some(b), Some(c)) = (a, b, c) else { return up.into() };
+        let n = (b - a).cross(c - a).normalize_or(up);
+        (if n.y < 0.0 { -n } else { n }).into()
+    }
+}
+
 struct Reader<'a> {
     d: &'a [u8],
     p: usize,

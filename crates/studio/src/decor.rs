@@ -26,12 +26,16 @@ pub const MAX_TEXTURE: u32 = 1024;
 /// la pleine résolution du jeu (2048 pour la plupart des bâtiments).
 pub const MAX_COMPRESSED_TEXTURE: u32 = 4096;
 
-/// Cartes proposées : (nom du fichier sans `.zone`, nom affiché).
+/// Cartes proposées si le jeu ouvert les a (voir [`has_zone`]) : (nom du fichier sans `.zone`, nom affiché).
 pub const ZONES: &[(&str, &str)] = &[
     ("Indar", "Indar"),
     ("Amerish", "Amerish"),
     ("Esamir", "Esamir"),
     ("Hossin", "Hossin"),
+    ("Oshur", "Oshur"),
+    ("Nexus", "Nexus"),
+    ("Sanctuary", "Sanctuaire"),
+    ("OutfitWars", "Outfit Wars"),
     ("VR", "Réalité virtuelle (VR)"),
     ("Tutorial", "Tutoriel"),
     ("quickload", "quickload"),
@@ -42,8 +46,38 @@ pub fn zone_label(label: &'static str) -> &'static str {
     match label {
         "Réalité virtuelle (VR)" => tr!(label, "Virtual reality (VR)"),
         "Tutoriel" => tr!(label, "Tutorial"),
+        "Sanctuaire" => tr!(label, "Sanctuary"),
         l => l,
     }
+}
+
+/// Un des jeux ouverts a-t-il cette carte ? (Oshur et suivantes : après 2019.)
+pub fn has_zone(game: &GameData, zone: &str) -> bool {
+    let file = format!("{zone}.zone");
+    game.index.contains(&file) || game.recent().is_some_and(|r| r.index.contains(&file))
+}
+
+/// Lit une carte, avec le jeu qui la donne : ses terrains, modèles, textures et effets sont à y
+/// prendre aussi. C'est le jeu récent s'il est ouvert ([`GameData::set_recent`]), sauf avec
+/// `old_map` ; l'autre sert si la carte y manque ou n'y est pas lisible.
+fn read_zone<'a>(game: &'a GameData, zone: &str, old_map: bool) -> Result<(&'a GameData, Zone)> {
+    let file = format!("{zone}.zone");
+    let mut games: Vec<&GameData> = game.recent().into_iter().chain([game]).collect();
+    if old_map {
+        games.reverse();
+    }
+    games.retain(|g| g.index.contains(&file));
+    let mut error = None;
+    for g in games {
+        match g.read(&file).and_then(|d| Zone::parse(&d)) {
+            Ok(z) => return Ok((g, z)),
+            Err(e) => {
+                eprintln!("carte {file} ({}) : {e:#}", g.root.display());
+                error.get_or_insert(e);
+            }
+        }
+    }
+    Err(error.unwrap_or_else(|| anyhow::anyhow!("asset introuvable : {file}"))).with_context(|| trf!("lecture de {file}", "reading {file}"))
 }
 
 fn yes() -> bool {
@@ -127,6 +161,9 @@ pub struct DecorSettings {
     /// Absent des anciens projets, qui gardent leur image (balises et bâtons lumineux simplifiés).
     #[serde(default)]
     pub effects: bool,
+    /// carte du jeu de 2019 même si un jeu plus récent est ouvert
+    #[serde(default)]
+    pub old_map: bool,
 }
 
 /// Ambiance d'Indar de PlanetSideLocal, réglée à la main sur des captures du jeu (à 11 h 12) : un
@@ -164,6 +201,7 @@ impl Default for DecorSettings {
             clouds_light: 1.0,
             ground_saturation: 1.0,
             effects: true,
+            old_map: false,
         }
     }
 }
@@ -231,6 +269,14 @@ pub fn is_flora(actor: &str) -> bool {
     a.contains("flora") || a.contains("_grass")
 }
 
+/// Vrai si l'emprise au sol d'un modèle posé (boîte `lo`..`hi` × `m`) touche le cercle autour de `center`.
+fn reaches(m: &Mat4, lo: Vec3, hi: Vec3, center: [f32; 2], radius: f32) -> bool {
+    let corners = (0..8).map(|k| m.transform_point3(Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z })));
+    let (a, b) = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c), b.max(c)));
+    let (dx, dz) = (center[0] - center[0].clamp(a.x, b.x), center[1] - center[1].clamp(a.z, b.z));
+    dx * dx + dz * dz <= radius * radius
+}
+
 /// Objets de la carte que le jeu ne montre pas : les bâtons lumineux des marais d'Hossin
 /// (`Hossin_Props_Lightstick_Orange/Blue/Red`). Leur maillage, une tige blanche de 1,80 m au bout
 /// en losange (`white.dds`, sans couleur), ne sert qu'à porter l'effet `EFX_Hossin_Lightstick_*` :
@@ -239,39 +285,37 @@ pub fn is_hidden_in_game(actor: &str) -> bool {
     actor.to_ascii_lowercase().starts_with("hossin_props_lightstick_")
 }
 
-/// Couleur (sRGB 0..255) de la lumière d'un bâton lumineux d'Hossin, d'après sa variante. Son
-/// effet `EFX_Hossin_Lightstick_*` (`toolName="Light"`) n'est pas dans les archives : la couleur
-/// suit le nom, l'intensité et la portée ([`LIGHTSTICK_LIGHT`]) sont choisies pour le studio.
-pub fn lightstick_color(actor: &str) -> Option<[u8; 3]> {
+/// Lumière d'un bâton lumineux d'Hossin, d'après sa variante : couleur, intensité et portée (m) de
+/// `ENV_Hossin_lightstick_*` dans les définitions d'effets du jeu. Sert quand les effets du décor
+/// sont coupés ; sinon, c'est l'effet lui-même qui l'allume.
+fn lightstick_values(actor: &str) -> Option<([f32; 3], f32, f32)> {
     let a = actor.to_ascii_lowercase();
     let v = a.strip_prefix("hossin_props_lightstick_")?;
     Some(if v.starts_with("orange") {
-        [255, 130, 35]
+        ([0.992, 0.671, 0.0], 0.22, 20.0)
     } else if v.starts_with("blue") {
-        [60, 150, 255]
+        ([0.110, 0.8, 1.0], 0.25, 25.0)
     } else if v.starts_with("red") {
-        [255, 45, 30]
+        ([1.0, 0.392, 0.408], 0.15, 20.0)
     } else {
         return None;
     })
 }
 
-/// Lampe d'un bâton lumineux : intensité (échelle de [`crate::render::DecorLight`] : 1 = lampe
-/// d'arche), portée (m) et hauteur au-dessus du pied (m, le losange au bout de la tige).
-const LIGHTSTICK_LIGHT: (f32, f32, f32) = (0.5, 8.0, 1.7);
+/// Hauteur de cette lumière au-dessus du pied (m, le losange au bout de la tige).
+const LIGHTSTICK_HEIGHT: f32 = 1.7;
 
 /// Lampe colorée d'un bâton lumineux posé sur la carte, dans le repère du studio.
 fn lightstick_light(actor: &str, inst: &forgelight::zone::Instance, origin: Vec3) -> Option<crate::render::DecorLight> {
-    let c = lightstick_color(actor)?;
-    let (intensity, range, height) = LIGHTSTICK_LIGHT;
-    let tip = inst.matrix().transform_point3(Vec3::new(0.0, height, 0.0));
-    let scale = inst.scale.max_element().max(0.1);
+    let (color, intensity, range) = lightstick_values(actor)?;
+    let tip = inst.matrix().transform_point3(Vec3::new(0.0, LIGHTSTICK_HEIGHT, 0.0));
     Some(crate::render::DecorLight {
         pos: tip - origin,
-        range: range * scale,
-        color: Vec3::from(c.map(|v| crate::sky::srgb_to_linear(v as f32))) * intensity,
+        range,
+        color: Vec3::from(color) * intensity,
         spot: None,
-        game_law: None,
+        game_law: Some(1.0),
+        placed: true,
     })
 }
 
@@ -347,10 +391,9 @@ pub fn load(
     progress: &AtomicUsize,
     total: &AtomicUsize,
 ) -> Result<DecorData> {
-    let file = format!("{}.zone", settings.zone);
-    let zone = Zone::parse(&game.read(&file)?).with_context(|| trf!("lecture de {file}", "reading {file}"))?;
+    let (map, zone) = read_zone(game, &settings.zone, settings.old_map)?;
     let mut settings = settings.clone();
-    let terrain = if settings.terrain { load_terrain(game, &zone, &settings)? } else { TerrainParts::default() };
+    let terrain = if settings.terrain { load_terrain(map, &zone, &settings)? } else { TerrainParts::default() };
     if settings.ground.is_none() {
         settings.ground = Some(terrain.ground.or_else(|| estimate_ground(&zone, settings.center)).unwrap_or(0.0));
     }
@@ -383,7 +426,23 @@ pub fn load(
             }
         }
     }
-    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings));
+    // nappes d'eau : une seule plaque peut couvrir toute la carte (Esamir), son centre loin d'ici
+    for o in zone.objects.iter().filter(|o| o.actor.to_ascii_lowercase().contains("water") && !is_hidden_in_game(&o.actor)) {
+        let out = |i: &&forgelight::zone::Instance| {
+            let (dx, dz) = (i.position.x - settings.center[0], i.position.z - settings.center[1]);
+            dx * dx + dz * dz > r2
+        };
+        if !o.instances.iter().any(|i| out(&i)) {
+            continue;
+        }
+        let Ok(m) = map.load_model(&o.actor) else { continue };
+        for i in o.instances.iter().filter(out) {
+            if reaches(&i.matrix(), m.bounds_min, m.bounds_max, settings.center, settings.radius) {
+                placed.push((o.actor.clone(), to_studio * i.matrix(), !i.no_shadow, None));
+            }
+        }
+    }
+    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings, !std::ptr::eq(map, game)));
     let mut actors: BTreeSet<&String> = placed.iter().map(|p| &p.0).collect();
     // modèles de la flore du sol : tous ceux de la carte, la caméra pouvant aller partout
     actors.extend(ground_flora.iter().flat_map(|g| &g.models));
@@ -394,7 +453,7 @@ pub fn load(
     let loaded: Vec<(String, Result<Model>)> = actors
         .par_iter()
         .map(|a| {
-            let r = game.load_model(a);
+            let r = map.load_model(a);
             progress.fetch_add(1, Ordering::Relaxed);
             ((*a).clone(), r)
         })
@@ -412,7 +471,13 @@ pub fn load(
     }
 
     // effets : leurs objets (hologrammes…) sont des modèles comme les autres
-    let mut effects = crate::fx::load(game, &zone, &settings);
+    let mut effects = crate::fx::load(map, &zone, &settings);
+    // (le ciel, donc son vent, ne suit pas toujours le jeu de la carte : voir `sky`)
+    effects.wind = crate::sky::particle_wind(game, &settings.zone);
+    let force = crate::render::DecorLight::textures_force(game.recent().is_some());
+    for l in effects.lights.iter_mut().chain(&mut stick_lights) {
+        l.color *= force;
+    }
     for (n, m) in std::mem::take(&mut effects.models) {
         if !models.iter().any(|(k, _)| *k == n) {
             models.push((n, m));
@@ -434,7 +499,7 @@ pub fn load(
     let textures: Vec<(String, dds::Image)> = names
         .par_iter()
         .filter_map(|t| {
-            let r = game.load_texture_gpu(t);
+            let r = map.load_texture_gpu(t);
             progress.fetch_add(1, Ordering::Relaxed);
             match r {
                 Ok(mut img) => {
@@ -476,7 +541,8 @@ pub fn load(
     let relief = terrain_relief(&terrain.quads, origin, solid_triangles(&models, &instances, origin)).map(std::sync::Arc::new);
     textures.extend(terrain.details);
     for t in terrain.quads {
-        instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: t.near, tint: None });
+        // le terrain lointain aussi fait de l'ombre : au soleil rasant, celle d'une montagne porte loin
+        instances.push(DecorInstance { asset: t.name.clone(), matrix: to_studio, cast_shadow: true, tint: None });
         textures.push((t.texture_name, t.texture));
         textures.extend(t.normal);
         textures.extend(t.blend);
@@ -490,9 +556,9 @@ pub fn load(
             let (dx, dz) = (l.position.x - settings.center[0], l.position.z - settings.center[1]);
             l.range > 0.0 && dx * dx + dz * dz <= r2
         })
-        .map(|l| crate::render::DecorLight::from_zone(l, origin))
+        .map(|l| crate::render::DecorLight::from_zone(l, origin, game.recent().is_some()))
         .collect();
-    let beacons = beacons(game, &models, &instances);
+    let beacons = beacons(map, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);
     let noise = crate::sky::noise_volume(game);
     Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora, relief })
@@ -501,9 +567,9 @@ pub fn load(
 // ---------------------------------------------------------------- flore du sol
 
 /// Distance (m) jusqu'où la flore du sol (herbes, fougères, nénuphars…) est posée autour de la
-/// caméra : le jeu ne la dessine que de près, et elle compte des dizaines de milliers de plantes
-/// dans ce rayon.
-pub const GROUND_FLORA_RADIUS: f32 = 150.0;
+/// caméra. Le shader du jeu l'efface entre 45 et 60 m (voir `flora_distance` du rendu) ; la marge
+/// couvre le chemin fait par la caméra avant que la flore ne soit reposée.
+pub const GROUND_FLORA_RADIUS: f32 = 60.0 + GROUND_FLORA_REFRESH;
 
 /// La flore est reposée quand une caméra s'éloigne de plus de cette distance (m) du point
 /// autour duquel elle l'a été.
@@ -516,6 +582,8 @@ const FLORA_CHUNK: f32 = 256.0;
 #[derive(Clone, Copy, Debug)]
 struct Plant {
     pos: [f32; 3],
+    /// normale du sol sous la plante, sur laquelle elle est redressée
+    up: Vec3,
     yaw: f32,
     scale: f32,
     /// rang du modèle dans [`GroundFlora::models`]
@@ -534,6 +602,8 @@ struct Plant {
 /// de milliers.
 pub struct GroundFlora {
     zone: String,
+    /// carte du jeu récent ([`GameData::recent`])
+    recent: bool,
     /// modèles des plantes de la carte
     pub models: Vec<String>,
     /// (écosystème, couche) → (modèle, échelle min, échelle max)
@@ -549,7 +619,7 @@ pub struct GroundFlora {
 }
 
 impl GroundFlora {
-    pub fn new(zone: &Zone, settings: &DecorSettings) -> Self {
+    pub fn new(zone: &Zone, settings: &DecorSettings, recent: bool) -> Self {
         let mut models: Vec<String> = Vec::new();
         let mut layers = std::collections::HashMap::new();
         for eco in &zone.ecos {
@@ -568,6 +638,7 @@ impl GroundFlora {
         }
         Self {
             zone: settings.zone.clone(),
+            recent,
             models,
             layers,
             center: settings.center,
@@ -604,6 +675,7 @@ impl GroundFlora {
         if eyes.is_empty() || !self.needs_update(eyes) {
             return None;
         }
+        let game = game.recent().filter(|_| self.recent).unwrap_or(game);
         let t = std::time::Instant::now();
         let centers: Vec<[f32; 2]> = eyes.iter().map(|e| self.to_game(*e)).collect();
         let r = GROUND_FLORA_RADIUS;
@@ -633,7 +705,7 @@ impl GroundFlora {
                 }
                 let matrix = Mat4::from_scale_rotation_translation(
                     Vec3::splat(p.scale),
-                    glam::Quat::from_rotation_y(p.yaw),
+                    glam::Quat::from_rotation_arc(Vec3::Y, p.up) * glam::Quat::from_rotation_y(p.yaw),
                     Vec3::new(x, y, z) - origin,
                 );
                 let asset = self.models[p.model as usize].clone();
@@ -670,6 +742,7 @@ impl GroundFlora {
                     let Some(&(model, min_scale, max_scale)) = self.layers.get(&(te.eco, li)) else { continue };
                     for p in plants {
                         let Some(pos) = t.place(p) else { continue };
+                        let up = Vec3::from(t.ground_normal(p));
                         // tirage stable : cap et taille d'après la valeur de la plante
                         let h = p.packed.wrapping_mul(0x9E37_79B9) ^ (p.packed >> 15);
                         let yaw = (h & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU;
@@ -678,7 +751,7 @@ impl GroundFlora {
                         // teinte : octets B, V, R, A (comme une couleur Direct3D)
                         let [b, g, r, _] = p.tint;
                         let tint = [r, g, b].map(|c| crate::sky::srgb_to_linear(c as f32));
-                        out.push(Plant { pos, yaw, scale, model, tint });
+                        out.push(Plant { pos, up, yaw, scale, model, tint });
                     }
                 }
             }
@@ -737,7 +810,9 @@ pub struct TerrainParts {
 
 /// Carte de normales d'un quart, rangée comme un `_N` (X dans A, Y dans G) mais en repère du
 /// monde : X = x du monde (alpha de `ColorNX`), Y = z du monde (alpha de `SpecNY`). Convention
-/// vérifiée contre les normales du maillage (flcli `normales`, cos moyen ≈ 0,97).
+/// vérifiée contre les normales du maillage (flcli `normales`, cos moyen ≈ 0,97). Les deux canaux
+/// libres portent le spéculaire (R) et le lissé (B), rouge et vert de `SpecNY` : le shader du
+/// terrain lointain du jeu (`TerrainLodTile`) prend l'un tel quel et 1 − l'autre comme rugosité.
 fn terrain_normals(color: &dds::Image, spec: &dds::Image) -> Option<dds::Image> {
     if (color.width, color.height) != (spec.width, spec.height) {
         return None;
@@ -748,7 +823,7 @@ fn terrain_normals(color: &dds::Image, spec: &dds::Image) -> Option<dds::Image> 
         .zip(&spec.mips)
         .take_while(|(c, s)| c.len() == s.len())
         .map(|(c, s)| {
-            c.chunks_exact(4).zip(s.chunks_exact(4)).flat_map(|(c, s)| [128, s[3], 128, c[3]]).collect()
+            c.chunks_exact(4).zip(s.chunks_exact(4)).flat_map(|(c, s)| [s[0], s[3], s[1], c[3]]).collect()
         })
         .collect();
     (!mips.is_empty()).then(|| dds::Image::rgba(color.width, color.height, mips))
@@ -815,6 +890,9 @@ fn eco_detail(game: &GameData, e: &forgelight::zone::Eco) -> Result<dds::Image> 
     Ok(dds::Image::rgba(c.width, c.height, mips))
 }
 
+/// Côté de l'image de la teinte du sol d'un quart, en points.
+const TINT_SIDE: usize = 128;
+
 /// Carte de mélange d'un quart (128 px, 1 m par pixel) assemblée à partir des tuiles de 64 m du
 /// `.cnk0` de même nom, avec les écosystèmes de chaque tuile (numéros du `.zone`, −1 : aucun).
 ///
@@ -823,6 +901,8 @@ fn eco_detail(game: &GameData, e: &forgelight::zone::Eco) -> Result<dds::Image> 
 /// l'écosystème 0, qui fait le fond. Vérifié avec la flore (`flcli melange`) : les plantes d'un
 /// écosystème tombent là où son canal est fort (≈ 230 sur 255), les autres canaux restant bas.
 /// Les lignes de l'image suivent le x du monde, les colonnes le z, comme la couleur du quart.
+/// L'image rendue fait le double en hauteur : sa moitié basse est la teinte du sol (voir
+/// [`quad_tint`]).
 fn quad_blend(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) -> Option<(dds::Image, Vec<i32>)> {
     const T: usize = 64;
     let (ci, cj) = ((q >> 1) as i32, (q & 1) as i32);
@@ -858,7 +938,55 @@ fn quad_blend(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) 
             }
         }
     }
-    found.then(|| (dds::Image::rgba(2 * T as u32, 2 * T as u32, vec![px]), ecos))
+    px.extend(quad_tint(tiles, a, b, (ci, cj)));
+    found.then(|| (dds::Image::rgba(2 * T as u32, 4 * T as u32, vec![px]), ecos))
+}
+
+/// Teinte du sol d'un quart (`TINT_SIDE` points de côté, RGBA) : la couleur des sommets du
+/// maillage fin du `.cnk0`, sur laquelle le shader `Terrain5LayerLod` du jeu incruste le détail
+/// des écosystèmes. Le premier et le dernier point tombent sur les bords du quart : deux quarts
+/// voisins y lisent la même teinte. Alpha 0 : pas de sommet, teinte inconnue.
+fn quad_tint(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, (ci, cj): (i32, i32)) -> Vec<u8> {
+    const N: usize = TINT_SIDE;
+    let step = 128.0 / (N - 1) as f32;
+    let mut px = vec![0u8; N * N * 4];
+    for t in tiles {
+        let (tz, tx) = (t.x - a, t.y - b);
+        if !(0..4).contains(&tx) || !(0..4).contains(&tz) || tx / 2 != ci || tz / 2 != cj {
+            continue;
+        }
+        let (ox, oz) = ((tx % 2) as f32 * 64.0, (tz % 2) as f32 * 64.0);
+        for tri in &t.triangles {
+            let [Some(p), Some(q), Some(r)] = tri.map(|i| t.vertices.get(i as usize).map(|v| (v[0] + ox, v[1] + oz))) else { continue };
+            let [cp, cq, cr] = tri.map(|i| t.colors.get(i as usize).copied().unwrap_or([128; 4]));
+            let area = (q.0 - p.0) * (r.1 - p.1) - (r.0 - p.0) * (q.1 - p.1);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let span = |lo: f32, hi: f32| ((lo / step).ceil().max(0.0) as usize, ((hi / step).floor().max(0.0) as usize).min(N - 1));
+            let (y0, y1) = span(p.0.min(q.0).min(r.0) - 1e-3, p.0.max(q.0).max(r.0) + 1e-3);
+            let (x0, x1) = span(p.1.min(q.1).min(r.1) - 1e-3, p.1.max(q.1).max(r.1) + 1e-3);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (wx, wz) = (y as f32 * step, x as f32 * step);
+                    let u = ((wx - p.0) * (r.1 - p.1) - (r.0 - p.0) * (wz - p.1)) / area;
+                    let v = ((q.0 - p.0) * (wz - p.1) - (wx - p.0) * (q.1 - p.1)) / area;
+                    if u < -1e-3 || v < -1e-3 || u + v > 1.002 {
+                        continue;
+                    }
+                    let d = (y * N + x) * 4;
+                    // (octets B, V, R, A)
+                    for k in 0..3 {
+                        let c = 2 - k;
+                        let value = cp[c] as f32 * (1.0 - u - v) + cq[c] as f32 * u + cr[c] as f32 * v;
+                        px[d + k] = value.round().clamp(0.0, 255.0) as u8;
+                    }
+                    px[d + 3] = 255;
+                }
+            }
+        }
+    }
+    px
 }
 
 /// Textures de détail des écosystèmes, en deux tableaux à couches de même taille (une couche
@@ -1356,8 +1484,8 @@ pub struct OverviewImage {
     pub rgba: Vec<u8>,
 }
 
-pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage> {
-    let zone = Zone::parse(&game.read(&format!("{zone_name}.zone"))?)?;
+pub fn build_overview(game: &GameData, zone_name: &str, old_map: bool) -> Result<OverviewImage> {
+    let (game, zone) = read_zone(game, zone_name, old_map)?;
     let overview = zone
         .overview(zone_name, |t| game.load_texture(t).ok())
         .with_context(|| format!("pas de vue d'ensemble pour {zone_name}"))?;
@@ -1386,6 +1514,43 @@ pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deux tuiles voisines, deux teintes : chacune colore son côté, les bords compris ; hors des
+    /// tuiles connues, l'alpha reste à 0.
+    #[test]
+    fn ground_tint_reaches_the_edges() {
+        let tile = |x, y, bgra| forgelight::flora::FloraTile {
+            x,
+            y,
+            ecos: Vec::new(),
+            vertices: vec![[0.0, 0.0, 5.0], [64.0, 0.0, 5.0], [0.0, 64.0, 5.0], [64.0, 64.0, 5.0]],
+            colors: vec![bgra; 4],
+            triangles: vec![[0, 1, 2], [1, 3, 2]],
+            blend_dds: Vec::new(),
+            tail: Vec::new(),
+        };
+        // `x` de la tuile suit le z du monde (colonnes), `y` le x (lignes)
+        let px = quad_tint(&[tile(-12, -20, [10, 20, 30, 255]), tile(-11, -20, [40, 50, 60, 255])], -12, -20, (0, 0));
+        let at = |row: usize, col: usize| &px[(row * TINT_SIDE + col) * 4..][..4];
+        assert_eq!(at(0, 0), [30, 20, 10, 255]);
+        assert_eq!(at(0, TINT_SIDE - 1), [60, 50, 40, 255]);
+        assert_eq!(at(TINT_SIDE - 1, 0)[3], 0);
+    }
+
+    /// Une grande plaque compte dès que son bord touche le cercle, même si son centre est loin ;
+    /// une petite, au même endroit, non.
+    #[test]
+    fn wide_sheets_reach_the_circle() {
+        let m = Mat4::from_translation(Vec3::new(-140.0, -6.0, -35.0));
+        let reach = |half: f32| reaches(&m, Vec3::new(-half, 0.0, -half), Vec3::new(half, 0.0, half), [2387.0, 645.0], 1000.0);
+        assert!(reach(4000.0));
+        assert!(reach(1600.0));
+        assert!(!reach(1400.0));
+        // coin du cercle : à portée sur chaque axe, mais pas en diagonale
+        let one = Mat4::IDENTITY;
+        assert!(!reaches(&one, Vec3::splat(-1.0), Vec3::splat(1.0), [10.0, 10.0], 12.0));
+        assert!(reaches(&one, Vec3::splat(-1.0), Vec3::splat(1.0), [10.0, 10.0], 13.0));
+    }
 
     /// Relief d'un vrai décor comparé à la hauteur exacte du terrain du jeu (dossier du jeu
     /// pris dans la configuration du studio). `cargo test -- --ignored relief_real`
@@ -1664,9 +1829,9 @@ mod tests {
 
     #[test]
     fn lightstick_lamp() {
-        assert_eq!(lightstick_color("Hossin_Props_Lightstick_Blue.adr"), Some([60, 150, 255]));
-        assert_eq!(lightstick_color("hossin_props_lightstick_red.adr"), Some([255, 45, 30]));
-        assert_eq!(lightstick_color("Hossin_Props_SwampBulbs02.adr"), None);
+        assert_eq!(lightstick_values("Hossin_Props_Lightstick_Blue.adr").unwrap().2, 25.0);
+        assert_eq!(lightstick_values("hossin_props_lightstick_red.adr").unwrap().1, 0.15);
+        assert!(lightstick_values("Hossin_Props_SwampBulbs02.adr").is_none());
         let inst = forgelight::zone::Instance {
             position: Vec3::new(100.0, 7.0, -50.0),
             rotation: Vec3::ZERO,
@@ -1676,9 +1841,9 @@ mod tests {
             lod_mul: 1.0,
         };
         let l = lightstick_light("Hossin_Props_Lightstick_Orange.adr", &inst, Vec3::new(100.0, 5.0, -50.0)).unwrap();
-        // au bout de la tige (1,7 m × 2), portée à l'échelle
+        // au bout de la tige (1,7 m × 2), portée du jeu
         assert!((l.pos - Vec3::new(0.0, 2.0 + 3.4, 0.0)).length() < 1e-4);
-        assert_eq!(l.range, 16.0);
-        assert!(l.spot.is_none() && l.color.x > l.color.z);
+        assert_eq!(l.range, 20.0);
+        assert!(l.placed && l.spot.is_none() && l.color.x > l.color.z);
     }
 }

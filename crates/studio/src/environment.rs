@@ -442,17 +442,29 @@ fn heading_dir(heading: f32, pitch: f32) -> [f32; 3] {
     [p.cos() * h.sin(), p.sin(), p.cos() * h.cos()]
 }
 
+/// Ciel `dome` vu à travers la part de brume `f`, de luminance `lum`, éclairée par le soleil diffusé
+/// `sun` et par la part `back` de la sonde qui la contient (voir [`fog_in_probe`]).
+fn hazed(dome: f32, f: f32, lum: f32, sun: f32, back: f32) -> f32 {
+    ((1.0 - f) * dome + f * lum * sun) / (1.0 - f * lum * back).max(1e-3)
+}
+
 /// Brume rendue dans la sonde du ciel, comme le jeu : en mode sonde (`g_skyRenderMode` ≠ 0),
 /// `Cloud.fx` dessine ses nuages sans test de profondeur et `fog.fx` met la profondeur à celle
 /// du ciel. La sonde (`g_skyLightSampler`) contient donc sa propre brume, que le brouillard
 /// relit ensuite (et l'éclairage d'ambiance, `globalLight.fx`). Rendue à chaque image, elle
 /// converge vers le point fixe de `fog.fx` appliqué au ciel, par canal :
-/// P = ((1 − f) D + f · lum · phase · soleil) / (1 − f · lum),
+/// P = ((1 − f) D + f · lum · phase · soleil) / (1 − f · lum · part),
 /// où D est le dôme, f la part de brume d'un rayon du ciel (distance (`FadeRange` proche +
 /// lointain) / 2, densité selon l'altitude, œil au plancher) et lum la luminance de la couleur
 /// du brouillard. Le soleil diffusé (orange au lever et au coucher) s'y accumule : sans elle,
 /// la brume d'Indar à 19 h 30 sortait deux fois trop sombre et gris-bleu.
-fn fog_in_probe(pano: &mut Pano, sky: &crate::sky::Sky, pf: ProbeFog) {
+///
+/// « part » est celle de la lumière du ciel dans la brume (`Sky::fog_sky`), comme dans la vue directe :
+/// à 1, la brume blanche et presque opaque d'Hossin à 0 h 30 s'éclairait elle-même sans fin et
+/// sortait deux fois trop claire (écart de 44 sur 255 avec le jeu, 9 à 0,3).
+///
+/// `sun_gain` : gain du soleil diffusé, par rapport à sa luminosité dans le studio.
+fn fog_in_probe(pano: &mut Pano, sky: &crate::sky::Sky, pf: ProbeFog, sun_gain: f32) {
     let (Some(f), Some(s)) = (&sky.fog, &sky.sun) else { return };
     let density = f.density * pf.density.max(0.0);
     let kb = pf.strength.clamp(0.0, 1.0);
@@ -464,7 +476,7 @@ fn fog_in_probe(pano: &mut Pano, sky: &crate::sky::Sky, pf: ProbeFog) {
     let mn = fc[0].min(fc[1]).min(fc[2]);
     let chroma = fc.map(|c| c - mn);
     let sd = heading_dir(s.heading, s.pitch);
-    let sun = s.color.map(|c| c * s.intensity);
+    let sun = s.color.map(|c| c * s.intensity * sun_gain);
     let dist = (f.fade[0] + f.fade[1].max(f.fade[0] + 1.0)) * 0.5;
     let (w, h) = (pano.w, pano.h);
     for y in 0..h {
@@ -479,12 +491,11 @@ fn fog_in_probe(pano: &mut Pano, sky: &crate::sky::Sky, pf: ProbeFog) {
             let mie = 0.809_524 * (a8 * a8 + 0.25);
             let mie2 = 0.409_091 * (a8 + 0.5);
             let ray = 0.1875 * (ca * ca + 1.0);
-            let r = fs * lum;
             let px = &mut pano.px[y * w + x];
             for c in 0..3 {
                 let k = (chroma[c] * 2.0 - 1.0).powi(2);
                 let phase = mie2 + k * (mie + chroma[c] * (ray - mie) - mie2);
-                px[c] = ((1.0 - fs) * px[c] + r * phase * sun[c]) / (1.0 - r).max(1e-3);
+                px[c] = hazed(px[c], fs, lum, phase * sun[c], sky.fog_sky);
             }
         }
     }
@@ -499,9 +510,15 @@ fn dome_direction(u: f32, v: f32) -> [f32; 3] {
 /// Ambiance d'une carte, d'après son ciel à l'heure choisie (repris de PlanetSideLocal) : le dôme
 /// et son auréole, le relief lointain du continent (`<Probe>` du ciel) éclairé par le soleil et
 /// ce dôme, et la brume. Dans les unités du studio (1 = plein soleil), avec le dôme tel que le
-/// studio l'affiche (exposant HDR de son alpha compris). Même repère que les autres
+/// studio l'affiche (exposant HDR de son alpha compris), sauf la nuit sur les cartes où le jeu éclaire
+/// plus cette sonde que le ciel visible (`Sky::probe_exposure`). Même repère que les autres
 /// panoramas (u = 0,5 vers +Z).
-pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap {
+///
+/// Rend deux sondes : celle que relit le brouillard, avec la brume, et celle qui éclaire la scène.
+/// Les ciels à l'exposition du jeu y gardent la brume, avec une part du soleil (voir
+/// `sky::HAZE_LIGHT_SUN`). Les autres s'en passent : avec tout le soleil, elle rendait à l'aube des
+/// ombres et des salles trop claires et trop roses.
+pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> (EnvMap, EnvMap) {
     let (w, h) = (SKY_W, SKY_H);
     let mut pano = match sky.image.to_rgba() {
         Ok(i) => Pano::from_image(&i).resized(w, h),
@@ -512,9 +529,9 @@ pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap
     for y in 0..h {
         for x in 0..w {
             let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp`
+            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp` (ou `ProbeEvComp`)
             let px = &mut pano.px[y * w + x];
-            let k = crate::sky::dome_alpha_scale(px[3]) * sky.dome_exposure;
+            let k = crate::sky::dome_alpha_scale(px[3]) * sky.probe_exposure;
             for c in px.iter_mut().take(3) {
                 *c *= k;
             }
@@ -570,12 +587,18 @@ pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap
             }
         }
     }
-    fog_in_probe(&mut pano, sky, fog);
-    // du repère du dôme à celui des panoramas du studio : une demi-image
-    for row in pano.px.chunks_exact_mut(w) {
-        row.rotate_left(w / 2);
+    let mut light = Pano { w, h, px: pano.px.clone() };
+    if let Some(gain) = sky.haze_light {
+        fog_in_probe(&mut light, sky, fog, gain);
     }
-    finish_as(&pano, 1.0, true)
+    fog_in_probe(&mut pano, sky, fog, 1.0);
+    // du repère du dôme à celui des panoramas du studio : une demi-image
+    for p in [&mut pano, &mut light] {
+        for row in p.px.chunks_exact_mut(w) {
+            row.rotate_left(w / 2);
+        }
+    }
+    (finish_as(&pano, 1.0, true), finish_as(&light, 1.0, true))
 }
 
 /// Facteur qui ramène l'éclairement moyen d'un panorama au niveau du studio.
@@ -723,6 +746,14 @@ mod tests {
     }
 
     /// Ciel blanc et sol noir : une normale vers le haut reçoit plus qu'une normale vers le bas.
+    #[test]
+    fn opaque_white_haze_does_not_light_itself_forever() {
+        // brume d'Hossin à 0 h 30 : blanche, presque opaque
+        assert!((hazed(0.2, 1.0, 1.0, 0.1, 0.3) - 0.1 / 0.7).abs() < 1e-6);
+        // sans brume, le dôme passe tel quel
+        assert_eq!(hazed(0.2, 0.0, 1.0, 0.1, 0.3), 0.2);
+    }
+
     #[test]
     fn sky_lights_from_above() {
         let (w, h) = (64, 32);

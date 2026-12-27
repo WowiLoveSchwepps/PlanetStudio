@@ -399,10 +399,32 @@ fn hash(parts: [u32; 5]) -> f32 {
 /// tirée au hasard : la densité est la même, mais une image ne dépend que de la caméra et du temps
 /// de la timeline (pas des images vues avant), et la place d'un effet ne suit pas la caméra. Il
 /// grandit et rapetisse aux bords de ces distances et de sa durée.
+///
+/// Zone `at_center` : une rafale à la fois près de son centre, tant que la caméra est dans la zone.
 fn random_places(area: u32, a: &RandomArea, ground: &Ground, eye: Vec3, time: f32) -> Vec<(Mat4, f32)> {
     let mut out = Vec::new();
     let (dx, dz) = (eye.x - a.center.x, eye.z - a.center.z);
     if dx.hypot(dz) > a.radius + a.max_dist {
+        return out;
+    }
+    if a.at_center {
+        let slot = (time * a.freq).floor() as i32;
+        for k in slot - (RANDOM_LIFE * a.freq).ceil() as i32 - 1..=slot {
+            let h = |n: u32| hash([area, k as u32, n, 0, 0]);
+            // écart entre deux lancements : de 0,3 à 1,7 fois la moyenne (3 à 15 s pour 9)
+            let age = time - (k as f32 + 0.7 * h(0)) / a.freq;
+            let size = (age / 0.5).min((RANDOM_LIFE - age) / 0.5).min(1.0);
+            if size <= 0.0 {
+                continue;
+            }
+            let (sin, cos) = (h(1) * std::f32::consts::TAU).sin_cos();
+            let d = a.min_dist + (a.max_dist - a.min_dist).max(0.0) * h(2);
+            let (x, z) = (a.center.x + sin * d, a.center.z + cos * d);
+            let y = if a.on_ground { ground.at(x, z) } else { Some(a.center.y) };
+            let Some(y) = y else { continue };
+            let rot = Quat::from_rotation_y(h(3) * std::f32::consts::TAU);
+            out.push((Mat4::from_scale_rotation_translation(Vec3::splat(size), rot, Vec3::new(x, y, z)), (h(4) * 8_388_607.0).floor()));
+        }
         return out;
     }
     // effets en même temps, et part du tour où le jeu les pose
@@ -452,6 +474,7 @@ mod tests {
             min_dist: 10.0,
             max_dist: 60.0,
             freq: 1.5,
+            at_center: false,
             in_front: false,
             on_ground: false,
             effects: Vec::new(),
@@ -472,6 +495,18 @@ mod tests {
         }
         // hors de la zone : rien
         assert!(random_places(0, &a, &Ground::default(), Vec3::new(900.0, 0.0, 0.0), 7.3).is_empty());
+    }
+
+    #[test]
+    fn area_relative_effects_stay_at_the_center() {
+        let a = RandomArea { center: Vec3::new(50.0, 7.0, 0.0), radius: 150.0, min_dist: 1.0, max_dist: 5.0, freq: 1.0 / 9.0, at_center: true, ..area() };
+        let at = |k: i32| random_places(0, &a, &Ground::default(), Vec3::new(120.0, 0.0, 0.0), k as f32 * 0.5);
+        let n: usize = (0..4000).map(|k| at(k).len()).sum();
+        // une rafale de 4 s toutes les 9 s
+        assert!((n as f32 / 4000.0 - 4.0 / 9.0).abs() < 0.05, "{n}");
+        for (m, _) in (0..400).flat_map(at) {
+            assert!((1.0..=5.001).contains(&(m.w_axis.truncate() - a.center).length()));
+        }
     }
 
     #[test]

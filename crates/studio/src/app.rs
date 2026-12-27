@@ -44,6 +44,9 @@ use std::time::Instant;
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
     game_path: Option<String>,
+    /// jeu installé plus récent, dont on reprend les textures des bâtiments (facultatif)
+    #[serde(default)]
+    recent_path: Option<String>,
     last_project: Option<String>,
     /// qualité graphique de la vue
     #[serde(default)]
@@ -467,6 +470,7 @@ pub struct StudioApp {
     config: Config,
     game: Option<Arc<GameData>>,
     game_path: String,
+    recent_path: String,
     game_error: Option<String>,
     /// fenêtre « Dossier de PlanetSide 2 » ouverte (choix en cours, ou changement demandé)
     game_setup: bool,
@@ -859,6 +863,7 @@ impl StudioApp {
         let loader = Loader::new(cc.egui_ctx.clone());
         let config = Config::load();
         crate::i18n::set(config.lang.unwrap_or_else(crate::i18n::Lang::from_system));
+        let recent_path = config.recent_path.clone().unwrap_or_default();
         let game_path = config.game_path.clone().unwrap_or_default().trim().to_string();
         let game_ok = !game_path.is_empty() && is_game_dir(std::path::Path::new(&game_path));
         let game_error = (!game_path.is_empty() && !game_ok).then(|| {
@@ -878,6 +883,7 @@ impl StudioApp {
             config,
             game: None,
             game_path: game_path.clone(),
+            recent_path,
             game_error,
             game_setup: false,
             updater: crate::update::Updater::new(),
@@ -1047,9 +1053,15 @@ impl StudioApp {
             ));
             return;
         }
+        // second dossier disparu : signalé si on vient de le choisir, ignoré au démarrage
+        let recent = Some(PathBuf::from(self.recent_path.trim())).filter(|p| !p.as_os_str().is_empty());
+        if self.game_setup && recent.as_ref().is_some_and(|p| !is_game_dir(p)) {
+            self.game_error = Some(trf!("Fichiers du jeu introuvables dans le dossier du jeu actuel :\n{}", "Game files not found in the current game's folder:\n{}", self.recent_path.trim()));
+            return;
+        }
         self.game_error = None;
         self.status = tr!("Ouverture des archives du jeu...", "Opening the game archives...").into();
-        self.loader.open_game(PathBuf::from(self.game_path.trim()));
+        self.loader.open_game(root, recent.filter(|p| is_game_dir(p)));
     }
 
     // -------------------------------------------------------------- chargement
@@ -1650,12 +1662,16 @@ impl StudioApp {
                             q.ao > 0.0,
                             crate::calc::drag(&mut pct).range(1.0..=crate::post::AO_SIZE_MAX * 100.0).speed(0.1).prefix(tr!("taille ", "size ")).suffix(" %"),
                         )
-                        .on_hover_text(tr!("Taille de la zone examinée, en part de la hauteur de l'image (12,5 % dans le jeu), sans dépasser l'équivalent de 20 m au loin", "Size of the area examined, as a share of the image height (12.5% in the game), capped at the equivalent of 20 m in the distance"))
+                        .on_hover_text(tr!("Taille de la zone examinée, en part de la hauteur de l'image, sans dépasser l'équivalent de 20 m au loin. Le ciel de la carte la réduit encore, comme dans le jeu (à 40 % sur Indar)", "Size of the area examined, as a share of the image height, capped at the equivalent of 20 m in the distance. The map's sky shrinks it further, as in the game (to 40% on Indar)"))
                         .changed()
                     {
                         q.ao_size = pct / 100.0;
                     }
                 });
+                ui.end_row();
+                ui.label(tr!("Reflets d'écran", "Screen reflections"));
+                ui.checkbox(&mut q.ssr, tr!("sols et métaux lisses", "smooth floors and metals"))
+                    .on_hover_text(tr!("Comme dans le jeu (« SSLR ») : le décor lisse reflète légèrement ce qui est visible à l'image, personnages compris. Rien de ce qui est hors champ", "As in the game (\"SSLR\"): smooth scenery faintly reflects what is visible in the image, characters included. Nothing outside the frame"));
                 ui.end_row();
                 ui.label(tr!("Particules", "Particles"));
                 egui::ComboBox::from_id_salt("partq").selected_text(q.particles.label()).show_ui(ui, |ui| {
@@ -1682,7 +1698,7 @@ impl StudioApp {
                     .selected_text(if q.flora_hq { tr!("Haute", "High") } else { tr!("Basse", "Low") })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut q.flora_hq, false, tr!("Basse (découpe nette)", "Low (hard cutout)"));
-                        ui.selectable_value(&mut q.flora_hq, true, tr!("Haute (bords lissés, feuillage garni au loin)", "High (smoothed edges, fuller foliage in the distance)"));
+                        ui.selectable_value(&mut q.flora_hq, true, tr!("Haute (bords lissés)", "High (smoothed edges)"));
                     })
                     .response
                     .on_hover_text(tr!("Les bords lissés demandent le MSAA", "Smoothed edges need MSAA"));
@@ -1779,6 +1795,8 @@ impl StudioApp {
                     self.adr_names = gd.index.names_with_ext("adr");
                     self.dme_names = gd.index.names_with_ext("dme");
                     self.mrn_names = gd.index.names_with_ext("mrn");
+                    // doublons 64 bits (`RifleX64.mrn`) : une autre version de Morpheme, pas lue
+                    self.mrn_names.retain(|n| !n.to_ascii_lowercase().ends_with("x64.mrn"));
                     self.camo_catalog = camo::catalog(&gd);
                     self.decal_catalog = decal::catalog(&gd);
                     self.load_impacts(&gd);
@@ -1792,11 +1810,13 @@ impl StudioApp {
                         self.dme_names.len()
                     );
                     self.config.game_path = Some(self.game_path.trim().to_string());
+                    self.config.recent_path = Some(self.recent_path.trim().to_string()).filter(|p| !p.is_empty());
                     self.config.save();
                     // bruit des champs de force, même sans décor
                     self.renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
-                    self.game = Some(gd);
+                    self.game = Some(gd.clone());
                     self.game_setup = false;
+                    self.reload_decor_from(&gd);
                     // cycles de marche des soldats (marche automatique d'une clé à l'autre)
                     if self.network.is_none() && !self.network_loading {
                         if let Some(g) = self.game.clone() {
@@ -4196,6 +4216,29 @@ impl StudioApp {
                         open_now = true;
                     }
                 });
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(tr!("Jeu actuel (facultatif)", "Current game (optional)")).strong());
+                ui.label(tr!(
+                    "Si PlanetSide 2 est installé sur ce PC, indique aussi son dossier : le décor \
+                     prendra ses cartes d'aujourd'hui (bases refaites, Oshur…), ses textures et les \
+                     nouveaux ciels d'Amerish, d'Esamir et d'Hossin. Rien n'y est modifié.",
+                    "If PlanetSide 2 is installed on this PC, set its folder too: the scenery will use \
+                     today's maps (rebuilt bases, Oshur…), its textures and the new skies of Amerish, \
+                     Esamir and Hossin. Nothing in it is modified."
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(tr!("📁 Parcourir…", "📁 Browse…")).clicked() {
+                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier du jeu actuel", "Current game folder"));
+                        let cur = PathBuf::from(self.recent_path.trim());
+                        if cur.is_dir() {
+                            dlg = dlg.set_directory(cur);
+                        }
+                        if let Some(dir) = dlg.pick_folder() {
+                            self.recent_path = dir.display().to_string();
+                        }
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.recent_path).desired_width(f32::INFINITY).hint_text(tr!("vide : cartes, textures et ciel de 2019", "empty: 2019 maps, textures and sky")));
+                });
             });
             if busy {
                 ui.add_space(6.0);
@@ -4223,6 +4266,7 @@ impl StudioApp {
             self.game_setup = false;
             self.game_error = None;
             self.game_path = self.config.game_path.clone().unwrap_or_default();
+            self.recent_path = self.config.recent_path.clone().unwrap_or_default();
         }
     }
 
@@ -6723,7 +6767,10 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
         ui.label(egui::RichText::new(tr!("Objectif", "Lens")).strong());
         ui.end_row();
         ui.label(tr!("Vignettage", "Vignette"));
-        ui.add(egui::Slider::new(&mut fx.vignette, 0.0..=1.0)).on_hover_text(tr!("Assombrit les bords de l'image", "Darkens the edges of the image"));
+        ui.add(egui::Slider::new(&mut fx.vignette, 0.0..=1.0)).on_hover_text(tr!(
+            "Assombrit les bords de l'image. Avec l'étalonnage du jeu, c'est le vignettage du jeu : 1 = comme lui",
+            "Darkens the edges of the image. With the game grading, it is the game's own vignette: 1 = same as the game"
+        ));
         ui.end_row();
         ui.label("Grain");
         ui.add(egui::Slider::new(&mut fx.grain, 0.0..=1.0)).on_hover_text(tr!("Grain de pellicule, un par pixel de l'image exportée", "Film grain, one per pixel of the exported image"));

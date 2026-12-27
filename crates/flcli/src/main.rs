@@ -419,7 +419,9 @@ fn main() -> Result<()> {
             println!("étendue des positions : {lo:.0} .. {hi:.0}");
             println!("acteurs introuvables : {missing}, sans modèle de base : {no_base}");
             for o in objs.iter().take(if filter.is_empty() { 40 } else { 400 }) {
-                let i = &o.instances[0];
+                // avec « @X,Z,R » : l'instance la plus proche du point, sinon la première
+                let d = |i: &forgelight::zone::Instance| near.as_ref().map_or(0.0, |v| (i.position.x - v[0]).hypot(i.position.z - v[1]));
+                let Some(i) = o.instances.iter().min_by(|a, b| d(a).total_cmp(&d(b))) else { continue };
                 println!(
                     "{:>6} × {:<60} vue {:>5.0} m  ex. pos {:.1} rot {:.3} éch {:.2}",
                     o.instances.len(),
@@ -434,6 +436,23 @@ fn main() -> Result<()> {
                     for i in o.instances.iter().take(40) {
                         println!("         pos {:.1} éch {:.2}", i.position, i.scale);
                     }
+                }
+            }
+            if let Some(v) = near.as_ref().filter(|v| v.len() == 3) {
+                for l in z.lights.iter().filter(|l| (l.position.x - v[0]).hypot(l.position.z - v[1]) <= v[2]) {
+                    println!(
+                        "  lumière {:<28} {:<20} {} pos {:.1} dir {:.2} portée {:.1} / {:.2} couleur {:?} cône {:.2?} ombre {}",
+                        l.name,
+                        l.color_name,
+                        if l.spot { "projecteur" } else { "ponctuelle" },
+                        l.position,
+                        l.direction(),
+                        l.range,
+                        l.inner_range,
+                        l.color,
+                        l.cone,
+                        l.shadow
+                    );
                 }
             }
         }
@@ -1035,7 +1054,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Signature des effets DX11 du jeu : assets sans nom dans la namelist, qui portent le nom de
+/// Signature des effets DX11 du jeu (`.dx11efb`, nommés d'après leur contenu) : ils portent le nom de
 /// l'effet (chaîne terminée par un zéro) à l'octet 0x78, puis ses shaders compilés, chacun un
 /// conteneur `DXBC` dont la taille totale est à l'octet 24.
 ///
@@ -1125,7 +1144,8 @@ fn extract_shaders(gd: &GameData, dir: &std::path::Path, filter: &str) -> Result
     let mut hashes: Vec<_> = gd.index.entries.keys().copied().collect();
     hashes.sort_unstable();
     for h in hashes {
-        if gd.index.names.contains_key(&h) {
+        // les effets sont sans nom ou en `.dx11efb` : inutile de lire les autres assets nommés
+        if gd.index.names.get(&h).is_some_and(|n| !n.to_ascii_lowercase().ends_with(".dx11efb")) {
             continue;
         }
         let Ok(data) = gd.index.read_entry(&gd.index.entries[&h]) else { continue };
