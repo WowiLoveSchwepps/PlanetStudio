@@ -374,8 +374,12 @@ pub struct RandomArea {
     pub radius: f32,
     pub min_dist: f32,
     pub max_dist: f32,
-    /// lancements par seconde (moyenne de `MinFrequency` et `MaxFrequency`)
+    /// lancements par seconde. `MinFrequency` et `MaxFrequency` sont lus comme des secondes entre
+    /// deux lancements : les rafales de neige d'Esamir (3 à 15) en feraient sinon neuf par seconde,
+    /// un brouillard que les captures du jeu ne montrent pas.
     pub freq: f32,
+    /// distances comptées depuis le centre de la zone (`AreaRelative`), pas depuis la caméra
+    pub at_center: bool,
     pub in_front: bool,
     pub on_ground: bool,
     /// fichiers `.xml` joués (minuscules) et leur repère local
@@ -426,7 +430,8 @@ pub fn areas(game: &GameData, defs: &FxDefs, zone: &str) -> (Vec<AreaEffect>, Ve
                         radius,
                         min_dist: f(p, "MinDistance"),
                         max_dist: f(p, "MaxDistance").max(1.0),
-                        freq: ((f(p, "MinFrequency") + f(p, "MaxFrequency")) * 0.5).max(0.05),
+                        freq: 2.0 / (f(p, "MinFrequency") + f(p, "MaxFrequency")).max(0.2),
+                        at_center: p.attribute("AreaRelative") == Some("1"),
                         in_front: p.attribute("OnlyPlaceInFrontOfCamera") == Some("1"),
                         on_ground: p.attribute("PlaceOnGround") == Some("1"),
                         effects: fx.particles.iter().map(|d| (d.file.to_ascii_lowercase(), d.local)).collect(),

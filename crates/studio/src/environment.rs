@@ -516,9 +516,10 @@ pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> (EnvMa
     for y in 0..h {
         for x in 0..w {
             let d = dome_direction((x as f32 + 0.5) / w as f32, (y as f32 + 0.5) / h as f32);
-            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp`
+            // comme `sky_color` de `render.rs` : exposant HDR de l'alpha, puis `EvComp`, et la part
+            // propre à l'ambiance
             let px = &mut pano.px[y * w + x];
-            let k = crate::sky::dome_alpha_scale(px[3]) * sky.dome_exposure;
+            let k = crate::sky::dome_alpha_scale(px[3]) * sky.dome_exposure * sky.ambient_gain;
             for c in px.iter_mut().take(3) {
                 *c *= k;
             }

@@ -5,7 +5,28 @@ use super::StudioApp;
 use crate::decor::{DecorData, DecorSettings, ZONES};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use forgelight::zone::Overview;
+use forgelight::GameData;
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::Ordering;
+
+/// Jeux ouverts et choix entre leurs cartes : quand il change, un même nom de modèle ou de texture
+/// peut désigner un autre fichier.
+#[derive(Clone, PartialEq)]
+struct Source {
+    game: PathBuf,
+    recent: Option<PathBuf>,
+    old_map: bool,
+}
+
+/// Carte et jeux dont elle vient.
+type MapKey = (String, Source);
+
+impl Source {
+    fn new(game: &GameData, old_map: bool) -> Self {
+        Self { game: game.root.clone(), recent: game.recent().map(|r| r.root.clone()), old_map }
+    }
+}
 
 pub(super) struct DecorState {
     /// décor affiché (ou en cours de chargement)
@@ -18,8 +39,8 @@ pub(super) struct DecorState {
     pub loading: bool,
     pub open: bool,
     /// vue d'ensemble de la carte du brouillon : (carte, texture, repère)
-    overview: Option<(String, egui::TextureHandle, Overview)>,
-    overview_error: Option<(String, String)>,
+    overview: Option<(MapKey, egui::TextureHandle, Overview)>,
+    overview_error: Option<(MapKey, String)>,
     /// grossissement de la vue d'ensemble (1 = carte entière)
     zoom: f32,
     /// centre de la vue d'ensemble (UV) quand l'utilisateur l'a déplacée ; `None` = centrée
@@ -36,6 +57,10 @@ pub(super) struct DecorState {
     pub flora: Option<crate::decor::GroundFlora>,
     /// relief du terrain affiché, pour poser les personnages au sol
     pub relief: Option<std::sync::Arc<crate::relief::Relief>>,
+    /// jeux du dernier décor demandé, puis modèles et textures que les décors en ont chargés
+    source: Option<Source>,
+    assets: HashSet<String>,
+    textures: HashSet<String>,
 }
 
 impl Default for DecorState {
@@ -56,6 +81,9 @@ impl Default for DecorState {
             particles_prepared: None,
             flora: None,
             relief: None,
+            source: None,
+            assets: HashSet::new(),
+            textures: HashSet::new(),
         }
     }
 }
@@ -77,11 +105,34 @@ impl StudioApp {
             self.status = tr!("Ouvrez d'abord le dossier du jeu", "Open the game folder first").into();
             return;
         };
+        let source = Source::new(&game, settings.old_map);
+        if self.decor.source.as_ref().is_some_and(|s| *s != source) {
+            self.forget_decor();
+        }
+        self.decor.source = Some(source);
         self.decor.request += 1;
         self.decor.loading = true;
         self.decor.applied = Some(settings.clone());
         self.status = trf!("Chargement du décor de {}…", "Loading the {} scenery…", settings.zone);
         self.loader.load_decor(game, settings, self.decor.request, self.renderer.texture_names());
+    }
+
+    /// Retire le décor avec ses modèles et ses textures, sauf ceux que la scène utilise.
+    fn forget_decor(&mut self) {
+        self.clear_decor();
+        let assets: Vec<String> = std::mem::take(&mut self.decor.assets).into_iter().filter(|a| !self.models.contains_key(a)).collect();
+        let textures: Vec<String> = std::mem::take(&mut self.decor.textures).into_iter().collect();
+        self.renderer.forget_decor(&assets, &textures);
+        // (leurs textures peuvent être celles d'un effet du décor)
+        self.decor.particles_prepared = None;
+    }
+
+    /// Un autre jeu vient d'être ouvert : relit le décor affiché s'il venait du précédent.
+    pub(super) fn reload_decor_from(&mut self, game: &GameData) {
+        let Some(s) = self.decor.applied.clone() else { return };
+        if self.decor.source.as_ref().is_some_and(|o| *o != Source::new(game, s.old_map)) {
+            self.request_decor(s);
+        }
     }
 
     pub(super) fn clear_decor(&mut self) {
@@ -103,6 +154,8 @@ impl StudioApp {
         match result {
             Ok(mut data) => {
                 crate::decor::upload(&mut self.renderer, &data);
+                self.decor.assets.extend(data.models.iter().map(|m| m.0.clone()));
+                self.decor.textures.extend(data.textures.iter().map(|t| t.0.clone()));
                 self.decor.flora = data.ground_flora.take();
                 self.decor.relief = data.relief.take();
                 if std::mem::take(&mut self.decor.sun_on_load) && data.settings.sun_follows {
@@ -534,14 +587,15 @@ impl StudioApp {
     }
 
     fn ensure_overview(&mut self, ctx: &egui::Context) {
-        let zone = self.decor.draft.zone.clone();
-        if self.decor.overview.as_ref().is_some_and(|o| o.0 == zone)
-            || self.decor.overview_error.as_ref().is_some_and(|e| e.0 == zone)
+        let Some(game) = &self.game else { return };
+        let (zone, old_map) = (self.decor.draft.zone.clone(), self.decor.draft.old_map);
+        let key: MapKey = (zone.clone(), Source::new(game, old_map));
+        if self.decor.overview.as_ref().is_some_and(|o| o.0 == key)
+            || self.decor.overview_error.as_ref().is_some_and(|e| e.0 == key)
         {
             return;
         }
-        let Some(game) = &self.game else { return };
-        match crate::decor::build_overview(game, &zone) {
+        match crate::decor::build_overview(game, &zone, old_map) {
             Ok(img) => {
                 let size = [img.overview.size as usize; 2];
                 let tex = ctx.load_texture(
@@ -549,10 +603,10 @@ impl StudioApp {
                     egui::ColorImage::from_rgba_unmultiplied(size, &img.rgba),
                     egui::TextureOptions::LINEAR,
                 );
-                self.decor.overview = Some((zone, tex, img.overview));
+                self.decor.overview = Some((key, tex, img.overview));
                 self.decor.overview_error = None;
             }
-            Err(e) => self.decor.overview_error = Some((zone, format!("{e:#}"))),
+            Err(e) => self.decor.overview_error = Some((key, format!("{e:#}"))),
         }
     }
 
@@ -581,7 +635,7 @@ impl StudioApp {
                 ui.label(tr!("Carte", "Map"));
                 let label = ZONES.iter().find(|z| z.0 == self.decor.draft.zone).map_or("?", |z| crate::decor::zone_label(z.1));
                 egui::ComboBox::from_id_salt("decor_zone").selected_text(label).show_ui(ui, |ui| {
-                    for (k, l) in ZONES {
+                    for (k, l) in ZONES.iter().filter(|z| self.game.as_ref().is_some_and(|g| crate::decor::has_zone(g, z.0))) {
                         if ui.selectable_label(self.decor.draft.zone == *k, crate::decor::zone_label(l)).clicked() && self.decor.draft.zone != *k {
                             self.decor.draft.zone = k.to_string();
                             self.decor.draft.center = [0.0, 0.0];
@@ -594,6 +648,12 @@ impl StudioApp {
                 ui.label("Zoom");
                 ui.add(egui::Slider::new(&mut self.decor.zoom, 1.0..=16.0).logarithmic(true).suffix("×"));
             });
+            if self.game.as_ref().is_some_and(|g| g.recent().is_some()) {
+                ui.checkbox(&mut self.decor.draft.old_map, tr!("Carte de 2019", "2019 map")).on_hover_text(tr!(
+                    "Le terrain et les bâtiments de l'ancien jeu, à la place de ceux du jeu actuel",
+                    "Terrain and buildings of the old game, instead of the current game's"
+                ));
+            }
             self.overview_widget(ui);
             ui.horizontal(|ui| {
                 ui.label(tr!("Lieu (x, z du jeu)", "Place (game x, z)"));
@@ -741,7 +801,7 @@ impl StudioApp {
     /// Vue d'ensemble cliquable : le clic choisit le lieu, le glisser déplace la vue, la molette
     /// zoome (autour du pointeur).
     fn overview_widget(&mut self, ui: &mut egui::Ui) {
-        if let Some((z, e)) = &self.decor.overview_error {
+        if let Some(((z, _), e)) = &self.decor.overview_error {
             ui.colored_label(Color32::from_rgb(255, 120, 100), format!("{z} : {e}"));
         }
         let Some((_, tex, ov)) = &self.decor.overview else { return };

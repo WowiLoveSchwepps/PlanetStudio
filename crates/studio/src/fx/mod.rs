@@ -163,16 +163,20 @@ fn anchor(m: Mat4, seed: f32) -> Anchor {
 
 /// Définitions des effets du jeu, lues une fois par installation (une à deux secondes).
 pub fn definitions(game: &GameData) -> Arc<FxDefs> {
-    static CACHE: Mutex<Option<(Vec<PathBuf>, Arc<FxDefs>)>> = Mutex::new(None);
+    // (deux jeux peuvent être ouverts : celui des armes et celui de la carte)
+    static CACHE: Mutex<Vec<(Vec<PathBuf>, Arc<FxDefs>)>> = Mutex::new(Vec::new());
     let mut c = CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some((_, d)) = c.as_ref().filter(|(packs, _)| *packs == game.index.packs) {
+    if let Some((_, d)) = c.iter().find(|(packs, _)| *packs == game.index.packs) {
         return d.clone();
     }
     let d = Arc::new(FxDefs::load(game));
     if d.is_empty() {
         eprintln!("effets : définitions du jeu introuvables, fichiers devinés d'après leur nom");
     }
-    *c = Some((game.index.packs.clone(), d.clone()));
+    if c.len() >= 2 {
+        c.remove(0);
+    }
+    c.push((game.index.packs.clone(), d.clone()));
     d
 }
 

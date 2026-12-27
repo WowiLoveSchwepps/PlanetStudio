@@ -419,7 +419,9 @@ fn main() -> Result<()> {
             println!("étendue des positions : {lo:.0} .. {hi:.0}");
             println!("acteurs introuvables : {missing}, sans modèle de base : {no_base}");
             for o in objs.iter().take(if filter.is_empty() { 40 } else { 400 }) {
-                let i = &o.instances[0];
+                // avec « @X,Z,R » : l'instance la plus proche du point, sinon la première
+                let d = |i: &forgelight::zone::Instance| near.as_ref().map_or(0.0, |v| (i.position.x - v[0]).hypot(i.position.z - v[1]));
+                let Some(i) = o.instances.iter().min_by(|a, b| d(a).total_cmp(&d(b))) else { continue };
                 println!(
                     "{:>6} × {:<60} vue {:>5.0} m  ex. pos {:.1} rot {:.3} éch {:.2}",
                     o.instances.len(),
@@ -434,6 +436,23 @@ fn main() -> Result<()> {
                     for i in o.instances.iter().take(40) {
                         println!("         pos {:.1} éch {:.2}", i.position, i.scale);
                     }
+                }
+            }
+            if let Some(v) = near.as_ref().filter(|v| v.len() == 3) {
+                for l in z.lights.iter().filter(|l| (l.position.x - v[0]).hypot(l.position.z - v[1]) <= v[2]) {
+                    println!(
+                        "  lumière {:<28} {:<20} {} pos {:.1} dir {:.2} portée {:.1} / {:.2} couleur {:?} cône {:.2?} ombre {}",
+                        l.name,
+                        l.color_name,
+                        if l.spot { "projecteur" } else { "ponctuelle" },
+                        l.position,
+                        l.direction(),
+                        l.range,
+                        l.inner_range,
+                        l.color,
+                        l.cone,
+                        l.shadow
+                    );
                 }
             }
         }

@@ -44,6 +44,9 @@ use std::time::Instant;
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
     game_path: Option<String>,
+    /// jeu installé plus récent, dont on reprend les textures des bâtiments (facultatif)
+    #[serde(default)]
+    recent_path: Option<String>,
     last_project: Option<String>,
     /// qualité graphique de la vue
     #[serde(default)]
@@ -467,6 +470,7 @@ pub struct StudioApp {
     config: Config,
     game: Option<Arc<GameData>>,
     game_path: String,
+    recent_path: String,
     game_error: Option<String>,
     /// fenêtre « Dossier de PlanetSide 2 » ouverte (choix en cours, ou changement demandé)
     game_setup: bool,
@@ -859,6 +863,7 @@ impl StudioApp {
         let loader = Loader::new(cc.egui_ctx.clone());
         let config = Config::load();
         crate::i18n::set(config.lang.unwrap_or_else(crate::i18n::Lang::from_system));
+        let recent_path = config.recent_path.clone().unwrap_or_default();
         let game_path = config.game_path.clone().unwrap_or_default().trim().to_string();
         let game_ok = !game_path.is_empty() && is_game_dir(std::path::Path::new(&game_path));
         let game_error = (!game_path.is_empty() && !game_ok).then(|| {
@@ -878,6 +883,7 @@ impl StudioApp {
             config,
             game: None,
             game_path: game_path.clone(),
+            recent_path,
             game_error,
             game_setup: false,
             updater: crate::update::Updater::new(),
@@ -1047,9 +1053,15 @@ impl StudioApp {
             ));
             return;
         }
+        // second dossier disparu : signalé si on vient de le choisir, ignoré au démarrage
+        let recent = Some(PathBuf::from(self.recent_path.trim())).filter(|p| !p.as_os_str().is_empty());
+        if self.game_setup && recent.as_ref().is_some_and(|p| !is_game_dir(p)) {
+            self.game_error = Some(trf!("Fichiers du jeu introuvables dans le dossier du jeu actuel :\n{}", "Game files not found in the current game's folder:\n{}", self.recent_path.trim()));
+            return;
+        }
         self.game_error = None;
         self.status = tr!("Ouverture des archives du jeu...", "Opening the game archives...").into();
-        self.loader.open_game(PathBuf::from(self.game_path.trim()));
+        self.loader.open_game(root, recent.filter(|p| is_game_dir(p)));
     }
 
     // -------------------------------------------------------------- chargement
@@ -1798,11 +1810,13 @@ impl StudioApp {
                         self.dme_names.len()
                     );
                     self.config.game_path = Some(self.game_path.trim().to_string());
+                    self.config.recent_path = Some(self.recent_path.trim().to_string()).filter(|p| !p.is_empty());
                     self.config.save();
                     // bruit des champs de force, même sans décor
                     self.renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
-                    self.game = Some(gd);
+                    self.game = Some(gd.clone());
                     self.game_setup = false;
+                    self.reload_decor_from(&gd);
                     // cycles de marche des soldats (marche automatique d'une clé à l'autre)
                     if self.network.is_none() && !self.network_loading {
                         if let Some(g) = self.game.clone() {
@@ -4202,6 +4216,29 @@ impl StudioApp {
                         open_now = true;
                     }
                 });
+                ui.add_space(8.0);
+                ui.label(egui::RichText::new(tr!("Jeu actuel (facultatif)", "Current game (optional)")).strong());
+                ui.label(tr!(
+                    "Si PlanetSide 2 est installé sur ce PC, indique aussi son dossier : le décor \
+                     prendra ses cartes d'aujourd'hui (bases refaites, Oshur…), ses textures et le \
+                     nouveau ciel d'Esamir. Rien n'y est modifié.",
+                    "If PlanetSide 2 is installed on this PC, set its folder too: the scenery will use \
+                     today's maps (rebuilt bases, Oshur…), its textures and the new Esamir sky. \
+                     Nothing in it is modified."
+                ));
+                ui.horizontal(|ui| {
+                    if ui.button(tr!("📁 Parcourir…", "📁 Browse…")).clicked() {
+                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier du jeu actuel", "Current game folder"));
+                        let cur = PathBuf::from(self.recent_path.trim());
+                        if cur.is_dir() {
+                            dlg = dlg.set_directory(cur);
+                        }
+                        if let Some(dir) = dlg.pick_folder() {
+                            self.recent_path = dir.display().to_string();
+                        }
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut self.recent_path).desired_width(f32::INFINITY).hint_text(tr!("vide : cartes, textures et ciel de 2019", "empty: 2019 maps, textures and sky")));
+                });
             });
             if busy {
                 ui.add_space(6.0);
@@ -4229,6 +4266,7 @@ impl StudioApp {
             self.game_setup = false;
             self.game_error = None;
             self.game_path = self.config.game_path.clone().unwrap_or_default();
+            self.recent_path = self.config.recent_path.clone().unwrap_or_default();
         }
     }
 

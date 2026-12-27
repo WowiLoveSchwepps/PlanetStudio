@@ -98,6 +98,8 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut effects = true;
     let mut indar_look = false;
     let mut decor_lights = 1.0f32;
+    let mut recent: Option<PathBuf> = None;
+    let mut old_map = false;
     let mut sun_rays = 1.0f32;
     let mut decor_ground: Option<f32> = None;
     let mut decor_shadow: Option<f32> = None;
@@ -183,6 +185,9 @@ pub fn run(args: &[String]) -> Result<()> {
             "--zoom" => zoom = it.next().context("--zoom FACTEUR")?.parse()?,
             "--aim" => aim = it.next().context("--aim MÈTRES")?.parse()?,
             "--no-relief" => quality.normal_maps = false,
+            // textures d'un jeu installé plus récent (lu, jamais écrit)
+            "--recent" | "--recent-textures" => recent = Some(PathBuf::from(it.next().context("--recent DOSSIER")?)),
+            "--old-map" => old_map = true,
             "--no-emissive" => quality.emissive = false,
             "--emissive" => quality.emissive_strength = it.next().context("--emissive INTENSITÉ")?.parse()?,
             "--quality" => {
@@ -360,6 +365,7 @@ pub fn run(args: &[String]) -> Result<()> {
     }
 
     let mut gd = GameData::open(&PathBuf::from(game_dir))?;
+    gd.set_recent(recent.as_deref())?;
     gd.load_namelist(&forgelight::default_namelist_path(), &Default::default())?;
 
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
@@ -409,6 +415,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     };
     if let Some(mut s) = decor.take() {
+        s.old_map = old_map;
         s.flora = !no_flora;
         s.terrain = !no_terrain;
         s.sky = !no_sky;

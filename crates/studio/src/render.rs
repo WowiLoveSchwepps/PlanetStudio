@@ -309,13 +309,10 @@ fn fog_parts(dir: vec3<f32>, dist0: f32) -> FogParts {
     // densité
     let dist = min(dist0, g.fog2.x);
     let od = g.fog.y * dist * fog_mean(dir, dist);
-    // Le soleil de la brume est celui des surfaces, gain compris (`g.sun.w`, voir `sun_gain` dans
-    // sky.rs) ; la lumière du ciel y est réduite d'autant plus. Sans cela, la brume restait claire à
-    // l'ombre et les rayons du soleil s'y perdaient. Calé sur l'ombre de deux ponts d'Indar (5,6 h
-    // et 6 h) : la meilleure part du ciel y est de 0,2, soit 1 / 2,3². Là où le gain vaut 1 (lune,
-    // autres cartes), rien ne change.
+    // le soleil de la brume est celui des surfaces, gain compris (`g.sun.w`) ; part de la lumière du
+    // ciel : voir `fog_sky` dans sky.rs
     let gain = max(g.sun.w, 1.0);
-    return FogParts(phase * g.sun.rgb * gain * lum, probe * lum / (gain * gain), max(1.0 - exp(-od), 0.0), od, dist);
+    return FogParts(phase * g.sun.rgb * gain * lum, probe * lum * g.fog_color.w, max(1.0 - exp(-od), 0.0), od, dist);
 }
 
 // densité moyenne du rayon jusqu'à `dist`, relativement au plancher (plus dense en dessous)
@@ -2508,9 +2505,10 @@ fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     var a = tex.a * smoothstep(-0.01, 0.03, d.y);
     // derrière le brouillard du ciel, et derrière les nuages (le jeu dessine les astres après eux
     // en `InvDestAlpha` : leur opacité les cache)
-    // (sauf le soleil : le jeu le montre blanc et net même à l'aube dans la brume)
+    // (la brume épargne le soleil : le jeu le montre blanc et net même à l'aube ; les nuages non :
+    // sur une vidéo d'Esamir, un nuage le cache tout entier, et des captures n'en laissent qu'un croissant)
     a = a * (1.0 - fog_terms(d, 1.0e6).a * (1.0 - sat.color.w));
-    if (u.eye.w > 0.5) { a = a * (1.0 - clouds(d).a * (1.0 - sat.color.w)); }
+    if (u.eye.w > 0.5) { a = a * (1.0 - clouds(d).a); }
     // disque du soleil et de la lune : sa texture est presque unie (211 à 222 en sRGB) alors que
     // les captures de nuit du jeu montrent des cratères bien marqués (×2 entre les taches et le
     // fond, en linéaire) ; le contraste est accentué autour de la valeur médiane (0,68)
@@ -4187,6 +4185,8 @@ pub struct Renderer {
     sky_sun: Option<crate::sky::Sun>,
     /// gain du soleil sur les surfaces (voir `Sky::sun_gain`), 1 sans ciel
     sun_gain: f32,
+    /// part de la lumière du ciel dans la brume (voir `Sky::fog_sky`)
+    fog_sky: f32,
     /// part du soleil que retire l'ombre du décor (voir `Sky::shadow_strength`), 1 sans ciel
     shadow_strength: f32,
     /// multiplicateurs des nuages : cumulus, stratus, clarté
@@ -5061,6 +5061,7 @@ impl Renderer {
             aureole: None,
             sky_sun: None,
             sun_gain: 1.0,
+            fog_sky: 1.0,
             shadow_strength: 1.0,
             cloud_gain: [1.0; 3],
             ground_saturation: 1.0,
@@ -5484,6 +5485,7 @@ impl Renderer {
         self.aureole = sky.and_then(|s| s.aureole());
         self.sky_sun = sky.and_then(|s| s.sun.clone());
         self.sun_gain = sky.map_or(1.0, |s| s.sun_gain);
+        self.fog_sky = sky.map_or(1.0, |s| s.fog_sky);
         self.shadow_strength = sky.map_or(1.0, |s| s.shadow_strength);
         self.sky_view = match sky.map(|s| &s.image) {
             Some(img) => Self::make_texture(&self.device, &self.queue, img.width, img.height, &img.mips[..1], COLOR_FORMAT),
@@ -6896,6 +6898,17 @@ impl Renderer {
         }
     }
 
+    /// Retire le décor et oublie ses modèles et ses textures (une autre version du jeu en a sous
+    /// les mêmes noms). `assets` ne doit pas contenir les modèles de la scène ; une texture qu'un
+    /// modèle restant utilise est gardée.
+    pub fn forget_decor(&mut self, assets: &[String], textures: &[String]) {
+        self.clear_decor();
+        for a in assets {
+            self.models.remove(a);
+        }
+        self.forget_preview(None, textures);
+    }
+
     /// Le décor est-il dessiné à cette image ?
     fn decor_active(&self) -> bool {
         self.decor_visible && self.decor.is_some()
@@ -7190,7 +7203,7 @@ impl Renderer {
                 None => [0.0, 0.0, 0.0, flag(self.post_settings.fx.game_grading)],
             },
             fog_color: match fog {
-                Some(f) => [f.color[0], f.color[1], f.color[2], 0.0],
+                Some(f) => [f.color[0], f.color[1], f.color[2], self.fog_sky],
                 None => [0.0; 4],
             },
             char_vp: char_shadow.as_ref().map(|s| s.light_vp).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),

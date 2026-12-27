@@ -569,6 +569,8 @@ impl Model {
                 let mut pos = Vec3::ZERO;
                 let mut normal: Option<Vec3> = None;
                 let mut tangent: Option<Vec3> = None;
+                // sens du repère (W de la tangente, −1 ou 1) : textures posées en miroir
+                let mut mirror = -1.0;
                 let mut binormal: Option<Vec3> = None;
                 let mut uv = Vec2::ZERO;
                 let mut uv1: Option<Vec2> = None;
@@ -586,7 +588,10 @@ impl Model {
                         ("Normal", 0) => {
                             normal = Some(if e.ty == ElemType::UByte4N { val.truncate() * 2.0 - 1.0 } else { val.truncate() })
                         }
-                        ("Tangent", 0) => tangent = Some(val.truncate() * 2.0 - 1.0),
+                        ("Tangent", 0) => {
+                            tangent = Some(val.truncate() * 2.0 - 1.0);
+                            mirror = if val.w < 0.5 { -1.0 } else { 1.0 };
+                        }
                         ("Binormal", 0) => binormal = Some(val.truncate() * 2.0 - 1.0),
                         ("Texcoord", 0) => uv = Vec2::new(val.x, val.y),
                         ("Texcoord", 1) => uv1 = Some(Vec2::new(val.x, val.y)),
@@ -603,8 +608,10 @@ impl Model {
                         _ => {}
                     }
                 }
+                // normale absente : tangente × binormale × ce sens, comme les shaders du jeu. Sans lui, une
+                // face en miroir a sa normale à l'envers (la neige de `StructureBlend` se pose dessous).
                 let n = normal
-                    .unwrap_or_else(|| binormal.unwrap_or(Vec3::Y).cross(tangent.unwrap_or(Vec3::X)))
+                    .unwrap_or_else(|| tangent.unwrap_or(Vec3::X).cross(binormal.unwrap_or(Vec3::Y)) * mirror)
                     .normalize_or_zero();
                 // repère tangent : tangente orthogonalisée + sens de la binormale
                 let tangent4 = match (tangent, binormal) {

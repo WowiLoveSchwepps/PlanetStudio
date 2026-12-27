@@ -26,12 +26,16 @@ pub const MAX_TEXTURE: u32 = 1024;
 /// la pleine résolution du jeu (2048 pour la plupart des bâtiments).
 pub const MAX_COMPRESSED_TEXTURE: u32 = 4096;
 
-/// Cartes proposées : (nom du fichier sans `.zone`, nom affiché).
+/// Cartes proposées si le jeu ouvert les a (voir [`has_zone`]) : (nom du fichier sans `.zone`, nom affiché).
 pub const ZONES: &[(&str, &str)] = &[
     ("Indar", "Indar"),
     ("Amerish", "Amerish"),
     ("Esamir", "Esamir"),
     ("Hossin", "Hossin"),
+    ("Oshur", "Oshur"),
+    ("Nexus", "Nexus"),
+    ("Sanctuary", "Sanctuaire"),
+    ("OutfitWars", "Outfit Wars"),
     ("VR", "Réalité virtuelle (VR)"),
     ("Tutorial", "Tutoriel"),
     ("quickload", "quickload"),
@@ -42,8 +46,38 @@ pub fn zone_label(label: &'static str) -> &'static str {
     match label {
         "Réalité virtuelle (VR)" => tr!(label, "Virtual reality (VR)"),
         "Tutoriel" => tr!(label, "Tutorial"),
+        "Sanctuaire" => tr!(label, "Sanctuary"),
         l => l,
     }
+}
+
+/// Un des jeux ouverts a-t-il cette carte ? (Oshur et suivantes : après 2019.)
+pub fn has_zone(game: &GameData, zone: &str) -> bool {
+    let file = format!("{zone}.zone");
+    game.index.contains(&file) || game.recent().is_some_and(|r| r.index.contains(&file))
+}
+
+/// Lit une carte, avec le jeu qui la donne : ses terrains, modèles, textures et effets sont à y
+/// prendre aussi. C'est le jeu récent s'il est ouvert ([`GameData::set_recent`]), sauf avec
+/// `old_map` ; l'autre sert si la carte y manque ou n'y est pas lisible.
+fn read_zone<'a>(game: &'a GameData, zone: &str, old_map: bool) -> Result<(&'a GameData, Zone)> {
+    let file = format!("{zone}.zone");
+    let mut games: Vec<&GameData> = game.recent().into_iter().chain([game]).collect();
+    if old_map {
+        games.reverse();
+    }
+    games.retain(|g| g.index.contains(&file));
+    let mut error = None;
+    for g in games {
+        match g.read(&file).and_then(|d| Zone::parse(&d)) {
+            Ok(z) => return Ok((g, z)),
+            Err(e) => {
+                eprintln!("carte {file} ({}) : {e:#}", g.root.display());
+                error.get_or_insert(e);
+            }
+        }
+    }
+    Err(error.unwrap_or_else(|| anyhow::anyhow!("asset introuvable : {file}"))).with_context(|| trf!("lecture de {file}", "reading {file}"))
 }
 
 fn yes() -> bool {
@@ -127,6 +161,9 @@ pub struct DecorSettings {
     /// Absent des anciens projets, qui gardent leur image (balises et bâtons lumineux simplifiés).
     #[serde(default)]
     pub effects: bool,
+    /// carte du jeu de 2019 même si un jeu plus récent est ouvert
+    #[serde(default)]
+    pub old_map: bool,
 }
 
 /// Ambiance d'Indar de PlanetSideLocal, réglée à la main sur des captures du jeu (à 11 h 12) : un
@@ -164,6 +201,7 @@ impl Default for DecorSettings {
             clouds_light: 1.0,
             ground_saturation: 1.0,
             effects: true,
+            old_map: false,
         }
     }
 }
@@ -348,10 +386,9 @@ pub fn load(
     progress: &AtomicUsize,
     total: &AtomicUsize,
 ) -> Result<DecorData> {
-    let file = format!("{}.zone", settings.zone);
-    let zone = Zone::parse(&game.read(&file)?).with_context(|| trf!("lecture de {file}", "reading {file}"))?;
+    let (map, zone) = read_zone(game, &settings.zone, settings.old_map)?;
     let mut settings = settings.clone();
-    let terrain = if settings.terrain { load_terrain(game, &zone, &settings)? } else { TerrainParts::default() };
+    let terrain = if settings.terrain { load_terrain(map, &zone, &settings)? } else { TerrainParts::default() };
     if settings.ground.is_none() {
         settings.ground = Some(terrain.ground.or_else(|| estimate_ground(&zone, settings.center)).unwrap_or(0.0));
     }
@@ -384,7 +421,7 @@ pub fn load(
             }
         }
     }
-    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings));
+    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings, !std::ptr::eq(map, game)));
     let mut actors: BTreeSet<&String> = placed.iter().map(|p| &p.0).collect();
     // modèles de la flore du sol : tous ceux de la carte, la caméra pouvant aller partout
     actors.extend(ground_flora.iter().flat_map(|g| &g.models));
@@ -395,7 +432,7 @@ pub fn load(
     let loaded: Vec<(String, Result<Model>)> = actors
         .par_iter()
         .map(|a| {
-            let r = game.load_model(a);
+            let r = map.load_model(a);
             progress.fetch_add(1, Ordering::Relaxed);
             ((*a).clone(), r)
         })
@@ -413,7 +450,9 @@ pub fn load(
     }
 
     // effets : leurs objets (hologrammes…) sont des modèles comme les autres
-    let mut effects = crate::fx::load(game, &zone, &settings);
+    let mut effects = crate::fx::load(map, &zone, &settings);
+    // (le ciel, donc son vent, ne suit pas toujours le jeu de la carte : voir `sky`)
+    effects.wind = crate::sky::particle_wind(game, &settings.zone);
     for (n, m) in std::mem::take(&mut effects.models) {
         if !models.iter().any(|(k, _)| *k == n) {
             models.push((n, m));
@@ -435,7 +474,7 @@ pub fn load(
     let textures: Vec<(String, dds::Image)> = names
         .par_iter()
         .filter_map(|t| {
-            let r = game.load_texture_gpu(t);
+            let r = map.load_texture_gpu(t);
             progress.fetch_add(1, Ordering::Relaxed);
             match r {
                 Ok(mut img) => {
@@ -492,9 +531,9 @@ pub fn load(
             let (dx, dz) = (l.position.x - settings.center[0], l.position.z - settings.center[1]);
             l.range > 0.0 && dx * dx + dz * dz <= r2
         })
-        .map(|l| crate::render::DecorLight::from_zone(l, origin, false))
+        .map(|l| crate::render::DecorLight::from_zone(l, origin, game.recent().is_some()))
         .collect();
-    let beacons = beacons(game, &models, &instances);
+    let beacons = beacons(map, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);
     let noise = crate::sky::noise_volume(game);
     Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora, relief })
@@ -538,6 +577,8 @@ struct Plant {
 /// de milliers.
 pub struct GroundFlora {
     zone: String,
+    /// carte du jeu récent ([`GameData::recent`])
+    recent: bool,
     /// modèles des plantes de la carte
     pub models: Vec<String>,
     /// (écosystème, couche) → (modèle, échelle min, échelle max)
@@ -553,7 +594,7 @@ pub struct GroundFlora {
 }
 
 impl GroundFlora {
-    pub fn new(zone: &Zone, settings: &DecorSettings) -> Self {
+    pub fn new(zone: &Zone, settings: &DecorSettings, recent: bool) -> Self {
         let mut models: Vec<String> = Vec::new();
         let mut layers = std::collections::HashMap::new();
         for eco in &zone.ecos {
@@ -572,6 +613,7 @@ impl GroundFlora {
         }
         Self {
             zone: settings.zone.clone(),
+            recent,
             models,
             layers,
             center: settings.center,
@@ -608,6 +650,7 @@ impl GroundFlora {
         if eyes.is_empty() || !self.needs_update(eyes) {
             return None;
         }
+        let game = game.recent().filter(|_| self.recent).unwrap_or(game);
         let t = std::time::Instant::now();
         let centers: Vec<[f32; 2]> = eyes.iter().map(|e| self.to_game(*e)).collect();
         let r = GROUND_FLORA_RADIUS;
@@ -1414,8 +1457,8 @@ pub struct OverviewImage {
     pub rgba: Vec<u8>,
 }
 
-pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage> {
-    let zone = Zone::parse(&game.read(&format!("{zone_name}.zone"))?)?;
+pub fn build_overview(game: &GameData, zone_name: &str, old_map: bool) -> Result<OverviewImage> {
+    let (game, zone) = read_zone(game, zone_name, old_map)?;
     let overview = zone
         .overview(zone_name, |t| game.load_texture(t).ok())
         .with_context(|| format!("pas de vue d'ensemble pour {zone_name}"))?;
