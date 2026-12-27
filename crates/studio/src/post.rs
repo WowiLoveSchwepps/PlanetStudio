@@ -29,7 +29,10 @@ use serde::{Deserialize, Serialize};
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Normales du décor, ramenées de [−1, 1] à [0, 1].
 pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
-const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Lumière cachée autour de chaque point (demi-résolution), codée comme [`AO_CODE`].
+const AO_HALF_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
+/// Occlusion prête à lire (pleine résolution).
+const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// Taille de l'occlusion ambiante par défaut et au plus : `a_fAOSize` du jeu (part de la hauteur de
 /// l'image), que son shader borne aussi à 1/8.
 pub const AO_SIZE_MAX: f32 = 0.125;
@@ -240,7 +243,52 @@ fn normal_at(pix: vec2<i32>, c: vec4<f32>) -> vec3<f32> {
 }
 "#;
 
+/// Codage de la lumière cachée : direction dans RVB, part dans A, de −1 à 1, 0 sur un niveau exact.
+/// Et normale enregistrée par la scène, ramenée à [−1, 1] (nulle là où aucun modèle n'est dessiné).
+const AO_CODE: &str = r#"
+fn ao_encode(v: vec4<f32>) -> vec4<f32> { return (v * 127.0 + 128.0) / 255.0; }
+fn ao_decode(v: vec4<f32>) -> vec4<f32> { return (v * 255.0 - 128.0) / 127.0; }
+
+fn scene_normal(pix: vec2<i32>) -> vec3<f32> {
+    let n = textureLoad(t_normal, clamp(pix, vec2<i32>(0), vec2<i32>(pu.size.xy) - 1), 0).rgb * 2.0 - 1.0;
+    let l2 = dot(n, n);
+    if (l2 < 0.01) { return vec3<f32>(0.0); }
+    return n * inverseSqrt(l2);
+}
+"#;
+
+/// Occlusion en pleine résolution (principe d'`ambientOcclusionUpsample` du jeu) : la lumière cachée,
+/// trouvée à la moitié de la résolution, est relue avec la normale de chaque pixel. Le relief des
+/// textures y compte, et un brin d'herbe, dont la normale est tirée vers la verticale, ne
+/// s'assombrit que si quelque chose le couvre. Des quatre points voisins (un motif complet de
+/// 2 × 2), ceux dont la normale s'écarte de celle du pixel pèsent moins.
+const AO_FULL_SHADER: &str = r#"
+@group(0) @binding(1) var t_half: texture_2d<f32>;
+@group(0) @binding(2) var t_normal: texture_2d<f32>;
+
+@fragment
+fn fs_ao_full(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let n = scene_normal(vec2<i32>(fc.xy));
+    let ratio = pu.size.xy / pu.size.zw;
+    let corner = vec2<i32>(round(fc.xy / ratio));
+    var sum = vec4<f32>(0.0);
+    var weight = 0.0;
+    for (var i = 0; i < 4; i++) {
+        let q = clamp(corner - vec2<i32>(i & 1, i >> 1), vec2<i32>(0), vec2<i32>(pu.size.zw) - 1);
+        let m = scene_normal(vec2<i32>((vec2<f32>(q) + 0.5) * ratio));
+        let k = 0.01 + pow(max(dot(n, m), 0.0), 8.0);
+        sum += ao_decode(textureLoad(t_half, q, 0)) * k;
+        weight += k;
+    }
+    let h = sum / weight;
+    // harmonique sphérique d'ordre 1 : ce que la surface perd de la lumière venue de tout son côté
+    let hidden = h.w * 0.25 + 0.48860252 * 1.023217 * dot(h.xyz, n);
+    return vec4<f32>(pow(clamp(1.0 - hidden, 0.0, 1.0), pu.params.x));
+}
+"#;
+
 const SSAO_SHADER: &str = r#"
+@group(0) @binding(3) var t_normal: texture_2d<f32>;
 
 // Occlusion ambiante du jeu (shader `ambientOcclusion`, décompilé), à la moitié de la résolution.
 // Autour du point, 24 points de l'écran sur une spirale : les `sampleOffsets32` du jeu (rayon
@@ -253,14 +301,16 @@ const SSAO_SHADER: &str = r#"
 // dans la direction de la normale (`ambientOcclusionUpsample`) : 1 − (a/4 + 0,4886 b·n), une
 // harmonique sphérique d'ordre 1, à la puissance `g_strength`.
 // Ces trois réglages viennent du ciel de la carte (`SkyAo`), sinon défauts du shader.
-// Le jeu lit la normale du gbuffer ; elle est ici tirée de la profondeur.
+// La normale est celle que la scène enregistre, comme dans le jeu (à défaut, tirée de la profondeur).
+// Cette passe garde `a` et `b` ; la lecture se fait en pleine résolution (`AO_FULL_SHADER`).
 @fragment
 fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let pix = vec2<i32>(fc.xy * (pu.size.xy / pu.size.zw));
     let c = world_at(pix);
     // (profondeur inversée : 0 = fond, rien de dessiné)
-    if (c.w <= 0.0) { return vec4<f32>(1.0); }
-    let n = normal_at(pix, c);
+    if (c.w <= 0.0) { return ao_encode(vec4<f32>(0.0)); }
+    var n = scene_normal(pix);
+    if (dot(n, n) < 0.5) { n = normal_at(pix, c); }
     let to_eye = pu.eye.xyz - c.xyz;
     // droite et haut de l'écran (aussi pour une tuile décentrée), profondeur de vue
     let o0 = unproject(vec2<f32>(0.0));
@@ -305,10 +355,7 @@ fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             acc += vec4<f32>(dn, 1.0) * (w * select(1.0, pu.guide.w, near));
         }
     }
-    acc = acc / (8.0 * (2.0 + pu.guide.w));
-    let hidden = acc.w * 0.25 + 0.48860252 * 1.023217 * dot(acc.xyz, n);
-    let ao = pow(clamp(1.0 - hidden, 0.0, 1.0), pu.params.x);
-    return vec4<f32>(ao, ao, ao, 1.0);
+    return ao_encode(acc / (8.0 * (2.0 + pu.guide.w)));
 }
 "#;
 
@@ -478,15 +525,10 @@ fn fs_ssr_add(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
 }
 "#;
 
-/// Occlusion adoucie : 4 lectures filtrées autour du point (16 texels d'occlusion).
+/// Lecture de l'occlusion par les passes qui assemblent l'image.
 const AO_READ: &str = r#"
 fn ao_at(uv: vec2<f32>) -> f32 {
-    let o = 0.75 / pu.size.zw;
-    var ao = textureSampleLevel(t_ao, s_lin, uv + vec2<f32>(-o.x, -o.y), 0.0).r;
-    ao += textureSampleLevel(t_ao, s_lin, uv + vec2<f32>(o.x, -o.y), 0.0).r;
-    ao += textureSampleLevel(t_ao, s_lin, uv + vec2<f32>(-o.x, o.y), 0.0).r;
-    ao += textureSampleLevel(t_ao, s_lin, uv + vec2<f32>(o.x, o.y), 0.0).r;
-    return ao * 0.25;
+    return textureSampleLevel(t_ao, s_lin, uv, 0.0).r;
 }
 
 // couleur occultée : seule sa lumière d'ambiance `a` (ciel, reflets) est atténuée, comme dans
@@ -1585,6 +1627,8 @@ pub struct Post {
     lut: wgpu::Texture,
     lut_view: wgpu::TextureView,
     ssao_layout: wgpu::BindGroupLayout,
+    ao_full: wgpu::RenderPipeline,
+    ao_full_layout: wgpu::BindGroupLayout,
     ssr_layout: wgpu::BindGroupLayout,
     ssr_add_layout: wgpu::BindGroupLayout,
     ssr: wgpu::RenderPipeline,
@@ -1774,6 +1818,19 @@ impl Post {
             None,
         );
         let (ssao_layout, ssao) = Self::ssao_pipeline(device, samples);
+        let ao_full_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ao_full"),
+            entries: &[uniform_entry(0), texture_entry(1, float, false), texture_entry(2, float, false)],
+        });
+        let ao_full = fullscreen_pipeline(
+            device,
+            "ao_full",
+            format!("{FULLSCREEN}{POST_UNIFORM}{AO_CODE}{AO_FULL_SHADER}"),
+            &ao_full_layout,
+            "fs_ao_full",
+            AO_FORMAT,
+            None,
+        );
         let (ssr_layout, ssr) = Self::ssr_pipeline(device, samples);
         let ssr_add_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ssr_add"),
@@ -1841,6 +1898,8 @@ impl Post {
             lut,
             lut_view,
             ssao_layout,
+            ao_full,
+            ao_full_layout,
             ssr_layout,
             ssr_add_layout,
             ssr,
@@ -1879,10 +1938,11 @@ impl Post {
                 uniform_entry(0),
                 texture_entry(1, wgpu::TextureSampleType::Depth, samples > 1),
                 texture_entry(2, wgpu::TextureSampleType::Depth, samples > 1),
+                texture_entry(3, wgpu::TextureSampleType::Float { filterable: true }, false),
             ],
         });
-        let src = format!("{FULLSCREEN}{POST_UNIFORM}{}{SSAO_SHADER}", DEPTH_READ.replace("DEPTH_TYPE", Self::depth_type(samples)));
-        let pipeline = fullscreen_pipeline(device, "ssao", src, &layout, "fs_ssao", AO_FORMAT, None);
+        let src = format!("{FULLSCREEN}{POST_UNIFORM}{}{AO_CODE}{SSAO_SHADER}", DEPTH_READ.replace("DEPTH_TYPE", Self::depth_type(samples)));
+        let pipeline = fullscreen_pipeline(device, "ssao", src, &layout, "fs_ssao", AO_HALF_FORMAT, None);
         (layout, pipeline)
     }
 
@@ -2071,17 +2131,21 @@ pub struct PostTargets {
     pub hdr_view: wgpu::TextureView,
     /// lumière d'ambiance de la scène (résolue si anticrénelage), que l'occlusion atténue
     pub amb_view: wgpu::TextureView,
-    /// normales du décor, pour les reflets d'écran
+    /// normales du décor, pour les reflets d'écran et l'occlusion
     pub normal_view: wgpu::TextureView,
     /// scène floutée par la profondeur de champ (occlusion comprise)
     dof_view: wgpu::TextureView,
     /// flou avant lissage (alpha : rayon du cercle)
     dof_raw_view: wgpu::TextureView,
+    /// lumière cachée autour de chaque point (demi-résolution), puis occlusion (pleine résolution)
+    ao_half_view: wgpu::TextureView,
     ao_view: wgpu::TextureView,
+    /// taille de la première
     ao_size: (u32, u32),
     /// niveaux de bloom (1/2, 1/4…) avec leur taille
     bloom: Vec<(wgpu::TextureView, u32, u32)>,
     ssao_bind: wgpu::BindGroup,
+    ao_full_bind: wgpu::BindGroup,
     /// reflets d'écran (moitié de la résolution), leur calcul et leur ajout à la scène
     ssr_view: wgpu::TextureView,
     ssr_bind: wgpu::BindGroup,
@@ -2142,7 +2206,8 @@ impl PostTargets {
         let dof_view = tex(width, height, HDR_FORMAT, "dof");
         let dof_raw_view = tex(width, height, HDR_FORMAT, "dof_raw");
         let ao_size = ((width / 2).max(1), (height / 2).max(1));
-        let ao_view = tex(ao_size.0, ao_size.1, AO_FORMAT, "ao");
+        let ao_half_view = tex(ao_size.0, ao_size.1, AO_HALF_FORMAT, "ao_demi");
+        let ao_view = tex(width, height, AO_FORMAT, "ao");
         let mut bloom = Vec::new();
         let (mut w, mut h) = (width, height);
         while bloom.len() < BLOOM_LEVELS && w > 8 && h > 8 {
@@ -2160,7 +2225,16 @@ impl PostTargets {
         let up_binds = (0..bloom.len().saturating_sub(1))
             .map(|i| level_bind(&bloom[i + 1].0, (bloom[i + 1].1, bloom[i + 1].2), (bloom[i].1, bloom[i].2)).0)
             .collect();
-        let ssao_bind = Self::ssao_bind(device, post, depth, depth);
+        let ssao_bind = Self::ssao_bind(device, post, depth, depth, &normal_view);
+        let ao_full_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ao_full"),
+            layout: &post.ao_full_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ao_half_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&normal_view) },
+            ],
+        });
         let ssr_view = tex(ao_size.0, ao_size.1, HDR_FORMAT, "ssr");
         let ssr_bind = Self::ssr_bind(device, post, depth, [&hdr_view, &amb_view, &normal_view], None);
         let ssr_add_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2230,10 +2304,12 @@ impl PostTargets {
             normal_view,
             dof_view,
             dof_raw_view,
+            ao_half_view,
             ao_view,
             ao_size,
             bloom,
             ssao_bind,
+            ao_full_bind,
             ssr_view,
             ssr_bind,
             ssr_add_bind,
@@ -2310,7 +2386,13 @@ impl PostTargets {
         })
     }
 
-    fn ssao_bind(device: &wgpu::Device, post: &Post, depth: &wgpu::TextureView, guide: &wgpu::TextureView) -> wgpu::BindGroup {
+    fn ssao_bind(
+        device: &wgpu::Device,
+        post: &Post,
+        depth: &wgpu::TextureView,
+        guide: &wgpu::TextureView,
+        normal: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ssao"),
             layout: &post.ssao_layout,
@@ -2318,6 +2400,7 @@ impl PostTargets {
                 wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(guide) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(normal) },
             ],
         })
     }
@@ -2356,7 +2439,7 @@ impl PostTargets {
         depth: &wgpu::TextureView,
         guide: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) {
-        self.ssao_bind = Self::ssao_bind(device, post, depth, guide.map_or(depth, |g| g.0));
+        self.ssao_bind = Self::ssao_bind(device, post, depth, guide.map_or(depth, |g| g.0), &self.normal_view);
         self.ssr_bind = Self::ssr_bind(device, post, depth, [&self.hdr_view, &self.amb_view, &self.normal_view], guide);
     }
 
@@ -2511,11 +2594,17 @@ impl PostTargets {
             p.draw(0..3, 0..1);
         }
         // occlusion ambiante (blanche = aucune quand elle est coupée)
+        if settings.ao > 0.0 {
+            let mut p = pass(enc, &self.ao_half_view, black, "ssao");
+            p.set_pipeline(&post.ssao);
+            p.set_bind_group(0, &self.ssao_bind, &[]);
+            p.draw(0..3, 0..1);
+        }
         {
-            let mut p = pass(enc, &self.ao_view, clear, "ssao");
+            let mut p = pass(enc, &self.ao_view, clear, "ao_full");
             if settings.ao > 0.0 {
-                p.set_pipeline(&post.ssao);
-                p.set_bind_group(0, &self.ssao_bind, &[]);
+                p.set_pipeline(&post.ao_full);
+                p.set_bind_group(0, &self.ao_full_bind, &[]);
                 p.draw(0..3, 0..1);
             }
         }

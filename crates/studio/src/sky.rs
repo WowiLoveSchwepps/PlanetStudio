@@ -360,8 +360,10 @@ pub struct Sky {
     pub fog: Option<Fog>,
     pub sun: Option<Sun>,
     /// gain de la lumière du soleil sur les surfaces (ni la brume, ni le ciel ; voir
-    /// [`LIVE_DAY_SUN`])
+    /// [`SURFACE_SUN`])
     pub sun_gain: f32,
+    /// gain du soleil dans la brume et les nuages (voir [`AIR_SUN`])
+    pub air_gain: f32,
     /// part de la lumière du ciel dans la brume (voir [`fog_sky`])
     pub fog_sky: f32,
     /// part du soleil que retire l'ombre du décor (voir [`shadow_strength`])
@@ -1053,9 +1055,9 @@ const LIVE_ESAMIR_DOME_EV: [f32; 2] = [2.0, 1.75];
 /// matin : sur les mêmes captures, les ombres sont plus claires que ce ciel ne les éclaire.
 const LIVE_ESAMIR_AMBIENT_EV: f32 = 1.0;
 
-/// Soleil du matin sur Esamir, par rapport à [`LIVE_DAY_SUN`] : meilleure valeur sur neuf captures
-/// (essayé : 1, 0,85 et 0,7), alors que cinq captures du soir gardent 1.
-const LIVE_ESAMIR_MORNING_SUN: f32 = 0.85;
+/// Soleil du matin sur Esamir, sur les surfaces et dans l'air, par rapport à [`SURFACE_SUN`] et
+/// [`AIR_SUN`] : meilleures valeurs sur une dizaine de captures, alors que celles du soir gardent 1.
+const LIVE_ESAMIR_MORNING_SUN: [f32; 2] = [0.77, 0.85];
 
 /// Part du réglage du matin sur Esamir : entière sur les heures mesurées (et dès 8 h, où le dôme
 /// de midi commence, à 13 h 30, dernière capture ; heures estimées d'après le soleil), nulle dès
@@ -1186,6 +1188,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     let [evening_ev, morning_ev] = LIVE_ESAMIR_DOME_EV;
     let live_ev = if live_esamir { evening_ev + (morning_ev - evening_ev) * morning } else { 0.0 };
     let dome_exposure = dome_exposure_at(&xml, hour) * 2f32.powf(live_ev);
+    let live = live_esamir || is_live_day(zone);
     let probe_s = section(&xml, "Probe");
     let probe = tags(probe_s, "ColorMap")
         .first()
@@ -1196,8 +1199,9 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         image,
         fog: fog_at(&xml, hour).map(|f| fog_override(zone, f)),
         sun: sun_at(&xml, hour),
-        sun_gain: sun_gain(live_esamir || is_live_day(zone), sun_at(&xml, hour).as_ref())
-            * (1.0 + (LIVE_ESAMIR_MORNING_SUN - 1.0) * morning),
+        sun_gain: sun_gain(live, sun_at(&xml, hour).as_ref(), white_point_at(&xml, hour).unwrap_or(0.0))
+            * (1.0 + (LIVE_ESAMIR_MORNING_SUN[0] - 1.0) * morning),
+        air_gain: air_gain(live, sun_at(&xml, hour).as_ref()) * (1.0 + (LIVE_ESAMIR_MORNING_SUN[1] - 1.0) * morning),
         fog_sky: fog_sky(zone, sun_at(&xml, hour).as_ref()),
         shadow_strength: shadow_strength(&xml, zone, hour),
         satellites,
@@ -1331,31 +1335,48 @@ fn shadow_strength(xml: &str, zone: &str, hour: f32) -> f32 {
     interp(&keys, hour).map_or(1.0, |v| (2.0 * v[0]).clamp(0.0, 1.0))
 }
 
-/// Gain du soleil sur les surfaces d'une carte de [`LIVE_DAY`]. Sur des captures d'Indar en 2026
-/// (5 h à 8,9 h), l'ombre portée et le ciel du studio ont la luminosité du jeu, mais le sol au
-/// soleil est trop sombre. La brume prend le même gain (`fog_parts` dans render.rs). Meilleure
-/// valeur sur les neuf vues ensoleillées : entre 2 et 2,5 (écart moyen des douze vues : 25 niveaux
-/// sur 255 sans gain, 15 avec). Le ciel d'Esamir de 2026 le prend aussi : à 17 h 30, sa neige au
-/// soleil tombe à une dizaine de niveaux. Les autres cartes, sans capture pour en juger, gardent 1.
-const LIVE_DAY_SUN: f32 = 2.3;
+/// Gain du soleil sur les surfaces, par unité de point blanc (`<Exposure WhitePoint>` du ciel), sur
+/// Indar et Esamir en 2026. Mesuré vue par vue sur onze captures d'Indar, avec la loi de lumière de
+/// haute qualité du jeu (`scenery_lit`) : 1,5 à 4,9 h, 1,7 à 5,14 h, 2,1 à 5,2 h, 2,5 à 6 h, 2,7 à 8 h,
+/// 2,95 à 8,7 h, soit partout le point blanc × 0,31 à 0,41. Tout se passe comme si le jeu n'assombrissait pas
+/// le soleil quand le point blanc monte, ce que fait l'exposition du studio. Le soir d'Esamir (six
+/// vues) demande la même valeur. Les autres cartes, sans capture pour en juger, gardent 1.
+///
+/// Ces mesures ont été faites quand l'occlusion ambiante épargnait encore le soleil, et donnaient
+/// 0,355. Depuis qu'elle l'atténue aussi, comme dans le jeu, l'écart moyen avec les onze captures est
+/// le plus faible à 0,385 (essayés : 0,355, 0,385 et 0,415).
+const SURFACE_SUN: f32 = 0.385;
 
-/// Gain du soleil sur les surfaces (voir [`LIVE_DAY_SUN`]) : entier de jour, 1 sous la lune (non
-/// mesuré), en fondu entre les deux selon la luminosité de l'astre. À l'aube d'Indar, le sol et
-/// l'herbe de cinq captures, datées par la hauteur du soleil ou par les ombres, demandent un gain de
-/// 1,2 à 4,9 h, 1,45 à 5,14 h, 2 à 5,2 h et 2,3 à 5,95 h : la montée va de 4,9 h à 5,55 h. Entière dès
-/// 5,1 h, comme avant, elle rendait l'herbe et le sol trop clairs.
-fn sun_gain(live: bool, sun: Option<&Sun>) -> f32 {
+/// Point blanc le plus haut où [`SURFACE_SUN`] a été mesuré (Indar, 8,9 h). À midi, il monte à
+/// 11,3 : le gain y serait de 4,4, ce qu'aucune capture ne montre ; il s'arrête donc à 3,4.
+const SURFACE_WHITE_POINT: f32 = 8.75;
+
+/// Gain du soleil dans l'air (brume, et nuages d'Esamir le matin), calé avant celui des surfaces :
+/// meilleure valeur entre 2 et 2,5, montée comprise entre 4,9 h et 5,55 h. Plus haut, avec le gain des
+/// surfaces, les lointains et l'horizon d'Indar sortent trop clairs.
+const AIR_SUN: f32 = 2.3;
+
+/// Gain du soleil sur les surfaces (voir [`SURFACE_SUN`]) : 1 sous la lune (non mesuré), entier dès
+/// le lever du soleil.
+fn sun_gain(live: bool, sun: Option<&Sun>, white_point: f32) -> f32 {
+    let day = sun.map_or(0.0, |s| ((s.intensity - 0.45) / 0.1).clamp(0.0, 1.0));
+    let gain = (SURFACE_SUN * white_point.min(SURFACE_WHITE_POINT)).max(1.0);
+    if live { 1.0 + (gain - 1.0) * day } else { 1.0 }
+}
+
+/// Gain du soleil dans l'air (voir [`AIR_SUN`]).
+fn air_gain(live: bool, sun: Option<&Sun>) -> f32 {
     let day = sun.map_or(0.0, |s| ((s.intensity - 0.55) / 0.11).clamp(0.0, 1.0));
-    if live { 1.0 + (LIVE_DAY_SUN - 1.0) * day } else { 1.0 }
+    if live { 1.0 + (AIR_SUN - 1.0) * day } else { 1.0 }
 }
 
 /// Part de la lumière du ciel dans la brume. Celle du soleil y prend le gain des surfaces
-/// ([`sun_gain`]) ; sur Indar, la lumière du ciel y est réduite d'autant plus, sinon la brume reste
+/// ([`air_gain`]) ; sur Indar, la lumière du ciel y est réduite d'autant plus, sinon la brume reste
 /// claire à l'ombre et les rayons du soleil s'y perdent. Calé sur l'ombre de deux ponts (5,6 h et
 /// 6 h) : 0,2, soit 1 / 2,3². Esamir garde toute celle de son ciel : mesuré sur huit captures vers
 /// 17 h 30, dont une porte vue de l'intérieur, à contre-jour, noire avec la part d'Indar.
 fn fog_sky(zone: &str, sun: Option<&Sun>) -> f32 {
-    sun_gain(is_live_day(zone), sun).powi(-2)
+    air_gain(is_live_day(zone), sun).powi(-2)
 }
 
 /// Carte de [`LIVE_DAY`].
@@ -1536,10 +1557,16 @@ mod tests {
     fn sun_gain_indar_day_only() {
         let sun = |intensity| Sun { heading: 0.0, pitch: 40.0, color: [1.0; 3], intensity };
         assert!(is_live_day("indar") && !is_live_day("Amerish"));
-        assert_eq!(sun_gain(true, Some(&sun(0.95))), LIVE_DAY_SUN);
-        assert_eq!(sun_gain(true, Some(&sun(0.27))), 1.0);
-        assert_eq!(sun_gain(false, Some(&sun(0.95))), 1.0);
-        assert_eq!(sun_gain(true, None), 1.0);
+        // le gain suit le point blanc, sans dépasser la dernière valeur mesurée
+        assert!((sun_gain(true, Some(&sun(0.6)), 5.0) - 1.925).abs() < 1e-3);
+        assert!((sun_gain(true, Some(&sun(0.95)), 8.0) - 3.08).abs() < 1e-3);
+        assert_eq!(sun_gain(true, Some(&sun(1.13)), 11.3), sun_gain(true, Some(&sun(0.95)), 8.75));
+        // ni sous la lune, ni sur les autres cartes
+        assert_eq!(sun_gain(true, Some(&sun(0.27)), 4.5), 1.0);
+        assert_eq!(sun_gain(false, Some(&sun(0.95)), 8.0), 1.0);
+        assert_eq!(sun_gain(true, None, 8.0), 1.0);
+        assert_eq!(air_gain(true, Some(&sun(0.95))), AIR_SUN);
+        assert_eq!(air_gain(true, Some(&sun(0.5))), 1.0);
         // la brume d'Esamir garde toute la lumière du ciel
         assert!((fog_sky("Indar", Some(&sun(0.95))) - 0.189).abs() < 1e-3);
         assert_eq!(fog_sky("Esamir", Some(&sun(0.95))), 1.0);

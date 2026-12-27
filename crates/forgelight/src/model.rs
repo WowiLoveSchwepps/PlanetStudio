@@ -86,7 +86,8 @@ pub mod slot {
     /// `FoamNormal` : relief des bulles (`water_foam_N.dds`)
     pub const WATER_FOAM_NORMAL: u32 = 60_282_692;
     /// `Overlay` : nappe d'algues des marais (`Hossin_Props_Water_Algae_OC.dds`) ; RGB couleur des
-    /// algues, A eau libre (blanc) ou couverte (gris)
+    /// algues, A eau libre (blanc) ou couverte (gris). Même nom, donc même emplacement, pour la
+    /// couleur superposée des matériaux `TwoSided` (voir [`super::Mesh::two_sided_overlay`])
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
     /// `AurLookup` : table de couleur des matériaux Auraxium (armures et armes
     /// `AuraxiumCharacter`, garnitures de véhicules `AuraxiumRigid`, `AuraxiumVehicle`… :
@@ -206,6 +207,7 @@ impl Mesh {
             .chain(self.terrain_detail.iter().map(|d| &d.0))
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
             .chain(self.slot_texture(slot::BUMP_DETAIL).filter(|_| self.bump_detail().is_some()))
+            .chain(self.two_sided_overlay())
             .chain(self.water_textures())
             .chain(self.aur_lookup())
             .chain(self.structure_textures())
@@ -275,6 +277,18 @@ impl Mesh {
         let (_, dose) = self.params.iter().find(|(k, _)| *k == slot::BUMP_DETAIL_DOSE)?;
         let dose = dose.first().copied().filter(|k| (0.0..=16.0).contains(k))?;
         Some((cube, dose))
+    }
+
+    /// Tôle ajourée et marquages (`TwoSided` et ses variantes) : caillebotis des passerelles, bandes
+    /// des pistes. Le shader du jeu les découpe par l'alpha de leur couleur ; aucun de ces matériaux
+    /// ne règle de relief de détail, que le shader laisse alors à zéro.
+    pub fn is_two_sided(&self) -> bool {
+        self.material_definition.get(..8).is_some_and(|d| d.eq_ignore_ascii_case("TwoSided"))
+    }
+
+    /// Couleur superposée d'un matériau [`Self::is_two_sided`], sur le 2e jeu d'UV et sans masque.
+    pub fn two_sided_overlay(&self) -> Option<&String> {
+        self.slot_texture(slot::WATER_OVERLAY).filter(|_| self.is_two_sided())
     }
 
     /// Paramètre numérique du matériau (voir [`Self::params`]).
