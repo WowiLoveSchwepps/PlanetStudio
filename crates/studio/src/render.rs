@@ -84,7 +84,8 @@ struct Globals {
     wake_range: array<vec4<f32>, 6>,
     // traînée : x, z, âge (s), présence dans l'eau ; ronds : x, z, âge (s), force
     wake_pt: array<vec4<f32>, 256>,
-    // lumières du décor (lampes, projecteurs de la carte) : x nombre
+    // lumières du décor (lampes, projecteurs de la carte) : x nombre, y part de rebond, z force des
+    // lampes peintes sur les textures du décor (voir `SCENERY_EMISSIVE`)
     light_n: vec4<f32>,
     // par lumière, 3 vec4 : position, portée (m) ; couleur × force (linéaire), cosinus du demi-angle
     // intérieur (−2 : ponctuelle) ; direction du faisceau, cosinus du demi-angle extérieur
@@ -730,9 +731,6 @@ const OVERLAY_GAIN: f32 = 4.59;
 // l'intensité réglée dans la qualité graphique : 4 fois le seuil du bloom (les LED du jeu ont
 // une dose de 0,5 à 0,7 : 2 à 3 en linéaire)
 const EMISSIVE_GAIN: f32 = 4.0;
-// la même chose pour le décor, qui suit la loi du jeu : 20 / 12, où 20 est calé sur les néons des
-// mêmes captures que `PLACED_LIGHT`, et 12 l'intensité du soleil de midi (1 dans le studio)
-const SCENERY_EMISSIVE: f32 = 1.6666667;
 // plafond de cette lumière, sur son canal le plus fort (`g_emissiveCorrectionLimit`, ajouté au jeu
 // après 2019) : une lampe jaune très vive reste jaune au lieu de virer au blanc. Sa valeur, fixée
 // par le programme du jeu, est calée sur les lampes des ponts d'Esamir et d'Indar : 24 / 12
@@ -1370,8 +1368,9 @@ fn shade(i: VOut) -> vec4<f32> {
         ts = vec4<f32>(0.0);
     }
     var base = dif.rgb * actor.tint.rgb;
-    // couleur des lumières : celle de _C seule, avant camouflage, décalcomanie, détail répété et
-    // couleur superposée (sinon la LED prend le grain du motif et s'assombrit avec lui)
+    // couleur des lumières d'un personnage : celle de _C seule, avant camouflage, décalcomanie,
+    // détail répété et couleur superposée (sinon la LED prend le grain du motif et s'assombrit avec
+    // lui). Le décor prend la couleur finale, comme le jeu
     var emis_base = base;
     // flore du sol : couleur × teinte de la plante, là où le masque `_TM` est blanc (lu hors de
     // toute condition : la teinte varie d'une instance à l'autre)
@@ -2043,11 +2042,12 @@ fn shade(i: VOut) -> vec4<f32> {
     let e_col = emis_base * mix(1.0, 1.0 / max(e_max, 0.15), e_sat);
     var e_light = e_col * emis * EMISSIVE_GAIN;
     // décor : loi du jeu (`globalLight`), couleur × 2^(8 B − 4), avec un pied qui éteint les
-    // petites valeurs de B, et sans rehausser la teinte
+    // petites valeurs de B, et sans rehausser la teinte. La couleur est celle de la surface finie :
+    // sous la crasse et les motifs superposés, un métal peint d'une dose moyenne ne luit presque pas
     if (scenery) {
         let ek = (emis - 0.1875) * 5.3333333;
         let e8 = select(emis, 0.1875 - ek * ek, emis < 0.1875);
-        e_light = emis_base * exp2(8.0 * e8 - 4.0) * SCENERY_EMISSIVE;
+        e_light = base * exp2(8.0 * e8 - 4.0) * g.light_n.z;
         e_light = e_light * min(1.0, SCENERY_EMISSIVE_MAX / max(max(e_light.r, max(e_light.g, e_light.b)), 1e-4));
     }
     c = c + e_light * g.flags.y + glow_light * g.flags.y;
@@ -3237,9 +3237,15 @@ pub struct DecorLight {
     pub placed: bool,
 }
 
-/// Force des lampes de la carte, dans les unités du jeu. Leur loi (celle du jeu actuel, qui n'est
-/// plus celle de 2019) et leurs valeurs sont celles du jeu ; ce facteur, dont la cause n'est pas
-/// connue, est calé sur deux captures de la salle de réapparition de la porte sud-est d'Indar
+/// Force des lampes peintes du décor (canal B de `_S`) à l'aube, dans les unités du jeu : calée avec
+/// `sky::lamp_gains` sur leurs lampes en gros plan dans une douzaine de captures d'Indar et d'Esamir.
+const SCENERY_EMISSIVE: f32 = 26.0;
+/// Leur force sans ciel de carte, donc sans heure.
+const SCENERY_EMISSIVE_NO_SKY: f32 = 20.0;
+
+/// Force des lampes de la carte à l'aube, dans les unités du jeu ; `sky::lamp_gains` donne celle des
+/// autres heures. Leur loi (celle du jeu actuel, qui n'est plus celle de 2019) et leurs valeurs sont
+/// celles du jeu ; ce facteur est calé sur deux captures de la salle de réapparition de la porte sud-est d'Indar
 /// (2026), avec ses textures : le même y convient aux lampes orange, blanches et bleues.
 const PLACED_LIGHT: f32 = 30.0;
 /// Avec les textures de 2019, dont les sols sont mats, la même force brûle les salles : part qui
@@ -4337,6 +4343,8 @@ pub struct Renderer {
     night_air: f32,
     /// part de nuit de l'heure, pour les lumières d'effets (`sky::Sky::lamp_night`)
     lamp_night: f32,
+    /// force des lampes du décor à l'heure du ciel (`sky::lamp_gains`), `None` sans ciel de carte
+    lamp_gains: Option<[f32; 2]>,
     /// force des rayons du soleil (0 = coupés)
     pub sun_rays: f32,
     /// hauteur du jeu ramenée à y = 0 (le plancher du brouillard est en mètres du jeu)
@@ -5207,6 +5215,7 @@ impl Renderer {
             dome_exposure: 1.0,
             night_air: 1.0,
             lamp_night: 0.0,
+            lamp_gains: None,
             sun_rays: 1.0,
             decor_ground: 0.0,
             decor_center: [0.0; 2],
@@ -5616,6 +5625,7 @@ impl Renderer {
         let grading = sky.and_then(|s| s.grading.as_ref());
         let luts = grading.and_then(|g| g.luts.as_ref());
         self.post.set_luts(&self.queue, luts.map(|(a, b, _)| (a.as_slice(), b.as_slice())));
+        self.lamp_gains = grading.map(|g| crate::sky::lamp_gains(g.white_point));
         self.post_settings.white_point = grading.map_or(crate::post::DEFAULT_WHITE_POINT, |g| g.white_point);
         self.post_settings.sky_bloom = grading.and_then(|g| g.bloom);
         self.post_settings.luts = luts.is_some();
@@ -6768,7 +6778,7 @@ impl Renderer {
                 * (1.0 + (EFFECT_LIGHT_NIGHT - 1.0) * self.lamp_night);
             all.extend(self.decor_lights.iter().chain(more).map(|l| {
                 let k = match (l.placed, l.game_law) {
-                    (true, _) => PLACED_LIGHT * self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE,
+                    (true, _) => PLACED_LIGHT * self.lamp_gains.map_or(1.0, |k| k[0]) * self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE,
                     (_, Some(_)) => k_game,
                     _ => k,
                 };
@@ -7455,6 +7465,7 @@ impl Renderer {
         let (n_lights, lights) = self.light_uniform(eye, view_proj, glow_objs);
         g.light_n[0] = n_lights as f32;
         g.light_n[1] = EFFECT_LIGHT_FILL * self.lamp_night;
+        g.light_n[2] = self.lamp_gains.map_or(SCENERY_EMISSIVE_NO_SKY, |k| SCENERY_EMISSIVE * k[1]) / crate::sky::SUN_REFERENCE;
         g.lights = lights;
         // sillages : seulement quand le décor (et donc son eau) est dessiné
         if self.decor_active() {

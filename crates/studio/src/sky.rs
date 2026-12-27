@@ -1351,6 +1351,30 @@ const SURFACE_SUN: f32 = 0.385;
 /// 11,3 : le gain y serait de 4,4, ce qu'aucune capture ne montre ; il s'arrête donc à 3,4.
 const SURFACE_WHITE_POINT: f32 = 8.75;
 
+/// Point blanc de l'aube d'Indar (4,75 h), où les lampes du décor ont leur force de référence.
+const LAMP_WHITE_POINT: f32 = 4.65;
+
+/// Ce que perdent les lampes peintes du décor à l'écran (en IL) quand le point blanc monte de 1 :
+/// une même lampe le demande sur sept heures (Indar 4,75 h à 8,9 h, Esamir 9,6 h à 17,6 h), à
+/// 0,33 IL près. L'écart à 1 viendrait de `g_emissiveCorrectionScale`, réglé par le programme du jeu.
+const PAINTED_LAMP_EV: f32 = 0.74;
+
+/// Force des lampes du décor à un point blanc, par rapport à celle de l'aube, une fois l'exposition
+/// du studio (÷ point blanc) comptée : lampes posées sur la carte, puis lampes peintes.
+///
+/// Le `WhitePoint` du fichier se lit comme un indice de pose (en IL), pas comme un diviseur : quand
+/// il monte de 1, le jeu assombrit de moitié. Les lampes posées collent mieux aux captures ainsi
+/// qu'avec la pente des lampes peintes. Le soleil et le ciel d'Indar suivent aussi cette loi : leurs
+/// corrections calées à l'œil ([`SURFACE_SUN`], [`DAWN_DOME_EV`]) valent ce qu'elle prédit, à 10 %
+/// et 0,25 IL près.
+///
+/// Hors des points blancs mesurés, l'éclat à l'écran ne change plus : aucune capture ne montre
+/// midi sur Indar (11,3).
+pub fn lamp_gains(white_point: f32) -> [f32; 2] {
+    let up = white_point.clamp(4.25, SURFACE_WHITE_POINT) - LAMP_WHITE_POINT;
+    [1.0, PAINTED_LAMP_EV].map(|ev| 2f32.powf(-ev * up) * white_point / LAMP_WHITE_POINT)
+}
+
 /// Gain du soleil dans l'air (brume, et nuages d'Esamir le matin), calé avant celui des surfaces :
 /// meilleure valeur entre 2 et 2,5, montée comprise entre 4,9 h et 5,55 h. Plus haut, avec le gain des
 /// surfaces, les lointains et l'horizon d'Indar sortent trop clairs.
@@ -1551,6 +1575,18 @@ mod tests {
         // le fichier de la carte passe avant la table
         let xml = r#"<SunLight><Shadows Time="0:00" Enabled="true" Opacity="0.25"/></SunLight>"#;
         assert_eq!(shadow_strength(xml, "Indar", 12.0), 0.5);
+    }
+
+    #[test]
+    fn lamps_fade_as_white_point_rises() {
+        // éclat à l'écran : la force, divisée par le point blanc comme le fait l'exposition
+        let seen = |w: f32, k: usize| lamp_gains(w)[k] / w;
+        assert!(lamp_gains(4.65).iter().all(|k| (k - 1.0).abs() < 1e-5));
+        // un point blanc de plus : moitié moins de lumière d'une lampe posée, un peu plus d'une peinte
+        assert!((seen(6.65, 0) / seen(5.65, 0) - 0.5).abs() < 1e-4);
+        assert!((seen(6.65, 1) / seen(5.65, 1) - 0.5f32.powf(0.74)).abs() < 1e-4);
+        // hors des mesures, l'éclat ne bouge plus
+        assert!((seen(11.3, 0) - seen(8.75, 0)).abs() < 1e-5);
     }
 
     #[test]
