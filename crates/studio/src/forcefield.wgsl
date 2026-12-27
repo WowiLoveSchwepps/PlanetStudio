@@ -7,7 +7,8 @@
 // filaments qui ondulent. Couche fine (temps × `NoiseSpeed`) : alpha = crête ^ 2^(9 (1 −
 // `NoiseThickness`)), couleur (crête × `ShieldColor` × (`Hottness` + 1) / 2) ^ (`Hottness` + 1).
 // Couche large (coordonnées / 4) : alpha = crête ^ 4,757 / 2, couleur crête × `ShieldColor` / 2. Le
-// tout × le reflet rasant (bord vif vu de dehors ; vu de dedans, éteint vers `BackFaceFadeDis`),
+// tout × le reflet rasant (bord vif vu de dehors ; vu de dedans, éteint vers `BackFaceFadeDis` ;
+// `_planar` : 0,8 partout),
 // mêlé à la texture `Color` éventuelle, remplacé par la couche large au contact du décor, voilé par
 // le brouillard, puis × 2^(8 alpha − 4) : une radiance, divisée par le point blanc. S'y ajoute
 // `ForceFieldOpacity` × `ShieldColor`, directement en unités de l'image. Le jeu ajoute cette lumière
@@ -212,6 +213,11 @@ fn hologram(i: VOut) -> vec4<f32> {
     return vec4<f32>((lit + ft.rgb * fog * a) * g.quality.y, a);
 }
 
+// Éclat des champs plans (tubes de réapparition, portes), calé sur une capture du jeu live : aux
+// valeurs du shader seules, les éclairs des tubes sortaient trop faibles. Les dômes gardent 1, sans
+// capture pour en juger.
+const PLANAR_FIELD: f32 = 3.0;
+
 fn field_color(i: VOut) -> vec4<f32> {
     if (mat.extra2.w > 3.5) { return hologram(i); }
     if (mat.extra2.w > 2.5) { return ground_fog(i); }
@@ -229,8 +235,11 @@ fn field_color(i: VOut) -> vec4<f32> {
     let cv = dot(normalize(i.normal), to_cam / max(z, 1e-4));
     let back = cv < 0.0;
     let planar = mat.eco_layer[3].z > 0.5;
-    // reflet rasant ; `_planar` : des deux côtés, sans renfort du bord ni fondu des faces arrière
-    let f = max(min(1.0 - select(cv, abs(cv), planar), 1.0) - 0.2, 0.0);
+    // reflet rasant ; `_planar` (portes, tubes de réapparition) : ni renfort du bord ni fondu des
+    // faces arrière, et une normale que le jeu retourne dans son shader de sommets, puis selon le
+    // sens du triangle : le champ est plein partout (0,8), pas seulement au bord
+    let side = select(cv, -cv, field_front);
+    let f = max(min(1.0 - select(cv, side, planar), 1.0) - 0.2, 0.0);
     let x = 0.2 + f;
     var fres = f + select(2.0 * x * x * x, 0.0, back || planar);
     if (back && !planar) {
@@ -283,7 +292,7 @@ fn field_color(i: VOut) -> vec4<f32> {
     let wp = 12.0 * g.skyp.y;
     let op = k1.z * inv;
     let out_a = clamp(op + a, 0.0, 1.0);
-    let out_rgb = rgb * exp2(a * 8.0 - 4.0) * clamp(wp * (1.0 - k1.w), 0.0, 1.0) / 12.0 + op * c * g.skyp.y;
+    let out_rgb = rgb * exp2(a * 8.0 - 4.0) * clamp(wp * (1.0 - k1.w), 0.0, 1.0) / 12.0 * select(1.0, PLANAR_FIELD, planar) + op * c * g.skyp.y;
     // mélange du jeu : SRCALPHA et ONE (additif) ou INVSRCALPHA, ici en prémultiplié
     let cover = select(out_a, 0.0, mat.detail.w > 0.5);
     // décor vu à travers, déformé

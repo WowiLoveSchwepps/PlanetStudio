@@ -252,6 +252,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--ao-size" => quality.ao_size = it.next().context("--ao-size PART (0.01 à 0.125)")?.parse()?,
             "--no-bloom" => quality.bloom = 0.0,
             "--no-ao" => quality.ao = 0.0,
+            "--no-ssr" => quality.ssr = false,
             "--shadow-quality" => {
                 let k = it.next().context("--shadow-quality off|low|medium|high|ultra")?.to_lowercase();
                 quality.shadows = match k.as_str() {
@@ -471,7 +472,7 @@ pub fn run(args: &[String]) -> Result<()> {
         }
         fire_decor = data.relief.clone().map(|r| (r, data.settings.clone()));
         // CIEL_PNG=fichier.png : enregistre l'ambiance tirée du ciel (contrôle visuel)
-        if let (Some(e), Some(p)) = (data.sky.as_ref().and_then(|k| k.env.as_ref()), std::env::var_os("CIEL_PNG")) {
+        if let (Some((e, _)), Some(p)) = (data.sky.as_ref().and_then(|k| k.env.as_ref()), std::env::var_os("CIEL_PNG")) {
             crate::app::write_png(std::path::Path::new(&p), e.width, e.height, &e.preview())?;
         }
         ground_flora = data.ground_flora.take();

@@ -1650,12 +1650,16 @@ impl StudioApp {
                             q.ao > 0.0,
                             crate::calc::drag(&mut pct).range(1.0..=crate::post::AO_SIZE_MAX * 100.0).speed(0.1).prefix(tr!("taille ", "size ")).suffix(" %"),
                         )
-                        .on_hover_text(tr!("Taille de la zone examinée, en part de la hauteur de l'image (12,5 % dans le jeu), sans dépasser l'équivalent de 20 m au loin", "Size of the area examined, as a share of the image height (12.5% in the game), capped at the equivalent of 20 m in the distance"))
+                        .on_hover_text(tr!("Taille de la zone examinée, en part de la hauteur de l'image, sans dépasser l'équivalent de 20 m au loin. Le ciel de la carte la réduit encore, comme dans le jeu (à 40 % sur Indar)", "Size of the area examined, as a share of the image height, capped at the equivalent of 20 m in the distance. The map's sky shrinks it further, as in the game (to 40% on Indar)"))
                         .changed()
                     {
                         q.ao_size = pct / 100.0;
                     }
                 });
+                ui.end_row();
+                ui.label(tr!("Reflets d'écran", "Screen reflections"));
+                ui.checkbox(&mut q.ssr, tr!("sols et métaux lisses", "smooth floors and metals"))
+                    .on_hover_text(tr!("Comme dans le jeu (« SSLR ») : le décor lisse reflète légèrement ce qui est visible à l'image, personnages compris. Rien de ce qui est hors champ", "As in the game (\"SSLR\"): smooth scenery faintly reflects what is visible in the image, characters included. Nothing outside the frame"));
                 ui.end_row();
                 ui.label(tr!("Particules", "Particles"));
                 egui::ComboBox::from_id_salt("partq").selected_text(q.particles.label()).show_ui(ui, |ui| {

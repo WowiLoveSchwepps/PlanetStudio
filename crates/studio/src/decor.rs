@@ -272,6 +272,7 @@ fn lightstick_light(actor: &str, inst: &forgelight::zone::Instance, origin: Vec3
         color: Vec3::from(c.map(|v| crate::sky::srgb_to_linear(v as f32))) * intensity,
         spot: None,
         game_law: None,
+        placed: false,
     })
 }
 
@@ -491,7 +492,7 @@ pub fn load(
             let (dx, dz) = (l.position.x - settings.center[0], l.position.z - settings.center[1]);
             l.range > 0.0 && dx * dx + dz * dz <= r2
         })
-        .map(|l| crate::render::DecorLight::from_zone(l, origin))
+        .map(|l| crate::render::DecorLight::from_zone(l, origin, false))
         .collect();
     let beacons = beacons(game, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);

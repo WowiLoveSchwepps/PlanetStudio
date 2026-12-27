@@ -3,6 +3,7 @@
 //!
 //! La scène est dessinée dans une image HDR (`Rgba16Float`) : les zones lumineuses peuvent
 //! dépasser 1, ce que le bloom exploite. Ensuite :
+//! 0. reflets d'écran (`SslrCast` du jeu), ajoutés à la scène avant tout le reste ;
 //! 1. occlusion ambiante, à demi-résolution, à partir de la seule profondeur : chaque point
 //!    regarde 12 points de son hémisphère ; ceux qui sont cachés par la géométrie l'assombrissent ;
 //! 2. profondeur de champ (au choix) : flou selon la distance au plan de mise au point ;
@@ -149,12 +150,15 @@ struct PostU {
     // x : 1 si la source n'a pas encore son occlusion, y : pixels de rendu par pixel du jeu (image
     // de 1080 lignes), z : longueur au plus (pixels du jeu), w : nombre de lectures au plus
     motion: vec4<f32>,
+    // reflets d'écran : x force
+    ssr: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> pu: PostU;
 "#;
 
-/// Occlusion ambiante ; `DEPTH_TYPE` est remplacé selon l'anticrénelage.
-const SSAO_SHADER: &str = r#"
+/// Lecture de la profondeur, commune à l'occlusion et aux reflets d'écran ; `DEPTH_TYPE` est
+/// remplacé selon l'anticrénelage.
+const DEPTH_READ: &str = r#"
 @group(0) @binding(1) var t_depth: DEPTH_TYPE;
 // profondeur de l'image entière réduite (photo par tuiles), sinon la même que `t_depth`
 @group(0) @binding(2) var t_guide: DEPTH_TYPE;
@@ -195,24 +199,9 @@ fn unproject(ndc: vec2<f32>) -> vec3<f32> {
     return w.xyz / w.w;
 }
 
-// Occlusion ambiante du jeu (shader `ambientOcclusion`, décompilé), à la moitié de la résolution.
-// Autour du point, 24 points de l'écran sur une spirale : les `sampleOffsets32` du jeu (rayon
-// 0,0625 √(2i + 1), angle (i + ½) π/16), dont il ne lit que trois sur quatre, réfléchis selon un
-// motif de 2 × 2 pixels et décalés vers la normale vue à l'écran. Le disque mesure `a_fAOSize`
-// (réglable, 1/8 au plus) de la hauteur de l'image, sans dépasser l'équivalent de 20 m au loin
-// (projM00 × 20 / z). Chaque point au-dessus de la surface compte saturate(4 cos) × e^(−d²/σ²),
-// σ = 4 z × taille (z : profondeur de vue) ; le premier de chaque trio, à demi-distance, a σ moitié
-// et pèse `a_fAOSharpness` (1,5). Moyennes : part cachée `a`, direction cachée `b`. Leur lecture
-// dans la direction de la normale (`ambientOcclusionUpsample`) : 1 − (a/4 + 0,4886 b·n), une
-// harmonique sphérique d'ordre 1, à la puissance `g_strength` (la force réglée, 1 dans le jeu).
-// Le jeu lit la normale du gbuffer ; elle est ici tirée de la profondeur.
-@fragment
-fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
-    let pix = vec2<i32>(fc.xy * (pu.size.xy / pu.size.zw));
-    let c = world_at(pix);
-    // (profondeur inversée : 0 = fond, rien de dessiné)
-    if (c.w <= 0.0) { return vec4<f32>(1.0); }
-    // normale à partir des voisins, du côté le plus proche en profondeur (évite les silhouettes)
+// normale de la surface `c` vue au pixel `pix`, tournée vers la caméra : tirée des voisins, du côté
+// le plus proche en profondeur (évite les silhouettes)
+fn normal_at(pix: vec2<i32>, c: vec4<f32>) -> vec3<f32> {
     let step = max(i32(pu.size.x / pu.size.z), 1);
     let r = world_at(pix + vec2<i32>(step, 0));
     let l = world_at(pix - vec2<i32>(step, 0));
@@ -222,9 +211,33 @@ fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     if (abs(l.w - c.w) < abs(r.w - c.w)) { dx = c.xyz - l.xyz; }
     var dy = d.xyz - c.xyz;
     if (abs(u.w - c.w) < abs(d.w - c.w)) { dy = c.xyz - u.xyz; }
-    var n = normalize(cross(dy, dx));
+    let n = normalize(cross(dy, dx));
+    return select(n, -n, dot(n, pu.eye.xyz - c.xyz) < 0.0);
+}
+"#;
+
+const SSAO_SHADER: &str = r#"
+
+// Occlusion ambiante du jeu (shader `ambientOcclusion`, décompilé), à la moitié de la résolution.
+// Autour du point, 24 points de l'écran sur une spirale : les `sampleOffsets32` du jeu (rayon
+// 0,0625 √(2i + 1), angle (i + ½) π/16), dont il ne lit que trois sur quatre, réfléchis selon un
+// motif de 2 × 2 pixels et décalés vers la normale vue à l'écran. Le disque mesure `a_fAOSize`
+// (réglable, 1/8 au plus) de la hauteur de l'image, sans dépasser l'équivalent de 20 m au loin
+// (projM00 × 20 / z). Chaque point au-dessus de la surface compte saturate(4 cos) × e^(−d²/σ²),
+// σ = 4 z × taille (z : profondeur de vue) ; le premier de chaque trio, à demi-distance, a σ moitié
+// et pèse `a_fAOSharpness`. Moyennes : part cachée `a`, direction cachée `b`. Leur lecture
+// dans la direction de la normale (`ambientOcclusionUpsample`) : 1 − (a/4 + 0,4886 b·n), une
+// harmonique sphérique d'ordre 1, à la puissance `g_strength`.
+// Ces trois réglages viennent du ciel de la carte (`SkyAo`), sinon défauts du shader.
+// Le jeu lit la normale du gbuffer ; elle est ici tirée de la profondeur.
+@fragment
+fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let pix = vec2<i32>(fc.xy * (pu.size.xy / pu.size.zw));
+    let c = world_at(pix);
+    // (profondeur inversée : 0 = fond, rien de dessiné)
+    if (c.w <= 0.0) { return vec4<f32>(1.0); }
+    let n = normal_at(pix, c);
     let to_eye = pu.eye.xyz - c.xyz;
-    if (dot(n, to_eye) < 0.0) { n = -n; }
     // droite et haut de l'écran (aussi pour une tuile décentrée), profondeur de vue
     let o0 = unproject(vec2<f32>(0.0));
     let right = normalize(unproject(vec2<f32>(1.0, 0.0)) - o0);
@@ -265,13 +278,146 @@ fn fs_ssao(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
             let d2 = dot(dv, dv);
             let dn = dv * inverseSqrt(max(d2, 1e-12));
             let w = clamp(4.0 * dot(dn, n), 0.0, 1.0) * exp(-d2 * select(inv_far, inv_near, near));
-            acc += vec4<f32>(dn, 1.0) * (w * select(1.0, 1.5, near));
+            acc += vec4<f32>(dn, 1.0) * (w * select(1.0, pu.guide.w, near));
         }
     }
-    acc = acc / (8.0 * (2.0 + 1.5));
+    acc = acc / (8.0 * (2.0 + pu.guide.w));
     let hidden = acc.w * 0.25 + 0.48860252 * 1.023217 * dot(acc.xyz, n);
     let ao = pow(clamp(1.0 - hidden, 0.0, 1.0), pu.params.x);
     return vec4<f32>(ao, ao, ao, 1.0);
+}
+"#;
+
+/// Force des reflets d'écran selon la rugosité (`SslrCompose` du jeu) : 0,19 au plus, nulle dès
+/// 0,6. Le jeu la multiplie par un lobe spéculaire, qui sature à 1 sous cette rugosité.
+const SSR_WEIGHT: &str = r#"
+fn ssr_weight(rough: f32) -> f32 {
+    return 0.19 * max(1.0 - pow(max(rough, 0.0) / 0.6, 0.55), 0.0);
+}
+"#;
+
+/// Reflets d'écran, d'après le principe de `SslrCast` du jeu : du point vu part un rayon, renvoyé
+/// par la surface, qu'on suit dans l'image déjà dessinée jusqu'à ce qu'il passe derrière quelque
+/// chose. Comme dans le jeu, la normale vient de la profondeur seule, la couleur trouvée est ramenée
+/// sous le blanc sans changer de teinte, et le reflet s'efface sur le dernier dixième de l'image.
+/// La marche est celle du studio : pas égaux à l'écran, puis dichotomie. Sortie : couleur trouvée,
+/// alpha 1 si la surface reçoit des reflets.
+const SSR_SHADER: &str = r#"
+@group(0) @binding(3) var t_src: texture_2d<f32>;
+@group(0) @binding(4) var t_amb: texture_2d<f32>;
+// image entière réduite (photo par tuiles), sinon la même que `t_src`
+@group(0) @binding(5) var t_guide_src: texture_2d<f32>;
+@group(0) @binding(6) var s_lin: sampler;
+
+const SSR_STEPS: i32 = 48;
+const SSR_REACH: f32 = 200.0;
+
+// profondeur de l'image parcourue (l'image entière réduite, pour une tuile), 0 = fond
+fn ssr_depth(uv: vec2<f32>) -> f32 {
+    if (pu.guide.x > 0.5) {
+        let s = pu.guide.yz;
+        return textureLoad(t_guide, clamp(vec2<i32>(uv * s), vec2<i32>(0), vec2<i32>(s) - 1), 0);
+    }
+    return textureLoad(t_depth, clamp(vec2<i32>(uv * pu.size.xy), vec2<i32>(0), vec2<i32>(pu.size.xy) - 1), 0);
+}
+
+@fragment
+fn fs_ssr(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let pix = vec2<i32>(fc.xy * (pu.size.xy / pu.size.zw));
+    let c = world_at(pix);
+    if (c.w <= 0.0 || ssr_weight(textureLoad(t_amb, pix, 0).a) <= 0.001) { return vec4<f32>(0.0); }
+    let none = vec4<f32>(0.0, 0.0, 0.0, 1.0);
+    let n = normal_at(pix, c);
+    let to_p = c.xyz - pu.eye.xyz;
+    let dist = length(to_p);
+    let r = reflect(to_p / max(dist, 1e-4), n);
+    var vp = pu.view_proj;
+    if (pu.guide.x > 0.5) { vp = pu.full_vp; }
+    let h0 = vp * vec4<f32>(c.xyz + n * (dist / 256.0), 1.0);
+    let hd = vp * vec4<f32>(r, 0.0);
+    // rayon arrêté avant de passer derrière la caméra
+    var reach = SSR_REACH;
+    if (hd.w < 0.0) { reach = min(reach, 0.95 * h0.w / -hd.w); }
+    let h1 = h0 + hd * reach;
+    // z de l'image = a + b / w (w : profondeur de vue) : le rayon le vérifie aussi, le long du
+    // regard ; tiré ici de deux points de l'axe de la caméra
+    let o0 = unproject(vec2<f32>(0.0));
+    let axis = normalize(o0 - pu.eye.xyz);
+    let q0 = vp * vec4<f32>(pu.eye.xyz + axis, 1.0);
+    let q1 = vp * vec4<f32>(pu.eye.xyz + axis * 2.0, 1.0);
+    let za = (q1.z - q0.z) / max(q1.w - q0.w, 1e-6);
+    let zb = q0.z - za * q0.w;
+    let s0 = h0.xy / h0.w * vec2<f32>(0.5, -0.5) + 0.5;
+    let s1 = h1.xy / h1.w * vec2<f32>(0.5, -0.5) + 0.5;
+    let ds = s1 - s0;
+    // part du trajet qui reste dans l'image
+    let edge = (select(vec2<f32>(0.0), vec2<f32>(1.0), ds > vec2<f32>(0.0)) - s0)
+        / select(ds, vec2<f32>(1e-6), abs(ds) < vec2<f32>(1e-6));
+    let last = clamp(min(edge.x, edge.y), 0.0, 1.0);
+    // départ décalé d'un pixel à l'autre : les pas ne dessinent pas de bandes
+    let gp = floor(fc.xy + pu.frame.xy * (pu.size.zw / pu.size.xy));
+    let jitter = fract(52.982918 * fract(dot(gp, vec2<f32>(0.06711056, 0.00583715))));
+    var lo = 0.0;
+    var hit = -1.0;
+    for (var i = 0; i < SSR_STEPS; i++) {
+        let s = last * (f32(i) + 0.25 + 0.75 * jitter) / f32(SSR_STEPS);
+        let d = ssr_depth(s0 + ds * s);
+        // profondeur de vue du rayon à cette part du trajet à l'écran
+        let t = s * h0.w / (h1.w + s * (h0.w - h1.w));
+        let w = mix(h0.w, h1.w, t);
+        if (d <= za + zb / w) { lo = s; continue; }
+        // passé derrière quelque chose : croisement cherché entre les deux derniers pas
+        var a = lo;
+        var b = s;
+        for (var k = 0; k < 5; k++) {
+            let m = 0.5 * (a + b);
+            let mt = m * h0.w / (h1.w + m * (h0.w - h1.w));
+            if (ssr_depth(s0 + ds * m) <= za + zb / mix(h0.w, h1.w, mt)) { a = m; } else { b = m; }
+        }
+        let bt = b * h0.w / (h1.w + b * (h0.w - h1.w));
+        let bw = mix(h0.w, h1.w, bt);
+        let sw = zb / max(ssr_depth(s0 + ds * b) - za, 1e-9);
+        // écart trop grand : le rayon passe loin derrière un objet, il continue
+        if (bw - sw < 0.1 + 0.03 * bw) { hit = b; break; }
+        lo = s;
+    }
+    if (hit < 0.0) { return none; }
+    let uv = s0 + ds * hit;
+    let fade = max(abs(uv - 0.5) - 0.4, vec2<f32>(0.0)) * 10.0;
+    var col: vec3<f32>;
+    if (pu.guide.x > 0.5) {
+        col = textureSampleLevel(t_guide_src, s_lin, uv, 0.0).rgb;
+    } else {
+        col = textureSampleLevel(t_src, s_lin, uv, 0.0).rgb;
+    }
+    // (unités de l'image : 1 = blanc)
+    col = max(col, vec3<f32>(0.0)) * pu.ssr.y;
+    col = col / max(1.0, max(col.r, max(col.g, col.b)));
+    return vec4<f32>(col * max(1.0 - fade.x - fade.y, 0.0), 1.0);
+}
+"#;
+
+/// Ajout des reflets d'écran à la scène, d'autant plus flous que la surface est rugueuse (le jeu
+/// lit pour cela un niveau réduit, 2^(1,6 (rugosité / 0,6)^1,8) fois plus petit).
+const SSR_ADD_SHADER: &str = r#"
+@group(0) @binding(1) var t_ssr: texture_2d<f32>;
+@group(0) @binding(2) var t_amb: texture_2d<f32>;
+@group(0) @binding(3) var s_lin: sampler;
+
+@fragment
+fn fs_ssr_add(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
+    let rough = textureLoad(t_amb, vec2<i32>(fc.xy), 0).a;
+    let k = ssr_weight(rough) * pu.ssr.x / max(pu.ssr.y, 1e-4);
+    if (k <= 0.0) { discard; }
+    let uv = fc.xy / pu.size.xy;
+    let radius = 0.7 * exp2(1.6 * pow(max(rough, 0.0) / 0.6, 1.8)) * max(pu.frame.w / 1080.0, 0.5);
+    var sum = textureSampleLevel(t_ssr, s_lin, uv, 0.0);
+    for (var i = 0; i < 12; i++) {
+        let a = f32(i) * 2.3999632;
+        let o = sqrt((f32(i) + 0.5) / 12.0) * radius * vec2<f32>(cos(a), sin(a));
+        sum += textureSampleLevel(t_ssr, s_lin, uv + o / pu.size.zw, 0.0);
+    }
+    return vec4<f32>(sum.rgb / max(sum.a, 1e-3) * k, 0.0);
 }
 "#;
 
@@ -672,17 +818,17 @@ fn fs_resolve(@builtin(position) fc: vec4<f32>) -> Resolved {
     let p = vec2<i32>(fc.xy);
     let n = i32(textureNumSamples(t_ms));
     var sum = vec3<f32>(0.0);
-    var amb = vec3<f32>(0.0);
+    var amb = vec4<f32>(0.0);
     var wsum = 0.0;
     for (var s = 0; s < n; s++) {
         let c = textureLoad(t_ms, p, s).rgb;
         let w = 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
         sum += c * w;
-        amb += textureLoad(t_ms_amb, p, s).rgb * w;
+        amb += textureLoad(t_ms_amb, p, s) * w;
         wsum += w;
     }
     let k = 1.0 / max(wsum, 1e-6);
-    return Resolved(vec4<f32>(sum * k, 1.0), vec4<f32>(amb * k, 1.0));
+    return Resolved(vec4<f32>(sum * k, 1.0), amb * k);
 }
 "#;
 
@@ -1196,6 +1342,20 @@ impl PostFx {
     }
 }
 
+/// Occlusion ambiante réglée par le ciel d'une carte (`<Post><AmbientOcclusion>`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SkyAo {
+    /// poids des lectures proches (`a_fAOSharpness`)
+    pub sharpness: f32,
+    /// taille du disque, part de la hauteur de l'image (`a_fAOSize`)
+    pub size: f32,
+    /// exposant (`g_strength`)
+    pub strength: f32,
+}
+
+/// Défauts du shader du jeu, sans ciel de carte.
+const NO_SKY_AO: SkyAo = SkyAo { sharpness: 1.5, size: AO_SIZE_MAX, strength: 1.0 };
+
 /// Réglages du post-traitement pour une image.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PostSettings {
@@ -1204,6 +1364,10 @@ pub struct PostSettings {
     /// taille du disque de l'occlusion, part de la hauteur de l'image (`a_fAOSize` du jeu, 1/8
     /// au plus)
     pub ao_size: f32,
+    /// occlusion du ciel de la carte : `ao` et `ao_size` en deviennent des parts (1 = comme le jeu)
+    pub sky_ao: Option<SkyAo>,
+    /// force des reflets d'écran (0 = désactivés, 1 = comme le jeu)
+    pub ssr: f32,
     /// force du bloom (0 = désactivé)
     pub bloom: f32,
     /// luminosité à partir de laquelle une zone brille
@@ -1250,6 +1414,8 @@ impl Default for PostSettings {
         Self {
             ao: 0.0,
             ao_size: AO_SIZE_MAX,
+            sky_ao: None,
+            ssr: 0.0,
             bloom: 0.0,
             bloom_threshold: 1.0,
             fxaa: false,
@@ -1296,6 +1462,7 @@ struct PostUniform {
     dirt_sky: [[f32; 4]; 4],
     prev_vp: [[f32; 4]; 4],
     motion: [f32; 4],
+    ssr: [f32; 4],
 }
 
 /// Pipelines et dispositions du post-traitement (partagés par toutes les cibles).
@@ -1307,6 +1474,10 @@ pub struct Post {
     lut: wgpu::Texture,
     lut_view: wgpu::TextureView,
     ssao_layout: wgpu::BindGroupLayout,
+    ssr_layout: wgpu::BindGroupLayout,
+    ssr_add_layout: wgpu::BindGroupLayout,
+    ssr: wgpu::RenderPipeline,
+    ssr_add: wgpu::RenderPipeline,
     dof_layout: wgpu::BindGroupLayout,
     bloom_layout: wgpu::BindGroupLayout,
     composite_layout: wgpu::BindGroupLayout,
@@ -1488,6 +1659,25 @@ impl Post {
             None,
         );
         let (ssao_layout, ssao) = Self::ssao_pipeline(device, samples);
+        let (ssr_layout, ssr) = Self::ssr_pipeline(device, samples);
+        let ssr_add_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssr_add"),
+            entries: &[uniform_entry(0), texture_entry(1, float, false), texture_entry(2, float, false), sampler_entry(3)],
+        });
+        let add = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        let ssr_add = fullscreen_pipeline(
+            device,
+            "ssr_add",
+            format!("{FULLSCREEN}{POST_UNIFORM}{SSR_WEIGHT}{SSR_ADD_SHADER}"),
+            &ssr_add_layout,
+            "fs_ssr_add",
+            HDR_FORMAT,
+            Some(wgpu::BlendState { color: add, alpha: add }),
+        );
         let (dof_layout, dof, dof_smooth, flare_mask) = Self::dof_pipeline(device, samples);
         let (motion_layout, motion) = Self::motion_pipeline(device, samples);
         let resolve_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1535,6 +1725,10 @@ impl Post {
             lut,
             lut_view,
             ssao_layout,
+            ssr_layout,
+            ssr_add_layout,
+            ssr,
+            ssr_add,
             dof_layout,
             bloom_layout,
             composite_layout,
@@ -1571,8 +1765,29 @@ impl Post {
                 texture_entry(2, wgpu::TextureSampleType::Depth, samples > 1),
             ],
         });
-        let src = format!("{FULLSCREEN}{POST_UNIFORM}{}", SSAO_SHADER.replace("DEPTH_TYPE", Self::depth_type(samples)));
+        let src = format!("{FULLSCREEN}{POST_UNIFORM}{}{SSAO_SHADER}", DEPTH_READ.replace("DEPTH_TYPE", Self::depth_type(samples)));
         let pipeline = fullscreen_pipeline(device, "ssao", src, &layout, "fs_ssao", AO_FORMAT, None);
+        (layout, pipeline)
+    }
+
+    /// Reflets d'écran : même dépendance à l'anticrénelage que l'occlusion.
+    fn ssr_pipeline(device: &wgpu::Device, samples: u32) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+        let float = wgpu::TextureSampleType::Float { filterable: true };
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("ssr"),
+            entries: &[
+                uniform_entry(0),
+                texture_entry(1, wgpu::TextureSampleType::Depth, samples > 1),
+                texture_entry(2, wgpu::TextureSampleType::Depth, samples > 1),
+                texture_entry(3, float, false),
+                texture_entry(4, float, false),
+                texture_entry(5, float, false),
+                sampler_entry(6),
+            ],
+        });
+        let depth = DEPTH_READ.replace("DEPTH_TYPE", Self::depth_type(samples));
+        let src = format!("{FULLSCREEN}{POST_UNIFORM}{depth}{SSR_WEIGHT}{SSR_SHADER}");
+        let pipeline = fullscreen_pipeline(device, "ssr", src, &layout, "fs_ssr", HDR_FORMAT, None);
         (layout, pipeline)
     }
 
@@ -1654,6 +1869,7 @@ impl Post {
     pub fn set_samples(&mut self, device: &wgpu::Device, samples: u32) {
         if samples != self.samples {
             (self.ssao_layout, self.ssao) = Self::ssao_pipeline(device, samples);
+            (self.ssr_layout, self.ssr) = Self::ssr_pipeline(device, samples);
             (self.dof_layout, self.dof, self.dof_smooth, self.flare_mask) = Self::dof_pipeline(device, samples);
             (self.motion_layout, self.motion) = Self::motion_pipeline(device, samples);
             self.samples = samples;
@@ -1747,6 +1963,10 @@ pub struct PostTargets {
     /// niveaux de bloom (1/2, 1/4…) avec leur taille
     bloom: Vec<(wgpu::TextureView, u32, u32)>,
     ssao_bind: wgpu::BindGroup,
+    /// reflets d'écran (moitié de la résolution), leur calcul et leur ajout à la scène
+    ssr_view: wgpu::TextureView,
+    ssr_bind: wgpu::BindGroup,
+    ssr_add_bind: wgpu::BindGroup,
     dof_bind: wgpu::BindGroup,
     dof_smooth_bind: wgpu::BindGroup,
     /// masque des reflets du soleil (quart de la résolution), sa taille et sa liaison (lit la
@@ -1821,6 +2041,18 @@ impl PostTargets {
             .map(|i| level_bind(&bloom[i + 1].0, (bloom[i + 1].1, bloom[i + 1].2), (bloom[i].1, bloom[i].2)).0)
             .collect();
         let ssao_bind = Self::ssao_bind(device, post, depth, depth);
+        let ssr_view = tex(ao_size.0, ao_size.1, HDR_FORMAT, "ssr");
+        let ssr_bind = Self::ssr_bind(device, post, depth, &hdr_view, &amb_view, None);
+        let ssr_add_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssr_add"),
+            layout: &post.ssr_add_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ssr_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&amb_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+            ],
+        });
         // flou : lit la scène ; lissage : lit le flou (même mise en page)
         let dof_bind_for = |src: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1879,6 +2111,9 @@ impl PostTargets {
             ao_size,
             bloom,
             ssao_bind,
+            ssr_view,
+            ssr_bind,
+            ssr_add_bind,
             dof_bind,
             dof_smooth_bind,
             flare_view,
@@ -1964,10 +2199,42 @@ impl PostTargets {
         })
     }
 
-    /// Profondeur de l'image entière réduite que l'occlusion lit hors de la tuile (photo par
-    /// tuiles, même anticrénelage), ou `None` pour la délier. `depth` : celle de cette cible.
-    pub fn set_ao_guide(&mut self, device: &wgpu::Device, post: &Post, depth: &wgpu::TextureView, guide: Option<&wgpu::TextureView>) {
-        self.ssao_bind = Self::ssao_bind(device, post, depth, guide.unwrap_or(depth));
+    fn ssr_bind(
+        device: &wgpu::Device,
+        post: &Post,
+        depth: &wgpu::TextureView,
+        hdr: &wgpu::TextureView,
+        amb: &wgpu::TextureView,
+        guide: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+    ) -> wgpu::BindGroup {
+        let (guide_depth, guide_hdr) = guide.unwrap_or((depth, hdr));
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ssr"),
+            layout: &post.ssr_layout,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: post.uniform.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(guide_depth) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(hdr) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(amb) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(guide_hdr) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+            ],
+        })
+    }
+
+    /// Profondeur et couleur de l'image entière réduite (photo par tuiles, même anticrénelage) que
+    /// lisent l'occlusion, hors de la tuile, et les reflets d'écran ; `None` pour la délier.
+    /// `depth` : celle de cette cible.
+    pub fn set_ao_guide(
+        &mut self,
+        device: &wgpu::Device,
+        post: &Post,
+        depth: &wgpu::TextureView,
+        guide: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
+    ) {
+        self.ssao_bind = Self::ssao_bind(device, post, depth, guide.map_or(depth, |g| g.0));
+        self.ssr_bind = Self::ssr_bind(device, post, depth, &self.hdr_view, &self.amb_view, guide);
     }
 
     /// Encode résolution, occlusion, profondeur de champ, bloom, assemblage, FXAA et netteté
@@ -2006,13 +2273,14 @@ impl PostTargets {
         let motion = (strength > 0.0).then(|| self.motion.get()).flatten();
         // pixels de rendu par pixel du jeu
         let game_px = frame[3] / MOTION_REF_HEIGHT;
+        let sky_ao = settings.sky_ao.unwrap_or(NO_SKY_AO);
         let u = PostUniform {
             view_proj: view_proj.to_cols_array_2d(),
             inv_view_proj: view_proj.inverse().to_cols_array_2d(),
             eye: eye.extend(1.0).to_array(),
             params: [
-                settings.ao.clamp(0.0, 1.0),
-                settings.ao_size.clamp(0.01, AO_SIZE_MAX),
+                settings.ao.clamp(0.0, 1.0) * sky_ao.strength,
+                (settings.ao_size / AO_SIZE_MAX * sky_ao.size).clamp(0.001, AO_SIZE_MAX),
                 // la remontée rend une moyenne pondérée des niveaux (somme des poids = 1)
                 if bloom_on { gain } else { 0.0 },
                 thr,
@@ -2032,8 +2300,8 @@ impl PostTargets {
             full_vp: settings.ao_guide.map_or(Mat4::IDENTITY, |g| g.0).to_cols_array_2d(),
             full_inv: settings.ao_guide.map_or(Mat4::IDENTITY, |g| g.0.inverse()).to_cols_array_2d(),
             guide: match settings.ao_guide {
-                Some((_, [w, h])) => [1.0, w as f32, h as f32, 0.0],
-                None => [0.0; 4],
+                Some((_, [w, h])) => [1.0, w as f32, h as f32, sky_ao.sharpness],
+                None => [0.0, 0.0, 0.0, sky_ao.sharpness],
             },
             game: [
                 if fx.game_grading { 1.0 } else { 0.0 },
@@ -2061,6 +2329,8 @@ impl PostTargets {
             dirt_sky: dirt_sky_corners(settings, view_proj, eye, frame, [self.width as f32, self.height as f32]),
             prev_vp: settings.prev_vp.unwrap_or(view_proj).to_cols_array_2d(),
             motion: [flag(!dof_on), game_px.max(1e-3), MOTION_MAX_PX * strength, MOTION_TAPS],
+            // y : lumière du studio → unités de l'image (1 = blanc)
+            ssr: [settings.ssr.max(0.0), crate::sky::SUN_REFERENCE / settings.white_point.max(0.1), 0.0, 0.0],
         };
         queue.write_buffer(&post.uniform, 0, bytemuck::bytes_of(&u));
 
@@ -2099,6 +2369,19 @@ impl PostTargets {
             });
             p.set_pipeline(&post.resolve);
             p.set_bind_group(0, bind, &[]);
+            p.draw(0..3, 0..1);
+        }
+        // reflets d'écran, ajoutés à la scène avant tout ce qui la lit
+        if settings.ssr > 0.0 {
+            {
+                let mut p = pass(enc, &self.ssr_view, wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), "ssr");
+                p.set_pipeline(&post.ssr);
+                p.set_bind_group(0, &self.ssr_bind, &[]);
+                p.draw(0..3, 0..1);
+            }
+            let mut p = pass(enc, &self.hdr_view, wgpu::LoadOp::Load, "ssr_add");
+            p.set_pipeline(&post.ssr_add);
+            p.set_bind_group(0, &self.ssr_add_bind, &[]);
             p.draw(0..3, 0..1);
         }
         // occlusion ambiante (blanche = aucune quand elle est coupée)

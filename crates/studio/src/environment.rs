@@ -501,7 +501,11 @@ fn dome_direction(u: f32, v: f32) -> [f32; 3] {
 /// ce dôme, et la brume. Dans les unités du studio (1 = plein soleil), avec le dôme tel que le
 /// studio l'affiche (exposant HDR de son alpha compris). Même repère que les autres
 /// panoramas (u = 0,5 vers +Z).
-pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap {
+///
+/// Rend deux sondes : avec la brume, celle que relit le brouillard, et sans elle, celle qui éclaire
+/// la scène. La brume y rendait à l'aube des ombres et des salles trop claires et trop roses : sans
+/// elle, l'écart de couleur des ombres de trois captures (4,9 h à 6 h) passe de 14 à 3 sur 255.
+pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> (EnvMap, EnvMap) {
     let (w, h) = (SKY_W, SKY_H);
     let mut pano = match sky.image.to_rgba() {
         Ok(i) => Pano::from_image(&i).resized(w, h),
@@ -570,12 +574,15 @@ pub fn from_sky(game: &GameData, sky: &crate::sky::Sky, fog: ProbeFog) -> EnvMap
             }
         }
     }
+    let mut light = Pano { w, h, px: pano.px.clone() };
     fog_in_probe(&mut pano, sky, fog);
     // du repère du dôme à celui des panoramas du studio : une demi-image
-    for row in pano.px.chunks_exact_mut(w) {
-        row.rotate_left(w / 2);
+    for p in [&mut pano, &mut light] {
+        for row in p.px.chunks_exact_mut(w) {
+            row.rotate_left(w / 2);
+        }
     }
-    finish_as(&pano, 1.0, true)
+    (finish_as(&pano, 1.0, true), finish_as(&light, 1.0, true))
 }
 
 /// Facteur qui ramène l'éclairement moyen d'un panorama au niveau du studio.

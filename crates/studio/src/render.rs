@@ -22,6 +22,8 @@ const DEFAULT_SAMPLES: u32 = 4;
 const SHADER: &str = r#"
 struct Globals {
     view_proj: mat4x4<f32>,
+    // direction du soleil ; w : sinus de la hauteur minimale de la lumière sur les surfaces
+    // (voir `MIN_LIGHT_ELEVATION`), 0 sans ciel de carte
     light_dir: vec4<f32>,
     cam_pos: vec4<f32>,
     // x : relief activé, y : émissif activé, z : intensité de l'éclairage studio
@@ -57,7 +59,8 @@ struct Globals {
     // ombres lointaines du décor : projection du soleil cadrée sur tout le décor proche de la
     // scène, couche 2 ; elle prend le relais de la couche 1 au-delà de sa zone
     far_vp: mat4x4<f32>,
-    // x actives, w décalage le long de la normale (m)
+    // x actives, y part du soleil que retire l'ombre du décor (des deux cartes), w décalage le
+    // long de la normale (m)
     far_shadow: vec4<f32>,
     // qualité (suite) : x anticrénelage des reflets, y distance du détail du terrain (m),
     // z eau (0 simple, 1 vagues animées, 2 vagues + reflet du ciel de la carte), w temps (s)
@@ -115,7 +118,8 @@ struct Globals {
 // dôme du ciel de la carte (colonne u = cap / 360°, voir `sky_color`)
 @group(0) @binding(5) var t_sky: texture_2d<f32>;
 // sonde du ciel de la carte (`environment::from_sky`), même repère que le panorama d'ambiance
-@group(0) @binding(6) var t_probe: texture_2d<f32>;
+// couche 0 : avec la brume, pour le brouillard ; 1 : sans elle, pour éclairer la scène
+@group(0) @binding(6) var t_probe: texture_2d_array<f32>;
 // bruit 3D du jeu (`perlinNoise3D_Equalized`) : vent des plantes, nuages
 @group(0) @binding(7) var t_noise3: texture_3d<f32>;
 @group(0) @binding(8) var s_noise3: sampler;
@@ -156,14 +160,34 @@ fn sun_aureole(d: vec3<f32>) -> vec3<f32> {
 // lampes et projecteurs du décor (lumières placées de la carte) : diffus et reflet, atténués
 // jusqu'au bout de leur portée, dans le cône des projecteurs. Pas d'ombre : une lampe éclaire
 // aussi à travers un mur proche, mais leurs portées sont courtes (10 m en médiane).
-fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3<f32>, shin: f32, occ: f32) -> vec3<f32> {
+// Matière du décor éclairée par une lumière, comme les shaders `globalLight`, `pointLight` et
+// `spotLight` du jeu : le reflet (lobe de Beckmann ÷ |L + V|², donc plus fort en regard rasant)
+// remplace le diffus sur la part métallique `mg.x`, teinté par la couleur ; le vernis `mg.y`
+// (glaze) ajoute par-dessus un reflet blanc. `mg.z` : largeur du lobe (rugosité⁴) ; `diff` : part
+// diffuse de la lumière (N·L ombré), `lit` : la même pour le reflet.
+fn scenery_lit(base: vec3<f32>, mg: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, diff: f32, lit: f32) -> vec3<f32> {
+    let lv = l + v;
+    let len2 = max(dot(lv, lv), 1e-3);
+    let h = lv * inverseSqrt(len2);
+    let nh = max(dot(n, h), 1e-3);
+    let inh = 1.0 / (nh * nh);
+    let s = exp((1.0 - inh) / mg.z) * inh * inh / mg.z * lit / len2;
+    let f = pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    let c = mix(base * diff, mix(base, vec3<f32>(1.0), f) * s, mg.x);
+    return mix(c, vec3<f32>(s), (0.04 + 0.96 * f) * mg.y);
+}
+
+// `mg` : matière du décor (voir `scenery_lit`), w = 0 pour les personnages et l'eau
+fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3<f32>, shin: f32, occ: f32, base: vec3<f32>, mg: vec4<f32>) -> vec3<f32> {
     var acc = vec3<f32>(0.0);
     let cnt = u32(g.light_n.x);
     for (var k = 0u; k < cnt; k = k + 1u) {
         let a = g.lights[k * 3u];
         let d = a.xyz - p;
         let dist = length(d);
-        let range = abs(a.w);
+        // portée négative : loi du jeu ; au-delà de −4096 : lampe de la carte (sans rebond)
+        let placed = a.w < -4096.0;
+        let range = select(abs(a.w), -a.w - 4096.0, placed);
         if (dist >= range) { continue; }
         let b = g.lights[k * 3u + 1u];
         let s = g.lights[k * 3u + 2u];
@@ -174,8 +198,11 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
             // lumière d'effet : atténuation des shaders `pointLight` et `spotLight` du jeu (1/d²
             // ramené à 0 au bout de la portée, × portée), et rebond sans direction la nuit
             let ir = 1.0 / max(range, 1.1);
-            let fill = att * g.light_n.y;
-            att = min(max((1.0 / max(dist * dist, 1e-4) - ir * ir) / (1.0 - ir * ir), 0.0) / ir, 9999.0);
+            let fill = select(att * g.light_n.y, 0.0, placed);
+            // (lampe de la carte : loi du jeu actuel, (1 − d / portée)². En 2019, ses shaders
+            // suivaient celle des effets ci-dessous, pour laquelle ceux-ci sont réglés)
+            let near = min(max((1.0 / max(dist * dist, 1e-4) - ir * ir) / (1.0 - ir * ir), 0.0) / ir, 9999.0);
+            att = select(near, att, placed);
             var reach = 1.0;
             if (b.w > -1.5) {
                 // (la longueur de la direction porte l'exposant du faisceau)
@@ -189,6 +216,10 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
         }
         let ndl = max(dot(n, l), 0.0);
         if (att * ndl <= 0.0) { continue; }
+        if (mg.w > 0.5) {
+            acc = acc + b.rgb * att * scenery_lit(base, mg, n, v, l, ndl, ndl);
+            continue;
+        }
         let h = normalize(l + v);
         let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
         let spec = fres * ((shin + 2.0) / 8.0) * pow(max(dot(n, h), 0.0), shin) * occ;
@@ -221,7 +252,7 @@ struct FogParts {
 fn probe_radiance_h(d: vec3<f32>, h: f32, lod: f32) -> vec3<f32> {
     let u = atan2(d.x, d.z) / 6.2831853 + 0.5;
     let v = acos(clamp(h, -1.0, 1.0)) / 3.1415927;
-    return textureSampleLevel(t_probe, s_env, vec2<f32>(u, v), lod).rgb;
+    return textureSampleLevel(t_probe, s_env, vec2<f32>(u, v), 0, lod).rgb;
 }
 
 fn fog_parts(dir: vec3<f32>, dist0: f32) -> FogParts {
@@ -408,6 +439,15 @@ fn shadow_weight(vp: mat4x4<f32>, p: vec3<f32>) -> f32 {
     return smoothstep(0.0, 0.08, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
 }
 
+// direction vers le soleil pour les surfaces, relevée comme celle des cartes d'ombre
+// (`Renderer::surface_light`)
+fn surface_light() -> vec3<f32> {
+    let l = normalize(-g.light_dir.xyz);
+    let y = g.light_dir.w;
+    if (y <= 0.0 || l.y >= y) { return l; }
+    return vec3<f32>(normalize(l.xz) * sqrt(1.0 - y * y), y).xzy;
+}
+
 // 1 = éclairé par le soleil, 0 = dans l'ombre ; filtrage 3×3 pour adoucir les bords
 fn shadow_layer(vp: mat4x4<f32>, layer: i32, wpos: vec3<f32>) -> f32 {
     let lp = vp * vec4<f32>(wpos, 1.0);
@@ -476,7 +516,8 @@ fn decor_shadow_at(wpos: vec3<f32>, n: vec3<f32>) -> f32 {
         v = mix(1.0, shadow_layer(g.far_vp, 2, q), shadow_weight(g.far_vp, q));
     }
     if (near > 0.0) { v = mix(v, shadow_layer(g.light_vp, 1, p), near); }
-    return clouds * v;
+    // l'ombre du jeu ne retire qu'une part du soleil (voir `sky::shadow_strength`)
+    return clouds * mix(1.0, v, g.far_shadow.y);
 }
 
 // même base que environment::sh_basis
@@ -504,9 +545,9 @@ fn env_dir(d: vec3<f32>) -> vec3<f32> {
 // panorama équirectangulaire : u = 0,5 vers +Z, v = 0 au zénith ; `env.x` 2 : la sonde du ciel de
 // la carte éclaire la scène
 fn env_radiance(d: vec3<f32>, lod: f32) -> vec3<f32> {
-    if (g.env.x > 1.5) { return probe_radiance_h(d, d.y, lod); }
     let u = atan2(d.x, d.z) / 6.2831853 + 0.5;
     let v = acos(clamp(d.y, -1.0, 1.0)) / 3.1415927;
+    if (g.env.x > 1.5) { return textureSampleLevel(t_probe, s_env, vec2<f32>(u, v), 1, lod).rgb; }
     return textureSampleLevel(t_env, s_env, vec2<f32>(u, v), lod).rgb;
 }
 
@@ -524,6 +565,8 @@ fn env_brdf(f0: vec3<f32>, rough: f32, ndv: f32) -> vec3<f32> {
 // mélangées de la même façon : une surface translucide estompe l'ambiance de ce qu'elle couvre.
 struct SceneOut {
     @location(0) color: vec4<f32>,
+    // (alpha : rugosité, pour les reflets d'écran du post-traitement ; 1 : aucun. Une surface
+    // translucide la ramène vers 1 selon son alpha, ce qui estompe les reflets de ce qu'elle couvre)
     @location(1) ambient: vec4<f32>,
 };
 // passe sans lumière d'ambiance à occulter (translucides, lignes, ombre au sol)
@@ -532,6 +575,8 @@ fn scene_out(c: vec4<f32>) -> SceneOut {
 }
 // ambiance de la surface que `shade` vient d'éclairer
 var<private> shade_amb: vec3<f32>;
+// sa rugosité si elle reçoit des reflets d'écran (décor), sinon 1
+var<private> shade_rough: f32;
 
 struct ActorU {
     tint: vec4<f32>,
@@ -640,6 +685,9 @@ const OVERLAY_GAIN: f32 = 4.59;
 // l'intensité réglée dans la qualité graphique : 4 fois le seuil du bloom (les LED du jeu ont
 // une dose de 0,5 à 0,7 : 2 à 3 en linéaire)
 const EMISSIVE_GAIN: f32 = 4.0;
+// la même chose pour le décor, qui suit la loi du jeu : 20 / 12, où 20 est calé sur les néons des
+// mêmes captures que `PLACED_LIGHT`, et 12 l'intensité du soleil de midi (1 dans le studio)
+const SCENERY_EMISSIVE: f32 = 1.6666667;
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -1761,14 +1809,17 @@ fn shade(i: VOut) -> vec4<f32> {
     let leaf = mat.flags.z > 0.5 || terrain || water;
     var metal = select(ts.r * ts.r, 0.0, leaf);
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
-    let rough0 = select(clamp(ts.a, 0.08, 1.0), select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water), leaf);
+    // flore du sol (shader `floraModel`) : G lissé, R reflet
+    let rough_leaf = select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water);
+    let rough0 = select(select(clamp(ts.a, 0.08, 1.0), rough_leaf, leaf), clamp(1.0 - ts.g, 0.08, 1.0), flora);
     // tissu ou armure mouillés : film d'eau brillant
     var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
     var emis = select(ts.b, 0.0, leaf);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
     // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
-    var occ = select(select(ts.g * ts.g, terrain_spec.x * terrain_spec.x, terrain), water_refl, water);
+    let glaze = select(select(ts.g, ts.r, flora), terrain_spec.x, terrain);
+    var occ = select(glaze * glaze, water_refl, water);
     // Auraxium : l'alpha de la table mêle `auMetallicMin` et `Max` (métal), `auSmoothnessMin` et
     // `Max` (brillance), `auDielectricMin` et `Max` (reflet des parties non métalliques, que le jeu
     // écrit avec le métal : ici l'occlusion des reflets) ; émissif `auEmissiveScale` × (1 ± alpha ×
@@ -1794,7 +1845,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let n_var = 0.25 * (dot(dndx, dndx) + dot(dndy, dndy));
     let kernel = min(2.0 * n_var, 0.18) * g.quality2.x;
 
-    let l = normalize(-g.light_dir.xyz);
+    let l = surface_light();
     let h = normalize(l + v);
     // ombre portée : décalage le long de la normale géométrique tournée vers le soleil
     var nl = n0;
@@ -1826,7 +1877,12 @@ fn shade(i: VOut) -> vec4<f32> {
     let spec = fres * ((shin + 2.0) / 8.0) * pow(ndh, shin) * ndl * occ * g.sun.rgb * g.sun.w;
 
     let kd = base * (1.0 - metal * 0.85);
-    let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ);
+    // matière du décor : règle du jeu (les personnages, sans capture pour en juger, et l'eau
+    // gardent la leur)
+    let scenery = actor.flags.y > 0.5 && !water && !glowing && (!leaf || terrain || flora);
+    let mg = vec4<f32>(metal, occ, a2, select(0.0, 1.0, scenery));
+    shade_rough = select(1.0, rough_r, scenery);
+    let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ, base, mg);
     // eau de qualité haute avec le ciel de la carte : elle reflète ce ciel net (le panorama
     // d'ambiance n'a que 256×128 pixels) ; un rayon renvoyé vers le bas par une vague est
     // ramené juste au-dessus de l'horizon
@@ -1844,8 +1900,15 @@ fn shade(i: VOut) -> vec4<f32> {
         var pre = env_radiance(r, rough_r * g.env.z) * g.env.w;
         if (water_sky) { pre = sky_refl; }
         let spec_env = pre * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ;
-        c = kd * (irr + sun_diff * g.sun.rgb * g.sun.w) + spec + spec_env;
-        amb = kd * irr + spec_env;
+        if (scenery) {
+            let nv = max(dot(n, v), 0.0);
+            let am = mix(base * irr, pre * env_brdf(base, rough_r, nv), metal);
+            amb = mix(am, pre, clamp(env_brdf(vec3<f32>(0.04), rough_r, nv) * occ, vec3<f32>(0.0), vec3<f32>(1.0)));
+            c = amb + scenery_lit(base, mg, n, v, l, sun_diff, ndl) * g.sun.rgb * g.sun.w;
+        } else {
+            c = kd * (irr + sun_diff * g.sun.rgb * g.sun.w) + spec + spec_env;
+            amb = kd * irr + spec_env;
+        }
     } else {
         // éclairage fixe du studio, à l'échelle de l'intensité d'ambiance (flags.z, 1 = d'origine)
         let fill = max(dot(n, normalize(vec3<f32>(-0.5, 0.2, -0.6))), 0.0) * 0.22 * g.flags.z;
@@ -1877,7 +1940,15 @@ fn shade(i: VOut) -> vec4<f32> {
     let e_min = min(emis_base.r, min(emis_base.g, emis_base.b));
     let e_sat = (1.0 - e_min / max(e_max, 1e-4)) * (1.0 - aur_k);
     let e_col = emis_base * mix(1.0, 1.0 / max(e_max, 0.15), e_sat);
-    c = c + e_col * emis * EMISSIVE_GAIN * g.flags.y + glow_light * g.flags.y;
+    var e_light = e_col * emis * EMISSIVE_GAIN;
+    // décor : loi du jeu (`globalLight`), couleur × 2^(8 B − 4), avec un pied qui éteint les
+    // petites valeurs de B, et sans rehausser la teinte
+    if (scenery) {
+        let ek = (emis - 0.1875) * 5.3333333;
+        let e8 = select(emis, 0.1875 - ek * ek, emis < 0.1875);
+        e_light = emis_base * exp2(8.0 * e8 - 4.0) * SCENERY_EMISSIVE;
+    }
+    c = c + e_light * g.flags.y + glow_light * g.flags.y;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
     c = c * g.quality.y;
     amb = amb * g.quality.y;
@@ -1907,7 +1978,7 @@ fn shade(i: VOut) -> vec4<f32> {
 @fragment
 fn fs_main(i: VOut) -> SceneOut {
     let c = shade(i);
-    return SceneOut(c, vec4<f32>(shade_amb, c.a));
+    return SceneOut(c, vec4<f32>(shade_amb, shade_rough));
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -3000,10 +3071,8 @@ pub const MAX_LIGHTS: usize = 128;
 /// lumière des arches de la piste clignotait pendant un travelling).
 const LIGHT_FADE: f32 = 20.0;
 
-/// Force d'une lampe du décor d'intensité 1 et de couleur blanche (le soleil de midi vaut environ
-/// 1,1). L'intensité est le second nombre après la portée dans le `.zone` : 0,12 à 0,25 pour les
-/// petits voyants, 1 pour les lampes des arches de la piste des Tech Plants, 2,8 à 4 pour les
-/// grands projecteurs. Calée pour que la piste s'éclaire sous les arches la nuit, comme dans le jeu.
+/// Force d'une lueur d'objet (bulbes des marais…) d'intensité 1 et de couleur blanche (le soleil de
+/// midi vaut environ 1,1). Les lampes de la carte suivent la loi du jeu, voir [`PLACED_LIGHT`].
 const LIGHT_STRENGTH: f32 = 4.0;
 
 /// Lumière placée du décor, dans le repère du studio.
@@ -3016,10 +3085,21 @@ pub struct DecorLight {
     /// projecteur : direction du faisceau et cosinus des demi-angles intérieur et extérieur
     pub spot: Option<(Vec3, f32, f32)>,
     /// lumière d'un effet : atténuée comme dans le jeu, à ses valeurs (renforcées la nuit, voir
-    /// [`EFFECT_LIGHT_NIGHT`]) ; contient l'exposant du faisceau d'un projecteur. `None` : lampe de
-    /// la carte, à l'échelle du studio ([`LIGHT_STRENGTH`]).
+    /// [`EFFECT_LIGHT_NIGHT`]) ; contient l'exposant du faisceau d'un projecteur. `None` : lueur
+    /// d'objet, à l'échelle du studio ([`LIGHT_STRENGTH`]).
     pub game_law: Option<f32>,
+    /// lampe de la carte ([`PLACED_LIGHT`]) : ni renfort de nuit ni rebond
+    pub placed: bool,
 }
+
+/// Force des lampes de la carte, dans les unités du jeu. Leur loi (celle du jeu actuel, qui n'est
+/// plus celle de 2019) et leurs valeurs sont celles du jeu ; ce facteur, dont la cause n'est pas
+/// connue, est calé sur deux captures de la salle de réapparition de la porte sud-est d'Indar
+/// (2026), avec ses textures : le même y convient aux lampes orange, blanches et bleues.
+const PLACED_LIGHT: f32 = 30.0;
+/// Avec les textures de 2019, dont les sols sont mats, la même force brûle les salles : part qui
+/// rapproche le plus de ces deux captures.
+const PLACED_LIGHT_OLD: f32 = 2.0 / 3.0;
 
 /// Renfort des lumières d'effets la nuit et part de rebond sans direction, comme pour les lampes de
 /// PlanetSideLocal : les valeurs du jeu laissent les intérieurs presque noirs. Le jour, valeurs du jeu.
@@ -3028,14 +3108,18 @@ const EFFECT_LIGHT_FILL: f32 = 0.5;
 
 impl DecorLight {
     /// Lumière de la carte ramenée au repère du studio (`origin` : origine du studio dans le jeu).
-    pub fn from_zone(l: &forgelight::zone::Light, origin: Vec3) -> Self {
-        let color = Vec3::from(l.color.map(|c| crate::sky::srgb_to_linear(c as f32))) * l.inner_range.clamp(0.05, 8.0);
+    /// `recent` : les bâtiments ont les textures du jeu actuel.
+    pub fn from_zone(l: &forgelight::zone::Light, origin: Vec3, recent: bool) -> Self {
+        // couleur prise telle quelle, sans décodage sRGB, comme celle du soleil : mesuré sur une
+        // capture (la lampe « Orange » 255, 210, 149 y donne un sol gris neutre, pas orangé)
+        let force = l.inner_range.max(0.0) * if recent { 1.0 } else { PLACED_LIGHT_OLD };
+        let color = Vec3::from(l.color.map(|c| c as f32 / 255.0)) * force;
         let spot = l.spot.then(|| {
             let inner = (l.cone[0].abs() * 0.5).min(1.55);
             let outer = (l.cone[1].abs() * 0.5).clamp(inner + 0.02, 1.57);
             (l.direction(), inner.cos(), outer.cos())
         });
-        Self { pos: l.position - origin, range: l.range.max(0.1), color, spot, game_law: None }
+        Self { pos: l.position - origin, range: l.range.max(0.1), color, spot, game_law: Some(if l.spot { l.cone[2].clamp(0.1, 16.0) } else { 1.0 }), placed: true }
     }
 }
 
@@ -3988,6 +4072,8 @@ pub struct Renderer {
     sky_sun: Option<crate::sky::Sun>,
     /// gain du soleil sur les surfaces (voir `Sky::sun_gain`), 1 sans ciel
     sun_gain: f32,
+    /// part du soleil que retire l'ombre du décor (voir `Sky::shadow_strength`), 1 sans ciel
+    shadow_strength: f32,
     /// multiplicateurs des nuages : cumulus, stratus, clarté
     pub cloud_gain: [f32; 3],
     /// saturation du terrain (1 = celle du jeu)
@@ -4064,6 +4150,12 @@ struct GpuEnv {
     sh: [[f32; 4]; 9],
     scale: f32,
     mip_count: u32,
+}
+
+impl GpuEnv {
+    fn of(e: &crate::environment::EnvMap) -> Self {
+        Self { sh: e.sh.map(|c| [c[0], c[1], c[2], 0.0]), scale: e.scale, mip_count: e.mips.len() as u32 }
+    }
 }
 
 impl Renderer {
@@ -4197,7 +4289,7 @@ impl Renderer {
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
+                        view_dimension: wgpu::TextureViewDimension::D2Array,
                         multisampled: false,
                     },
                     count: None,
@@ -4504,7 +4596,7 @@ impl Renderer {
         });
         let env_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
         let sky_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
-        let probe_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT);
+        let probe_view = Self::probe_texture(&device, &queue, None);
         let cloud_view = Self::make_texture(&device, &queue, 1, 1, &[vec![0, 0, 0, 0]], DATA_FORMAT);
         // planche des impacts : vide (transparente) tant que le jeu ne l'a pas donnée
         let impact_views = [
@@ -4853,6 +4945,7 @@ impl Renderer {
             aureole: None,
             sky_sun: None,
             sun_gain: 1.0,
+            shadow_strength: 1.0,
             cloud_gain: [1.0; 3],
             ground_saturation: 1.0,
             dome_exposure: 1.0,
@@ -5260,15 +5353,19 @@ impl Renderer {
         self.post.set_luts(&self.queue, luts.map(|(a, b, _)| (a.as_slice(), b.as_slice())));
         self.post_settings.white_point = grading.map_or(crate::post::DEFAULT_WHITE_POINT, |g| g.white_point);
         self.post_settings.luts = luts.is_some();
+        self.post_settings.sky_ao = sky.and_then(|s| s.ao);
         self.post_settings.lut_mix = luts.map_or(0.0, |l| l.2);
         self.aureole = sky.and_then(|s| s.aureole());
         self.sky_sun = sky.and_then(|s| s.sun.clone());
         self.sun_gain = sky.map_or(1.0, |s| s.sun_gain);
+        self.shadow_strength = sky.map_or(1.0, |s| s.shadow_strength);
         self.sky_view = match sky.map(|s| &s.image) {
             Some(img) => Self::make_texture(&self.device, &self.queue, img.width, img.height, &img.mips[..1], COLOR_FORMAT),
             None => Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT),
         };
-        (self.probe_view, self.probe) = self.env_texture(sky.and_then(|s| s.env.as_ref()));
+        let probes = sky.and_then(|s| s.env.as_ref());
+        self.probe_view = Self::probe_texture(&self.device, &self.queue, probes);
+        self.probe = probes.map(|(_, light)| GpuEnv::of(light));
         // textures des astres (couleurs), des nuages et de l'aurore (valeurs brutes, sans décodage
         // sRGB, comme les lisent leurs shaders du jeu)
         let textures = sky.map(|s| s.textures.as_slice()).unwrap_or_default();
@@ -5458,6 +5555,15 @@ impl Renderer {
             multiview: None,
             cache: None,
         })
+    }
+
+    /// Direction de la lumière sur les surfaces et dans les cartes d'ombre : celle du soleil,
+    /// relevée à [`MIN_LIGHT_ELEVATION`] avec un ciel de carte. Le disque, lui, reste où il est.
+    fn surface_light(&self) -> Vec3 {
+        if self.sky.is_none() || !self.decor_active() {
+            return self.light_dir;
+        }
+        raise_light(self.light_dir)
     }
 
     /// Direction de la lumière des nuages : celle du soleil du ciel, sous l'horizon compris (la lune
@@ -5728,8 +5834,21 @@ impl Renderer {
             return (Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT), None);
         };
         let format = if e.float { wgpu::TextureFormat::Rgba16Float } else { COLOR_FORMAT };
-        let gpu = GpuEnv { sh: e.sh.map(|c| [c[0], c[1], c[2], 0.0]), scale: e.scale, mip_count: e.mips.len() as u32 };
-        (Self::make_texture(&self.device, &self.queue, e.width, e.height, &e.mips, format), Some(gpu))
+        (Self::make_texture(&self.device, &self.queue, e.width, e.height, &e.mips, format), Some(GpuEnv::of(e)))
+    }
+
+    /// Les deux sondes du ciel (voir `environment::from_sky`) en une texture à deux couches : le
+    /// shader de la scène n'a plus de place pour une texture de plus. Noires sans ciel.
+    fn probe_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        probes: Option<&(crate::environment::EnvMap, crate::environment::EnvMap)>,
+    ) -> wgpu::TextureView {
+        let Some((fog, light)) = probes else {
+            return Self::make_texture_layers(device, queue, 1, 1, 2, true, &[vec![0; 8]], COLOR_FORMAT);
+        };
+        let mips: Vec<Vec<u8>> = fog.mips.iter().zip(&light.mips).map(|(a, b)| [a.as_slice(), b].concat()).collect();
+        Self::make_texture_layers(device, queue, fog.width, fog.height, 2, true, &mips, wgpu::TextureFormat::Rgba16Float)
     }
 
     fn make_texture(
@@ -6326,7 +6445,11 @@ impl Renderer {
             let k_game = self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE
                 * (1.0 + (EFFECT_LIGHT_NIGHT - 1.0) * self.lamp_night);
             all.extend(self.decor_lights.iter().chain(more).map(|l| {
-                let k = if l.game_law.is_some() { k_game } else { k };
+                let k = match (l.placed, l.game_law) {
+                    (true, _) => PLACED_LIGHT * self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE,
+                    (_, Some(_)) => k_game,
+                    _ => k,
+                };
                 DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }
             }));
         }
@@ -6338,7 +6461,7 @@ impl Renderer {
             all.extend(glows.iter().filter_map(|&(g, pos, scale)| {
                 let l = crate::particles::GLOWS[g].light?;
                 let color = Vec3::from(l.color.map(|c| crate::sky::srgb_to_linear(c as f32))) * l.intensity * k_glow;
-                Some(DecorLight { pos: pos + Vec3::Y * (l.height * scale), range: l.range * scale.max(0.1), color, spot: None, game_law: None })
+                Some(DecorLight { pos: pos + Vec3::Y * (l.height * scale), range: l.range * scale.max(0.1), color, spot: None, game_law: None, placed: false })
             }));
         }
         let mut near: Vec<(f32, &DecorLight)> = all
@@ -6364,7 +6487,7 @@ impl Renderer {
             let (dir, ci, co) = l.spot.unwrap_or((Vec3::NEG_Y, -2.0, -2.0));
             // portée négative : loi du jeu (voir `decor_lamps`)
             let (range, dir) = match l.game_law {
-                Some(power) => (-l.range, dir * power),
+                Some(power) => (if l.placed { -l.range - 4096.0 } else { -l.range }, dir * power),
                 None => (l.range, dir),
             };
             out[i * 3] = [p.x, p.y, p.z, range];
@@ -6856,9 +6979,10 @@ impl Renderer {
         let rays_reach = shadow.as_ref().map_or(0.0, |s| ((eye - s.center).length() + self.decor_shadow_range.max(1.0) * 1.5).min(500.0));
         // la brume, elle, est suivie jusqu'au bout des ombres lointaines
         let fog_reach = far_shadow.as_ref().map_or(rays_reach, |s| (eye - s.center).length() + self.decor_shadow_far * 1.5);
+        let shadow_strength = if draw_sky { self.shadow_strength } else { 1.0 };
         let g = Globals {
             view_proj: view_proj.to_cols_array_2d(),
-            light_dir: self.light_dir.extend(0.0).to_array(),
+            light_dir: self.light_dir.extend(if draw_sky { MIN_LIGHT_ELEVATION.to_radians().sin() } else { 0.0 }).to_array(),
             cam_pos: [eye.x, eye.y, eye.z, 1.0],
             // w : feuillages (0 découpe nette, 1 alpha renforcé au loin, 2 en plus bords lissés par le MSAA)
             flags: [
@@ -6933,8 +7057,8 @@ impl Renderer {
             },
             far_vp: far_shadow.as_ref().map(|s| s.light_vp).unwrap_or(Mat4::IDENTITY).to_cols_array_2d(),
             far_shadow: match &far_shadow {
-                Some(s) => [1.0, 0.0, 0.0, s.texel * 1.5],
-                None => [0.0; 4],
+                Some(s) => [1.0, shadow_strength, 0.0, s.texel * 1.5],
+                None => [0.0, shadow_strength, 0.0, 0.0],
             },
             quality2: [
                 flag(self.specular_aa),
@@ -7182,11 +7306,12 @@ impl Renderer {
                             store: wgpu::StoreOp::Store,
                         },
                     }),
-                    // lumière d'ambiance, que l'occlusion ambiante atténue (nulle sur le fond)
+                    // lumière d'ambiance, que l'occlusion ambiante atténue (nulle sur le fond, qui
+                    // ne reçoit pas non plus de reflets : rugosité 1)
                     Some(wgpu::RenderPassColorAttachment {
                         view: target.msaa_amb.as_ref().unwrap_or(&target.post.amb_view),
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                     }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -7550,7 +7675,8 @@ impl Renderer {
                 }
             }
         }
-        let chars = shadow_fit(self.light_dir, &pts, self.shadow_size, 0.0);
+        let light = self.surface_light();
+        let chars = shadow_fit(light, &pts, self.shadow_size, 0.0);
         // décor : carré autour des personnages (ou de l'origine), et plan proche reculé pour que les
         // bâtiments entre le soleil et la scène projettent leur ombre
         let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) else { return [chars, None, None] };
@@ -7568,9 +7694,9 @@ impl Renderer {
                 ));
             }
         }
-        let near = shadow_fit(self.light_dir, &pts, self.shadow_size, DECOR_SHADOW_BACK);
+        let near = shadow_fit(light, &pts, self.shadow_size, DECOR_SHADOW_BACK);
         let far = if self.decor_shadow_far > r {
-            shadow_fit(self.light_dir, &far_shadow_box(c, self.decor_shadow_far, d.bounds), self.shadow_size, DECOR_SHADOW_BACK)
+            shadow_fit(light, &far_shadow_box(c, self.decor_shadow_far, d.bounds), self.shadow_size, DECOR_SHADOW_BACK)
         } else {
             None
         };
@@ -7632,12 +7758,14 @@ impl Renderer {
         self.post_settings.max_coc = if tiled { margin as f32 } else { 256.0 };
         // occlusion d'une photo par tuiles : son rayon (0,3 m sur un personnage à 2 m) couvre bien
         // plus que la marge. On rend d'abord l'image entière réduite (au plus EXPORT_TILE de côté,
-        // sans post-traitement) ; chaque tuile lit sa profondeur pour les points hors d'elle.
-        let guide = (tiled && self.post_settings.ao > 0.0).then(|| {
+        // sans post-traitement) ; chaque tuile lit sa profondeur pour les points hors d'elle. Les
+        // reflets d'écran y cherchent tout ce qu'ils montrent, sans quoi chaque tuile aurait les siens.
+        let guide = (tiled && (self.post_settings.ao > 0.0 || self.post_settings.ssr > 0.0)).then(|| {
             let k = fw.max(fh).div_ceil(EXPORT_TILE).max(1);
             let g = self.create_target(fw.div_ceil(k), fh.div_ceil(k));
             let keep = self.post_settings;
             self.post_settings.ao = 0.0;
+            self.post_settings.ssr = 0.0;
             self.post_settings.bloom = 0.0;
             self.post_settings.fx.lens_dirt = 0.0;
             self.post_settings.fx.sun_flare = 0.0;
@@ -7649,7 +7777,7 @@ impl Renderer {
             g
         });
         let mut target = target;
-        target.post.set_ao_guide(&self.device, &self.post, &target.depth, guide.as_ref().map(|g| &g.depth));
+        target.post.set_ao_guide(&self.device, &self.post, &target.depth, guide.as_ref().map(|g| (&g.depth, &g.post.hdr_view)));
         let mut out = vec![0u8; (width * height * 4) as usize];
         // caméra au début de la pose du flou de mouvement, vue de chaque tuile comme l'image
         let prev_vp = self.post_settings.prev_vp;
@@ -7772,6 +7900,22 @@ struct ShadowFit {
     /// taille d'un texel de la carte d'ombre (m)
     texel: f32,
     center: Vec3,
+}
+
+/// Hauteur minimale (degrés) de la lumière du soleil sur les surfaces, avec un ciel de carte. Sur
+/// une capture du jeu à l'aube (Indar, 4,9 h), l'ombre d'un muret a la longueur que donne une
+/// lumière entre 4,5° et 5°, alors que le disque est à 1° de l'horizon. Une seule vue le montre.
+const MIN_LIGHT_ELEVATION: f32 = 5.0;
+
+/// `light_dir` (vers le sol) relevée à [`MIN_LIGHT_ELEVATION`] sans changer de cap.
+fn raise_light(light_dir: Vec3) -> Vec3 {
+    let d = light_dir.normalize_or(Vec3::NEG_Y);
+    let (s, c) = MIN_LIGHT_ELEVATION.to_radians().sin_cos();
+    let flat = Vec3::new(d.x, 0.0, d.z);
+    if -d.y >= s || flat.length_squared() < 1e-8 {
+        return light_dir;
+    }
+    flat.normalize() * c - Vec3::Y * s
 }
 
 /// Contenu de la carte des ombres lointaines (voir [`Renderer::far_shadow_drawn`]).
@@ -7910,6 +8054,17 @@ mod tests {
         assert_eq!((a[0], a[7]), (Vec3::new(-1500.0, -100.0, -300.0), Vec3::new(1500.0, 250.0, 1500.0)));
         // hors du décor : pas de carte
         assert!(far_shadow_box(Vec3::new(0.0, 0.0, -9000.0), 1500.0, bounds).is_empty());
+    }
+
+    #[test]
+    fn low_sun_light_is_raised_without_turning() {
+        let at = |deg: f32| {
+            let (s, c) = deg.to_radians().sin_cos();
+            Vec3::new(0.6 * c, -s, -0.8 * c)
+        };
+        assert!((raise_light(at(1.0)) - at(MIN_LIGHT_ELEVATION)).length() < 1e-4);
+        assert_eq!(raise_light(at(20.0)), at(20.0));
+        assert_eq!(raise_light(Vec3::NEG_Y), Vec3::NEG_Y);
     }
 
     #[test]

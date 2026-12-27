@@ -202,7 +202,7 @@ fn light(l: &LightDef, m: Mat4) -> Option<DecorLight> {
         let outer = (outer * 0.5).clamp(inner + 0.02, 1.57);
         (m.transform_vector3(Vec3::Z).normalize_or(Vec3::NEG_Y), inner.cos(), outer.cos())
     });
-    Some(DecorLight { pos: m.transform_point3(Vec3::ZERO), range: l.range.max(0.1), color, spot, game_law: Some(power) })
+    Some(DecorLight { pos: m.transform_point3(Vec3::ZERO), range: l.range.max(0.1), color, spot, game_law: Some(power), placed: false })
 }
 
 /// Lumière d'un `.fxd`.

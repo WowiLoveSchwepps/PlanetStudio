@@ -352,6 +352,8 @@ pub struct Sky {
     /// gain de la lumière du soleil sur les surfaces (ni la brume, ni le ciel ; voir
     /// [`LIVE_DAY_SUN`])
     pub sun_gain: f32,
+    /// part du soleil que retire l'ombre du décor (voir [`shadow_strength`])
+    pub shadow_strength: f32,
     /// astres, du plus lointain au plus proche
     pub satellites: Vec<Satellite>,
     pub clouds: Option<Clouds>,
@@ -359,6 +361,8 @@ pub struct Sky {
     pub textures: Vec<(String, dds::Image)>,
     /// exposition et étalonnage du jeu à cette heure
     pub grading: Option<Grading>,
+    /// occlusion ambiante de l'heure
+    pub ao: Option<crate::post::SkyAo>,
     /// luminosité du dôme à cette heure (`EvComp` du jeu), hors exposant HDR de l'alpha de
     /// chaque texel, décodé à part avec [`dome_alpha_scale`] (voir [`DOME_EV_REFERENCE`])
     pub dome_exposure: f32,
@@ -377,8 +381,9 @@ pub struct Sky {
     pub holo_noise: Option<dds::Image>,
     /// halo d'objectif du soleil (`<Lens>`), absent si le ciel n'en a pas
     pub lens: Option<Lens>,
-    /// sonde du ciel (voir `environment::from_sky`), ajoutée par `decor::load_sky`
-    pub env: Option<crate::environment::EnvMap>,
+    /// sondes du ciel, avec et sans brume (voir `environment::from_sky`), ajoutées par
+    /// `decor::load_sky`
+    pub env: Option<(crate::environment::EnvMap, crate::environment::EnvMap)>,
 }
 
 /// Halo d'objectif du jeu (`<Lens Enabled="true">`). Le shader du jeu n'est pas dans les
@@ -681,6 +686,12 @@ fn grading_at(game: &GameData, xml: &str, hour: f32) -> Option<Grading> {
         Some((la, lb, t))
     });
     Some(Grading { white_point, luts })
+}
+
+/// Occlusion ambiante de `<Post>` à une heure donnée.
+pub fn ambient_occlusion_at(xml: &str, hour: f32) -> Option<crate::post::SkyAo> {
+    let v = interp(&keyed(section(xml, "Post"), "AmbientOcclusion", &["Sharpness", "Size", "Strength"]), hour)?;
+    Some(crate::post::SkyAo { sharpness: v[0].max(0.0), size: v[1].max(0.0), strength: v[2].max(0.0) })
 }
 
 /// Contenu de la section `<nom>…</nom>` (vide si absente).
@@ -1113,10 +1124,12 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         fog: fog_at(&xml, hour).map(|f| fog_override(zone, f)),
         sun: sun_at(&xml, hour),
         sun_gain: sun_gain(zone, sun_at(&xml, hour).as_ref()),
+        shadow_strength: shadow_strength(&xml, zone, hour),
         satellites,
         clouds,
         textures,
         grading,
+        ao: ambient_occlusion_at(&xml, hour),
         dome_exposure,
         night_air: k,
         lamp_night: lamp_night(&xml, hour, noon),
@@ -1221,6 +1234,27 @@ fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
     live.or_else(|| named(zone)).or_else(|| named(FALLBACK_ZONE))
 }
 
+/// `<Shadows Time Opacity>` des `sky_<carte>.xml` du client de 2026 (heure, valeur) : ceux de 2019
+/// n'en ont pas. Seulement les cartes dont le studio suit les heures de soleil de ce fichier
+/// (Amerish prend un autre ciel).
+const LIVE_SHADOWS: &[(&str, &[(f32, f32)])] = &[
+    ("Indar", &[(0.0, 0.2), (2.0, 0.4), (4.0, 0.3), (6.0, 0.475), (18.0, 0.475), (23.0, 0.3)]),
+    ("Esamir", &[(0.0, 0.35), (2.0, 0.5), (4.0, 0.5), (20.0, 0.5), (23.0, 0.35)]),
+    ("Hossin", &[(0.0, 0.4), (1.0, 0.5), (2.0, 0.5), (17.0, 0.3), (22.0, 0.4)]),
+];
+
+/// Part du soleil que retire l'ombre du décor (1 = toute) : le shader `ShadowProjector` du jeu
+/// l'écrit comme 2 × `Opacity`. Vérifié sur trois captures d'Indar : 0,76 à 4,9 h (la piste luit
+/// jusque dans l'ombre du muret), 0,84 à 5,4 h, 0,95 à 8,7 h (ombre d'un arbre presque noire).
+fn shadow_strength(xml: &str, zone: &str, hour: f32) -> f32 {
+    let mut keys = keyed(section(xml, "SunLight"), "Shadows", &["Opacity"]);
+    if keys.is_empty() {
+        let live = LIVE_SHADOWS.iter().find(|(z, _)| z.eq_ignore_ascii_case(zone));
+        keys = live.map_or(vec![], |(_, k)| k.iter().map(|&(h, v)| (h, vec![v])).collect());
+    }
+    interp(&keys, hour).map_or(1.0, |v| (2.0 * v[0]).clamp(0.0, 1.0))
+}
+
 /// Gain du soleil sur les surfaces d'une carte de [`LIVE_DAY`]. Sur des captures d'Indar en 2026
 /// (5 h à 8,9 h), l'ombre portée, la brume et le ciel du studio ont la luminosité du jeu, mais le
 /// sol au soleil est trop sombre. Meilleure valeur sur les neuf vues ensoleillées : entre 2 et
@@ -1229,9 +1263,11 @@ fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
 const LIVE_DAY_SUN: f32 = 2.3;
 
 /// Gain du soleil sur les surfaces (voir [`LIVE_DAY_SUN`]) : entier de jour, 1 sous la lune (non
-/// mesuré), en fondu entre les deux selon la luminosité de l'astre.
+/// mesuré), en fondu entre les deux selon la luminosité de l'astre. Le gain est entier à partir de
+/// 5,1 h (deux captures) ; avant 4,9 h, le soleil sur une piste et dans une salle (deux autres) n'en
+/// demande pas.
 fn sun_gain(zone: &str, sun: Option<&Sun>) -> f32 {
-    let day = sun.map_or(0.0, |s| ((s.intensity - 0.35) / 0.2).clamp(0.0, 1.0));
+    let day = sun.map_or(0.0, |s| ((s.intensity - 0.55) / 0.05).clamp(0.0, 1.0));
     if LIVE_DAY.iter().any(|(z, _)| z.eq_ignore_ascii_case(zone)) { 1.0 + (LIVE_DAY_SUN - 1.0) * day } else { 1.0 }
 }
 
@@ -1390,12 +1426,33 @@ mod tests {
     }
 
     #[test]
+    fn shadows_let_some_sun_through() {
+        let at = |z: &str, h: f32| shadow_strength("<SunLight></SunLight>", z, h);
+        assert!((at("indar", 4.0) - 0.6).abs() < 1e-4);
+        assert!((at("Indar", 12.0) - 0.95).abs() < 1e-4);
+        // carte sans valeur connue : ombre pleine, comme avant
+        assert_eq!(at("Amerish", 4.0), 1.0);
+        // le fichier de la carte passe avant la table
+        let xml = r#"<SunLight><Shadows Time="0:00" Enabled="true" Opacity="0.25"/></SunLight>"#;
+        assert_eq!(shadow_strength(xml, "Indar", 12.0), 0.5);
+    }
+
+    #[test]
     fn sun_gain_indar_day_only() {
         let sun = |intensity| Sun { heading: 0.0, pitch: 40.0, color: [1.0; 3], intensity };
         assert_eq!(sun_gain("indar", Some(&sun(0.95))), LIVE_DAY_SUN);
         assert_eq!(sun_gain("Indar", Some(&sun(0.27))), 1.0);
         assert_eq!(sun_gain("Amerish", Some(&sun(0.95))), 1.0);
         assert_eq!(sun_gain("Indar", None), 1.0);
+    }
+
+    #[test]
+    fn ambient_occlusion_comes_from_the_sky() {
+        let xml = r#"<Post><AmbientOcclusion Time="6:00" Sharpness="2" Size="0.1" Strength="5"/>
+            <AmbientOcclusion Time="12:00" Sharpness="2" Size="0.1" Strength="3"/></Post>"#;
+        let ao = ambient_occlusion_at(xml, 9.0).unwrap();
+        assert!((ao.strength - 4.0).abs() < 1e-3 && (ao.size - 0.1).abs() < 1e-5 && ao.sharpness == 2.0);
+        assert!(ambient_occlusion_at("<Post></Post>", 9.0).is_none());
     }
 
     #[test]
