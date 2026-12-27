@@ -457,6 +457,12 @@ crates/studio       the editor (eframe/egui + wgpu)
     (a light S-curve: −0.04 in the shadows, +0.02 in the highlights) and `colorkey_identity.tga` at
     night; Amerish, Esamir, Hossin and Nexus have their dawn, noon, sunset and night tables. Read
     trilinearly on the sRGB-encoded image.
+    One measured exception: on Esamir, the 2026 file sets the night table at 22:00, but eight game
+    captures between 20:28 and 21:42 show it rising more slowly: about a third per hour from 20:00
+    instead of a half, in shadows and highlights alike. Their hour is set on the sun and the planet
+    in two of them, and follows the upload time for the others. The studio therefore applies it in
+    full at 23:00 (`ESAMIR_NIGHT`); following the file made evenings too blue. The cause is unknown,
+    and no capture shows what comes next: 23:00 simply extends the measured rise.
 
   The bloom strength (`<Bloom Strength>`) of this section is read: 0.05 to 0.15 on Indar depending on
   the time. With the game's color grading and a map sky, the bloom then follows the game (2026

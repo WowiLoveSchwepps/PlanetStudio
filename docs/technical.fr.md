@@ -459,6 +459,13 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     19 h 30 (courbe en S légère : −0,04 dans les ombres, +0,02 dans les lumières) et
     `colorkey_identity.tga` la nuit ; Amerish, Esamir, Hossin et Nexus ont leurs tables
     d'aube, de midi, de coucher et de nuit. Lues en trilinéaire sur l'image encodée sRGB.
+    Une exception, mesurée : sur Esamir, le fichier de 2026 écrit la table de nuit à 22 h, mais huit
+    captures du jeu entre 20 h 28 et 21 h 42 la montrent monter plus lentement : environ un tiers par
+    heure depuis 20 h au lieu de la moitié, dans les ombres comme dans les clairs. Leur heure est
+    calée sur le soleil et la planète dans deux d'entre elles, et suit l'heure d'envoi pour les
+    autres. Le studio la fait donc jouer en entier à 23 h (`ESAMIR_NIGHT`) ; suivre le fichier
+    donnait des soirs trop bleus. La cause n'est pas connue, et aucune capture ne montre la suite :
+    23 h prolonge simplement la montée mesurée.
 
   Les reflets de l'objectif (`<Lens>`) de cette section ne sont pas lus.
   La force du halo (`<Bloom Strength>`) l'est : 0,05 à 0,15 sur Indar selon l'heure. Avec

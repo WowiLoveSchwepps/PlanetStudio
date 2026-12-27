@@ -661,6 +661,16 @@ pub fn bloom_at(xml: &str, hour: f32) -> Option<f32> {
     interp(&keyed(section(xml, "Post"), "Bloom", &["Strength"]), hour).map(|v| v[0].clamp(0.0, 1.0))
 }
 
+/// Table de nuit d'Esamir : (fichier, heure écrite dans `sky_esamir.xml`, heure supposée où elle
+/// joue en entier). Mesuré sur huit captures du jeu actuel, de 20 h 28 à 21 h 42 : la part de cette
+/// table y monte d'environ un tiers par heure depuis 20 h (0,30 à 0,38 selon la façon de mesurer),
+/// dans les ombres comme dans les clairs, au lieu de la moitié qu'annonce le fichier. L'heure est
+/// calée sur le soleil et la planète dans deux captures, et suit l'heure d'envoi pour les autres. La
+/// cause est inconnue ; aucune capture ne montre la suite, et 23 h prolonge simplement la montée.
+/// Les tables d'Hossin suivent leur fichier à 10 % près. Vaut aussi pour un fichier imposé
+/// (`--sky-file`) qui écrit cette table à 22 h ; une autre heure est suivie telle quelle.
+const ESAMIR_NIGHT: (&str, f32, f32) = ("esamir_colorkey_night.tga", 22.0, 23.0);
+
 /// Tables de `<ColorGrading>` qui encadrent l'heure : (avant, après, part de « après »).
 /// Une seule table : elle vaut pour toute la journée.
 pub fn color_grading_at(xml: &str, hour: f32) -> Option<(String, String, f32)> {
@@ -668,6 +678,10 @@ pub fn color_grading_at(xml: &str, hour: f32) -> Option<(String, String, f32)> {
         .into_iter()
         .filter_map(|t| Some((attr(t, "Time").map_or(Some(0.0), parse_hour)?, attr(t, "File")?.to_string())))
         .collect();
+    let (night, written, full) = ESAMIR_NIGHT;
+    for k in keys.iter_mut().filter(|k| k.0 == written && k.1.eq_ignore_ascii_case(night)) {
+        k.0 = full;
+    }
     keys.sort_by(|a, b| a.0.total_cmp(&b.0));
     let (first, last) = (keys.first()?, keys.last()?);
     let hour = hour.rem_euclid(24.0);
@@ -1494,6 +1508,22 @@ mod tests {
         let (a, b, _) = color_grading_at(xml, 0.0).unwrap();
         assert_eq!((a.as_str(), b.as_str()), ("colorkey_identity.tga", "colorkey_identity.tga"));
         assert_eq!(color_grading_at(xml, 12.0).unwrap().0, "colorkey_mildcontrast.tga");
+        // la table de nuit d'Esamir monte sur trois heures (voir `ESAMIR_NIGHT`), les autres clés ne bougent pas
+        let xml = r#"<Post><ColorGrading>
+            <Texture File="esamir_colorkey_night.tga" Time="0:00" />
+            <Texture File="esamir_colorkey_dawn.tga" Time="2:00" />
+            <Texture File="esamir_colorkey_dusk.tga" Time="20:00" />
+            <Texture File="esamir_colorkey_night.tga" Time="22:00" />
+            <Texture File="esamir_colorkey_night.tga" Time="23:59" />
+            </ColorGrading></Post>"#;
+        for (h, share) in [(20.0, 0.0), (21.5, 0.5), (22.0, 0.6667), (22.99, 0.9967)] {
+            let (a, b, t) = color_grading_at(xml, h).unwrap();
+            assert_eq!((a.as_str(), b.as_str()), ("esamir_colorkey_dusk.tga", "esamir_colorkey_night.tga"), "{h} h");
+            assert!((t - share).abs() < 1e-3, "{h} h : {t}");
+        }
+        assert_eq!(color_grading_at(xml, 23.5).unwrap().0, "esamir_colorkey_night.tga");
+        let (a, b, t) = color_grading_at(xml, 1.0).unwrap();
+        assert_eq!((a.as_str(), b.as_str(), t), ("esamir_colorkey_night.tga", "esamir_colorkey_dawn.tga", 0.5));
     }
 
     #[test]
