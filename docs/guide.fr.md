@@ -439,9 +439,9 @@ photos et les vidéos l'utilisent) :
   1, la durée d'une image du jeu à 60 images/s. Vue « Prise », photos et vidéos ; dans la vue
   de travail, seuls les acteurs animés ;
 - trois ambiances toutes prêtes : **Neutre** (l'image telle que rendue), **Cinéma** et
-  **Jeu (live)**. Cette dernière prend le rendu des tons et l'étalonnage du jeu selon l'heure,
-  plus +0,5 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au
-  coucher). Le contraste, la saturation et la teinte restent neutres. Le jeu n'écrête pas le
+  **Jeu (live)**. Cette dernière prend le rendu des tons, l'étalonnage du jeu selon l'heure et
+  son vignettage, plus +0,8 IL, calés sur des captures d'Indar du serveur live
+  (désert, canyons, savane au coucher). Le contraste, la saturation et la teinte restent neutres. Le jeu n'écrête pas le
   sable du désert (le studio neutre le brûle). Elle va avec le ciel, le brouillard
   et la lumière ambiante de la carte.
 
@@ -493,7 +493,9 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   Leur couleur est celle de `_C` seule (ni camouflage, ni détail répété) ; une LED peinte
   sombre et saturée (turquoise VS, rouge TR, jaune NC) est ramenée vers sa pleine intensité, puis
   portée au-delà du seuil du bloom (×4) : elle brille en néon, auréolée. L'occlusion ambiante
-  n'assombrit pas ces lumières.
+  n'assombrit pas ces lumières. Sur le décor (néons, voyants des bases), l'éclat suit la règle du
+  jeu et garde la couleur peinte ; avec le ciel d'une carte, il faiblit en plein jour et ressort à
+  l'aube et la nuit.
 - **Armures Auraxium** (`Look001Upgrade02_Auraxium`) : métal liquide comme dans le jeu, chrome
   noir face à la caméra, flammes aux couleurs de la faction sur les bords (rouge TR, bleu et or
   NC, violet et turquoise VS), marbrées et en relief, qui ondulent avec la timeline (version
@@ -525,13 +527,16 @@ Le relief et les lumières se coupent dans la fenêtre Qualité graphique (et en
   losanges ni de flou en escalier) ;
 - **netteté des textures** : dans une image suréchantillonnée (export, vue au-delà de 100 %),
   des niveaux de texture plus fins sont lus (jusqu'à un niveau de mip) ;
-- **bloom** : halo autour des zones très lumineuses (LED, emblèmes, voyants des armes) ;
-- **occlusion ambiante** : assombrissement des creux (aisselles, plis, dessous des plaques),
-  avec sa taille ;
+- **bloom** : halo autour des zones très lumineuses (LED, emblèmes, voyants des armes). Sur une
+  carte avec l'ambiance « Jeu », il est discret comme dans le jeu ; 0 si vous jouez sans bloom ;
+- **occlusion ambiante** : assombrissement des creux (aisselles, plis, dessous des plaques, pied des
+  touffes d'herbe), avec sa taille ;
+- **reflets d'écran** : les sols et métaux lisses du décor reflètent légèrement ce qui est visible à
+  l'image, personnages compris (réglage « SSLR » du jeu) ; coupés dans « Aperçu » ;
 - **particules** : nombre de particules d'ambiance (×0,5 à ×1,5, en plus de la densité du décor) ;
 - **terrain** : distance jusqu'où le détail du sol et de la roche est visible (60 à 350 m) ;
-- **flore** : en qualité haute, les bords des feuillages sont lissés par le MSAA (« alpha to
-  coverage ») et le feuillage reste garni de loin ; en basse, découpe nette d'origine ;
+- **flore** : en qualité haute, les bords des feuillages sont lissés par le MSAA ; en basse,
+  découpe nette d'origine ;
 - **eau** : en qualité haute, houle animée (avec la timeline) qui reflète le ciel de la carte ;
   en basse, rides fixes et reflet de l'ambiance ;
 - trois préréglages : **Aperçu** (vue à 75 %, ombres moyennes, textures 1/2, sans occlusion,
@@ -598,13 +603,16 @@ puis tout réglage pose une clé à l'image courante. Les clés apparaissent sur
 **Décor des cartes** (menu Décor > « 🗺 Choisir une carte et un lieu… ») : les bâtiments, props,
 rochers et la végétation que le jeu place sur Indar, Amerish, Esamir, Hossin, la VR, le tutoriel
 et `quickload`.
+- Si le dossier du **jeu actuel** est indiqué (**Fichier > Changer de dossier de jeu…**), les cartes
+  sont celles d'aujourd'hui, avec Oshur, Nexus, le Sanctuaire et Outfit Wars en plus. La case
+  **Carte de 2019** revient à l'ancienne carte.
 - La vue d'ensemble de la carte est assemblée à partir des tuiles du terrain ; les objets y sont
   marqués en orangé pour repérer les bases. Un clic choisit le lieu, la molette zoome.
 - Tout ce qui se trouve dans le rayon choisi (30 à 1 000 m) est chargé en arrière-plan, avec ou
   sans la végétation. Le lieu devient l'origine de la scène, là où se trouvent les personnages.
 - La végétation comprend la flore du sol, posée par le jeu plante par plante (herbes, fougères,
   broméliacées, quenouilles, nénuphars sur l'eau d'Hossin, galets d'Amerish…) avec la teinte
-  propre à chaque plante. Comme dans le jeu, elle suit la caméra : elle est posée jusqu'à 150 m
+  propre à chaque plante. Comme dans le jeu, elle suit la caméra : elle est posée jusqu'à 60 m
   autour de la vue de travail et de la caméra de prise (et de la caméra de l'export), où
   qu'elles aillent, et reposée quand l'une s'éloigne de 20 m.
 - Le terrain du jeu est chargé avec le décor (case « Terrain ») : relief détaillé (un point tous
@@ -615,7 +623,7 @@ et `quickload`.
   le brouillard se décalent en direct pendant qu'on fait glisser la valeur, sans rechargement.
   Sans terrain, elle est estimée d'après les objets posés près du lieu.
 - Le sol prend le relief fin rangé dans les textures du terrain (une normale tous les 25 cm, plus
-  précise que le maillage) et, de près (jusqu'à 110 m environ, réglable avec la qualité du
+  précise que le maillage) et, de près (jusqu'à 240 m environ, réglable avec la qualité du
   terrain), la texture de détail de ses écosystèmes, mélangés au mètre près comme dans le jeu :
   herbe sèche ou verte, terre tassée, piste, cailloux, roche… Le mélange reprend le shader du
   jeu (`Terrain5LayerLod`, lu dans ses shaders DX11) : chaque détail garde sa couleur (brins
@@ -638,12 +646,17 @@ et `quickload`.
   donne le jeu, avec les **caustiques** du fond (et leurs éclats en mer), et la mer a son
   **écume** le long des berges. Le fond vu à travers ondule légèrement (**réfraction**), surtout
   près de la caméra.
+- Avec les **cartes récentes** du jeu (2026), les lacs et les mares suivent la nouvelle eau du jeu :
+  fond visible, rides qui défilent, reflet plus discret du ciel. Le grand lac d'Esamir apparaît, où que soit le centre du décor. Les rivières gardent
+  l'ancien rendu.
 - Les **marais d'Hossin et d'Amerish** (matériau `SwampWater`) prennent les textures du jeu :
-  la nappe d'algues jaune-vert marbrée (`Hossin_Props_Water_Algae_OC.dds`) avec son grain de
-  bulles (`water_foam_algae_C.dds`), l'eau sombre et trouble entre les algues, les rides et
-  les tourbillons du jeu (`water_ripple.dds`, `water_twirl90.dds`) qui glissent avec la
-  timeline, et des ronds dans l'eau (gouttes, poissons) qui naissent et s'élargissent çà et
-  là sur l'eau libre (qualité « Eau » haute).
+  une eau sombre et trouble, mouchetée d'algues presque aussi sombres
+  (`Hossin_Props_Water_Algae_OC.dds`), qui se distinguent surtout par leur reflet : l'eau libre
+  renvoie le ciel, le soleil bas et la lumière des bulbes, les algues non. Une écume de bulles
+  (`water_foam_algae_C.dds`) borde les rives, les rides glissent avec la timeline, et des ronds
+  dans l'eau (gouttes, poissons) naissent et s'élargissent çà et là sur l'eau libre (qualité
+  « Eau » haute). Le fond compte aussi, comme dans le jeu : une dalle de béton immergée brille
+  plus que la vase.
 
   ![Marais d'Hossin](eau_hossin.png)
 - **Marcher dans l'eau** : un personnage qui avance dans l'eau du décor (jusqu'à 1,6 m de
@@ -659,17 +672,21 @@ et `quickload`.
 
   ![Soldat qui court dans le marais d'Hossin](sillage_hossin.png)
 - Le décor est dessiné par instances (une matrice par objet, un appel de dessin par modèle) et
-  projette ses ombres sur les personnages. « Ombres du décor sur » règle la zone couverte par la
-  carte d'ombre. Les feuillages sont découpés par l'alpha de leur texture.
+  projette ses ombres sur les personnages. « Ombres du décor sur » règle la zone où elles
+  sont précises ; au-delà, des ombres plus floues continuent jusqu'à 1,5 km. Les arbres et
+  les buissons portent une ombre découpée feuille à feuille ; l'herbe n'en porte pas, comme dans
+  le jeu.
 - Le ciel de la carte (dôme peint par le jeu pour chaque continent) est dessiné derrière le
   décor. Dans le menu Décor, « Ciel de la carte » l'affiche ou le masque, et le curseur
   « heure » choisit le moment de la journée : nuit, aube, plein jour ou coucher.
 - Le ciel a aussi ses **astres** et ses **nuages**, lus dans les fichiers du jeu pour chaque
-  carte : le disque du soleil (la lune la nuit), les planètes (la grosse planète bleue et la
-  verte d'Esamir, celles d'Indar…), les fonds d'étoiles qui s'allument la nuit, et la couche de
+  carte : le disque du soleil (la lune la nuit), les planètes (la grosse planète pâle et la
+  petite d'Esamir, celles d'Indar, dont le jour ne laisse qu'un croissant…), les fonds d'étoiles qui s'allument la nuit, et la couche de
   nuages du jeu (cumulus et stratus animés, éclairés par le soleil, liseré clair à contre-jour).
-  Esamir a son **aurore** la nuit, avec les maillages et le shader du jeu. Le disque du soleil suit la lumière du studio : il reste là où sont
-  les ombres, même avec un soleil réglé à la main ou animé. Les nuages défilent avec la timeline.
+  Si le dossier du jeu actuel est donné, Amerish, Esamir et Hossin prennent leur ciel d'aujourd'hui, avec
+  l'**aurore** d'Esamir, vive la nuit et pâle le jour. Le disque du soleil suit la lumière du studio : il reste là où sont
+  les ombres, même avec un soleil réglé à la main ou animé. Les nuages défilent avec la timeline,
+  et cachent le soleil quand ils passent devant.
   Comme dans le jeu, les cumulus font de l'**ombre au sol** : leurs taches passent sur le décor
   et les personnages, plus ou moins sombres selon la carte et l'heure.
 
@@ -691,8 +708,8 @@ et `quickload`.
   fond dans le ciel avant le bord du terrain chargé. Le curseur « densité » le renforce ou
   l'allège.
 - « Rayons du soleil » (le « Fog Shadows » du jeu) : la brume éclairée par le soleil est coupée
-  par l'ombre des arbres, des bâtiments et des personnages, dans la zone des ombres du décor
-  (réglage « Ombres du décor sur »). À 1×, c'est le rendu du jeu ; au-delà, l'air s'éclaire
+  par l'ombre des arbres, des bâtiments, du relief et des personnages, jusqu'au bout
+  des ombres lointaines. À 1×, c'est le rendu du jeu ; au-delà, l'air s'éclaire
   davantage. Sans brouillard, l'air seul fait les faisceaux.
 - **Auréole du soleil** bas : le ciel s'éclaircit autour du soleil au lever et au coucher, sur
   les cartes dont le ciel le prévoit (`<Lens><Haze SunStr>` : Amerish, Esamir, Nexus).
@@ -706,7 +723,8 @@ et `quickload`.
   carte éclairent le sol, les bâtiments et les personnages autour d'eux, surtout visibles la
   nuit (piste des Tech Plants sous ses arches, par exemple). Les 128 plus proches de la caméra
   parmi celles qui éclairent le champ comptent (celles en limite entrent et sortent en fondu), sans ombre (leurs portées sont courtes : 10 m en médiane). Le curseur « force »
-  les renforce ou les atténue ; le réglage est enregistré dans le projet.
+  les renforce ou les atténue ; le réglage est enregistré dans le projet. Avec le ciel de la carte,
+  elles suivent l'heure comme dans le jeu : discrètes le jour, fortes à l'aube et la nuit.
 - **Plantes dans le vent** : arbres, buissons, fougères et herbes se balancent. Le poids de
   chaque sommet vient du jeu (couleur des sommets des feuillages et des troncs : nul au pied,
   jusqu'à 0,4 dans les couronnes ; selon la hauteur pour les herbes de la flore du sol), le
@@ -779,6 +797,9 @@ et `quickload`.
 Au premier lancement, PlanetStudio demande le dossier de la version 2019 de PlanetSide 2 (bouton
 **Parcourir…**). Il ne cherche jamais le jeu tout seul sur le disque. Le chemin est retenu dans
 `%APPDATA%/PlanetStudio/config.json` et se change dans **Fichier > Changer de dossier de jeu…**.
+Si le PlanetSide 2 actuel est aussi installé, son dossier peut être indiqué dans la même fenêtre
+(**Jeu actuel**, facultatif) : les cartes sont alors celles d'aujourd'hui, avec leurs bâtiments, leur
+terrain et leurs textures. Les personnages et les animations restent ceux de 2019. Le studio lit ce dossier sans rien y écrire.
 PlanetStudio indexe ensuite les noms de fichiers une seule fois (environ 158 000 noms pour 170 000
 fichiers), puis les garde en cache dans `%APPDATA%/PlanetStudio`, dans les fichiers `namelist*.txt`.
 

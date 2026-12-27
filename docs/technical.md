@@ -38,7 +38,7 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   `--flora-quality basse|haute`, `--water-quality basse|haute`,
   `--terrain-quality basse|moyenne|haute|ultra`, `--shadow-quality off|low|medium|high|ultra`,
   `--brightness 1.2`, `--supersample 2`, `--bloom 1.5`, `--ao 0.8`, `--ao-size 0.1`,
-  `--no-bloom` and `--no-ao` (capture: "Balanced" without supersampling by default),
+  `--no-bloom`, `--no-ao` and `--no-ssr` (capture: "Balanced" without supersampling by default),
   `--texture-sharpness 0.5` and `--no-bicubic`.
 - Post-processing: `--look neutre|cinema|jeu`, `--exposure 0.5`, `--tonemap aucun|doux|aces|agx`,
   `--contrast 1.1`, `--saturation 1.2`, `--temperature 0.3`, `--tint 0.5`, `--game-grading` (or
@@ -61,7 +61,9 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   rolls the vehicles' treads as if they had moved 0.5 m forward.
 - Scenery: `--decor Indar:139,-2376,250` loads a map's scenery around the game point (x, z),
   within a 250 m radius. `--no-flora` removes vegetation, `--no-terrain` the terrain,
-  `--decor-ground 218.9` forces the ground height and `--decor-shadow 300` the shaded area.
+  `--decor-ground 218.9` forces the ground height and `--decor-shadow 300` the area with precise
+  shadows (`--decor-shadow-far 0` removes the distant ones). `--recent FOLDER` takes the maps of
+  the current game, `--old-map` keeps the 2019 one.
 - Sky: `--sky-hour 21` picks the map's sky (hour from 0 to 24) and `--no-sky` removes it. Without a
   `--sun*` option, the sun and the ambiance also follow that hour. `--no-fog` removes the fog and
   `--fog-density 2` doubles it; `--no-sky-light` keeps the `--ambiance` ambiance instead of the
@@ -233,7 +235,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   `Character.efb`, is not in the archives that are read):
   - `_N` is in DXT5nm format: X in A, Y in G (R copies G, B is a mask). The convention is
     OpenGL's (Y toward the top of the image), checked with the map's curl. Character vertices have
-    no normal but a tangent (+u) and a binormal (−v); `flcli info` shows this orientation.
+    no normal but a tangent (+u) and a binormal (−v); the normal is their product, in the direction
+    given by the tangent's W (mirrored textures). `flcli info` shows this orientation.
   - `_S`: R metal, G gloss (roughness = 1 − G), B emissive, A reflection occlusion. B is certain
     (it lights exactly the LEDs and emblems). G is a gloss and not a roughness: it is higher on
     the eye (231) than on the skin (189), low on TR fabrics (75), and very high on the VS suit,
@@ -243,6 +246,20 @@ crates/studio       the editor (eframe/egui + wgpu)
     float parameter `-560293637` says (`forgelight::slot::DETAIL_REPEAT`): 40 on outfits and
     vehicles, 6 on a small scenery object. Without it, a single pattern covers the whole body and
     draws large patches.
+  - Rooms and furniture (`BumpRigid`, the game's `bump` shader, disassembled): same principle over
+    UV0, but the cubemap is in slot `-1856785929` and the dose in parameter `0x5bd277a0` (0.6 in
+    rooms; `Mesh::bump_detail`). The relief is added to the normal (× dose / 2) and roughness becomes
+    √(A² + (R² × dose / 4)²). This is the grain of the floor slabs.
+  - A relief map or `_S` is data, not a color, whatever its name: in nearly 480 cases a mesh puts a
+    texture with an ordinary name there (`norm.dds`, `glass.dds`, `grey.dds`…), which the studio loads as sRGB.
+    The shader then brings them back to their raw values (`raw_value`, flags y and z of `motion`);
+    otherwise the 126 of a flat relief tilted the normal by 35°. The `_S` is only corrected on the
+    scenery. The `Lava` shader (veins of Esamir's corrupted rocks) is left out: it stores something
+    else in these slots, and the studio does not reproduce it.
+  - `TwoSided` materials (gratings, landing pad markings: 58 models): cut out where the color's alpha
+    is below 0.5, no detail relief by default, with an `Overlay` texture applied everywhere over UV1
+    (`Mesh::two_sided_overlay`). Without the cutout, 43 of them showed solid plates instead of
+    gratings.
   - **Auraxium armors** (`AuraxiumCharacter` and `AuraxiumCharacterRigid` materials, the
     `AuraxiumOpaque` technique of `Character.efb`, from its disassembly, in its high-quality
     version: the one for characters with detail relief, numbers 8 and 11 of the effect; the low
@@ -328,19 +345,26 @@ crates/studio       the editor (eframe/egui + wgpu)
   beyond, so the ground receives the shadow. 3×3 filtering for soft edges. Against shadow acne:
   depth bias in the shadow pass, and a 1.5 texel offset along the geometric normal turned toward
   the sun. The ground is a 200 m square at grid height (y = 0), drawn in black with the received
-  shadow as alpha. With scenery, a second layer of the map (an array of 2) receives the scenery
+  shadow as alpha. With scenery, a second layer of the map (an array of 3) receives the scenery
   alone, framed on its wide area; the characters keep their tightly framed layer (sharp shadow).
+  A third one covers the scenery up to 1,500 m (texels of about a meter) and fades in at the edge of
+  the second: mountains and bridges cast their shadow far away, and cut the haze there. As the
+  scenery is static, it is redrawn only when the sun, the scenery or its area (snapped to a 64 m
+  grid) changes. Distant terrain (`.cnk3`) casts shadows into it too.
   The scenery multiplies its color by
   `1 − opacity × (1 − character shadow) × sun not blocked by the scenery`.
-- **Maps (`.zone`, version 1)**: `ZONE`, version, six absolute offsets (ecosystems, flora,
+- **Maps (`.zone`, versions 1 and 2)**: `ZONE`, version, six absolute offsets (ecosystems, flora,
   invisible walls, objects, lights, unknown), then the terrain grid (64 m tiles; Indar, Amerish,
   Esamir and Hossin are 128 × 128 tiles, i.e. 8,192 m across). The objects section gives, per actor
   (`.adr`), its draw distance and then its 57-byte instances: position, rotation and scale (4 × f32
-  each), identifier (u32), "no shadow" (u8) and LOD multiplier (f32). Rotation is in radians,
+  each), identifier (u32), "no shadow" (u8) and LOD multiplier (f32). Version 2 (nearly every 2026
+  map) only adds one byte before that multiplier: 58 bytes per instance. It is 1 on a few pools and
+  on rocks in Oshur; its role is unknown and it is ignored. Rotation is in radians,
   x = yaw (around Y), y = pitch, z = roll, composed like `D3DXMatrixRotationYawPitchRoll`
   (Ry · Rx · Rz); buildings made of several pieces fit together correctly this way. Reading lands
   exactly on the lights offset for every map. Map names are in no other file: they are tried
-  directly (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload).
+  directly (Indar, Amerish, Esamir, Hossin, VR, Tutorial, quickload; and in the 2026 game Oshur,
+  Nexus, Sanctuary, OutfitWars).
   The lights section gives a count (u32), then for each light: name and tint name (strings:
   `PointLight_…`, `White`, `WarmLight`, `Orange`, `blue_ampstationlegs`, `WarpGateBlue`…), type
   (u16: 1 point, 2 spot), 3 zero bytes, position and rotation (4 f32 each, rotation like the
@@ -366,22 +390,25 @@ crates/studio       the editor (eframe/egui + wgpu)
   textures (alias variant "Default1", probably a leftover from Auraxmas: there is a
   `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Outside Esamir, an `Esamir_*` color whose relief belongs to
   another family is replaced by the color matching the relief (`FacilityBioLab_Dirt_C`,
-  `MutatedTrees_Bark_C`), and an `Esamir_*` texture that has a `_NoSnow` variant takes that one
-  (ivy). The leaves of the big trees (`Flora_TallTree_01`) have no color of their own: the shape is
-  the B channel of `TallTree_Leaves_S` and the color comes from the `.adr`'s tints (purple,
-  yellow). The studio therefore composes `TallTree_Leaves_C.dds` (`MASKED_FOLIAGE`); the shades are
-  an approximation. `Invisible` or `OcclusionModel` meshes (collision volumes, which made grey
+  `MutatedTrees_Bark_C`, and `TallTree_Leaves_C` for the leaves of the big trees
+  `Flora_TallTree_01`, whose 2019 model names Esamir's snowy branches), and an `Esamir_*` texture
+  that has a `_NoSnow` variant takes that one (ivy). `Invisible` or `OcclusionModel` meshes (collision volumes, which made grey
   slabs under the mutant trees) and `Designer` meshes with no texture or painted with the
   `medium_slate_blue.dds` filler color (occluders of the courtyard buildings
   `Common_Structures_CourtyardBuilding_A_Occluder*`, which blocked the windows with a lavender
   panel) are not drawn.
 - **Sky (`sky_<map>.xml`)**: missing from the namelist, found by its name. The `<Dome>` section
   lists the dome texture by hour (`sky_Indar_Dome_1200.tga`…, 128 × 256, equirectangular: zenith at
-  the top, horizon in the middle). Hossin and VR reuse Indar's domes; Esamir has its own. Without a
-  file (quickload), Indar's sky is the fallback.
-  **Amerish**: the terrain table (`ObjectTerrainData`) cites `sky_amerish.xml`, an old sky (Indar's
-  domes, dense grey-white fog, neutral color grading) that washed out the whole scenery. The live
-  game actually shows a sky from `data_x64_0.pack2` with an unknown name (hash
+  the top, horizon in the middle). VR reuses Indar's domes; Esamir and Hossin have their own. Without
+  a file (quickload), Indar's sky is the fallback.
+  **Hossin**: `sky_hossin.xml` is only a draft in 2019, but the real sky of the 2026 game. When the
+  current game is open, the studio reads it from there (`RECENT_SKIES`), with its own fog: it puts the
+  sun within 1° of its place in five captures, from 17.8 h to 20.1 h. Without it, Hossin keeps the
+  unnamed sky used before (hash `0x846A5E589613E65F`), greener and foggier.
+  **Amerish**: likewise, the 2026 game shows its `sky_amerish.xml`, redone since 2019. The studio takes
+  it when the current game is open, with no hour shift. What follows only applies without it: in 2019
+  the same name is an old sky (Indar's domes, dense grey-white fog, neutral color grading) that washed
+  out the whole scenery. The game actually showed a sky from `data_x64_0.pack2` with an unknown name (hash
   `0x3490E7B6CF249CF5`, identical to `sky_searhus.xml`): `sky_amerish_dome_*` domes, moon and stars
   from `amerish_starfield.xml`, `amerish_colorkey_*` tables (teal at night, crushed red), no fog in
   daytime and a light veil (1,575 m, 0.25). The game's night captures (big bluish cratered moon,
@@ -409,7 +436,10 @@ crates/studio       the editor (eframe/egui + wgpu)
   hours (the heading the shortest way).
   The fog follows the game's `fog` shader, disassembled for PlanetSideLocal: its color comes from a
   sky probe (dome, `<Probe>` relief, the haze itself, see `environment::from_sky`) and from the
-  scattered sun. That shader reads neither `Range` nor the `<Haze>` veil of `<Post>`: the studio no
+  scattered sun. A second probe lights the scene (diffuse and reflections): the same haze, but with only
+  25% of the scattered sun (`HAZE_LIGHT_SUN`), otherwise dawn shadows and rooms come out too bright and
+  too pink compared with the captures; maps that do not follow the game exposure (below) leave the haze
+  out of it. Both are layers of a single texture. That shader reads neither `Range` nor the `<Haze>` veil of `<Post>`: the studio no
   longer uses them.
   The `<Post>` section gives the exposure and color grading, which the studio applies with "Game
   color grading" (post-processing):
@@ -420,14 +450,29 @@ crates/studio       the editor (eframe/egui + wgpu)
     luminance, `x = 0.4 log2 L`, and is `0.5 + 0.5 x / (1 + |x|^p)^(1/p)`, with p = 3 in the shadows
     and 4.5 in the highlights. Hue is kept; above grey, warm colors slide toward yellow, then toward
     white with x². The white point therefore acts as the exposure: low at night, it brightens the
-    image.
+    image. This is the rule for maps that were not compared with the current game; for Indar, Esamir
+    and Hossin, see "Game exposure" below.
   - `<ColorGrading>`: `colorkey` tables by hour (RGB, 256 × 16: x = blue slice × 16 + red,
     y = green), blended between two keys. On Indar, `colorkey_mildcontrast.tga` from 8:00 to 19:30
     (a light S-curve: −0.04 in the shadows, +0.02 in the highlights) and `colorkey_identity.tga` at
     night; Amerish, Esamir, Hossin and Nexus have their dawn, noon, sunset and night tables. Read
     trilinearly on the sRGB-encoded image.
 
-  The bloom, occlusion and lens flares (`<Lens>`) of this section are not read. The lens dirt of
+  The bloom strength (`<Bloom Strength>`) of this section is read: 0.05 to 0.15 on Indar depending on
+  the time. With the game's color grading and a map sky, the bloom then follows the game (2026
+  `tonemap`): the whole image blurred, with no threshold, mixed into the sharp one at that strength,
+  the sharp one being reduced accordingly where it is bright. The `bloom` shader also shifts the
+  halo's red toward the center and its blue toward the edges. The reach of the halo and this shift
+  were set on Esamir captures. The "Bloom" setting multiplies the strength (1 = as in the game);
+  players can turn this effect off in the game.
+  The scenery's painted lamps (B channel of `_S`) follow `globalLight`: color × 2^(8 B − 4), a gain,
+  then, since 2019, a cap on the strongest channel (`g_emissiveCorrectionScale` and `Limit`). The
+  color is that of the finished surface, overlaid patterns and grime included: dirty metal painted
+  with a medium dose barely glows. With the color of `_C` alone, as for characters' LEDs, the metal
+  of the landing pads came out almost twice too bright. The game's program sets the gain and the
+  cap: 26 at dawn (`SCENERY_EMISSIVE`, which varies with the hour, see "Two factors" below) and 24,
+  set on captures.
+  The lens flares (`<Lens>`) of this section are not read. The lens dirt of
   `<Lens>` (`DirtLayer1`, `DirtLayer2`, `DirtNoise`: blurry, grainy discs lit by the bloom) is
   reproduced by the "Lens dirt" post-processing setting, with Indar's values (the same on every
   continent, apart from the intensity), without reading the file. As in the game's `LensEffects`
@@ -442,34 +487,101 @@ crates/studio       the editor (eframe/egui + wgpu)
   Indar's night, down to −5 EV for the Amerish and Esamir nights. This alpha is what darkens the
   night and puts Esamir and Nexus (`EvComp` of 5.5 and 4.3 EV at 13:00, for a low alpha) on the
   same scale as the other maps. It applies to the dome, its horizon (fog, veil), its reflections
-  and the sky's ambient light, relative to an unchanged Indar noon (×1.23: 0.9 EV under the
+  and the sky's ambient light, relative to an unchanged Indar noon (×1.62: 0.5 EV under the
   `EvComp`, matched to game captures). The game cross-fades the domes, alpha included; so does
   the studio.
+  **Indar**: the studio assembles two of the game's skies. `Sky.xml` (`data_x64_0.pack2`, hash
+  `0x2DC4719947363E85`) provides the nebula, the probe and the absence of `<Lens>`;
+  `sky_indar_oceans.xml` provides the sun, exposure, dome, fog and clouds (`LIVE_DAY`), with the
+  canyons color grading, as in the 2026 client's file. Compared with live game captures between 4.9
+  and 9 h, then with a single one around 19.75 h; midday, sunset and night have not been.
+  The direction of the sun and other bodies goes from one key to the next along the shortest arc,
+  at constant speed: interpolating heading and height separately put the sun 5° too low at 9:00.
+  The sun's disc is white, and clouds hide it, wholly or in part, as in a video of the game.
+  **Game exposure** (`follows_exposure`: Indar, plus Amerish, Esamir and Hossin when their sky comes
+  from the current game). `WhitePoint`, `EvComp` and the sun's `Brightness` are read as exposure values (in
+  stops), not as factors: a white point higher by 1 halves the image's brightness. Three numbers are
+  enough, the same for every map and hour:
+  - a light of brightness L reaches the screen at 2^(L + 7.1 − `WhitePoint`) (`SCREEN_EV`): the dome,
+    with L = 16 a − 8 + `EvComp`, the ambient light, the high cloud layer (stratus);
+  - the sun at 0.55 × 2^(`Brightness` − `WhitePoint`) (`SUN_LIGHT`), on surfaces and in the air;
+  - the sky's light counts for 0.3 in the haze (`FOG_SKY`), otherwise the haze stays bright in the
+    shade and drowns the sun shafts.
+
+  That 0.3 share also applies when the haze is lit by its own probe (`fog_in_probe`): at 1, Hossin's
+  white, nearly opaque night haze lit itself and came out twice too bright. The haze also veils the sky
+  that lights the shade: without it, shadows at Esamir's sunset came out three times too bright and too
+  blue.
+
+  All three were set on 41 captures of Indar and Esamir, not read from the game. They replace about ten
+  corrections found by eye, per map and per hour, with nearly the same error on those captures:
+  simplicity is the gain. The proof comes from Hossin, where these three numbers were not tuned: over 16
+  captures, from 17.8 h to night, the average difference from the game (out of 255) goes from 25 to 7 in
+  the lower half of the image and from 37 to 13 in the upper half, new sky included. A late-afternoon view
+  of Indar (19.75 h), also left out of the tuning of these three numbers, goes from 18 to 11 and from 44 to
+  13; Esamir's sunset (13 captures), from 15 to 13 and from 23 to 12. Still wrong: Esamir's ground by day,
+  slightly too dark (difference of 9 before, 10 now).
+  Amerish came next, without touching these three numbers: over 20 captures, from dawn to midday, the
+  sky's average difference from the game goes from 45 to 10, new sky included.
+  Midday is only checked on Esamir and Amerish. The other maps keep the previous rule until a recent
+  capture shows them.
+  **Clouds at this exposure**: the `Cloud` shader divides the cloud's share of haze by
+  W = 2^(`WhitePoint` − 7.1) once more than the rest (`cloud_haze_gain`). At night, when W drops to
+  0.12–0.16, that share makes the bright veil around the moon. The cloud's own light follows the sun's
+  law, and terrain shadows take nothing from it. Its tint (`Color`) is softened (power 1/2.2,
+  `cloud_tint`). Clouds cover the sky behind them, except on Indar, where they are added to it
+  (`cloud_cover`). Where they cover it, the division does not darken their haze by day and the sun does
+  not light them beyond 1: otherwise they came out with twice too much contrast at midday on Esamir.
+  Both differences were measured on the captures, not read in the shaders.
+  **The probe** has its own exposure: at night, the 2026 skies of Amerish and Indar give the dome a
+  `ProbeEvComp`, which `SkyDome` uses instead of `EvComp` for the sky that lights the scene, the haze and
+  the clouds (`probe_exposure`). The studio keeps Indar's in the `LIVE_PROBE_EV` table, because it reads
+  that sky from the 2019 game. Two captures of Indar at night, not used for any tuning, confirm the
+  whole: the moon is white, the sky and its veil 5 to 30% too bright.
+  The hour of a capture is read from the sun's height or from the shadows: at dawn, an error of eight
+  minutes changes the light by 20%.
+  Scenery shadows only remove part of the sunlight: 2 × `Opacity` (the sky's `<Shadows>`, the game's
+  `ShadowProjector` shader), that is 60% at 4:00 and 95% during the day on Indar. These values only
+  exist in the 2026 game: the `LIVE_SHADOWS` table holds them for Indar, Esamir and Hossin (Amerish reads
+  them from its 2026 sky); the other maps keep full shadows. As in the game, a low sun or the moon therefore slightly lights the inside
+  of buildings. Character shadows are not affected.
+  With a map sky, the light does not go below 5° (`MIN_LIGHT_ELEVATION`), while the disc goes on down
+  to the horizon: measured on the length of one shadow, in a single capture.
   `<Includes>` cites two files shared between maps (Hossin, Oshur, the tutorial and VR reuse
-  Indar's stars; Amerish, Esamir, Koltyr and Nexus have their own):
+  Indar's stars; Esamir, Koltyr and Nexus have their own, and so does Amerish, in 2019 only):
   - `<map>_starfield.xml`, `<Satellites>`: each celestial body is a textured square (a `UVs` cell
     of an atlas such as `esamir_planets.dds`) in the `Orientation` direction (`Yaw` = heading,
     `Pitch` = height, same frame as the sun), `Size` wide as the tangent of the angle (0.075 for
-    the sun, 0.65 to 0.85 for the big planet), tinted by `Color` × `Brightness` (brought back so
-    that 12 = color as is). `<Sun/>` marks the sun; `Depth` gives the draw order. Star fields
-    (`indar_starfield01.dds`, `Size` 3, texture repeated 8 times) are added to the sky, with a
-    squared brightness so they fade out in daytime (the game drowns them in the bright sky's
-    exposure, which the studio does not reproduce). Planets are also added to the sky: the
-    atmosphere's light is in front of them, so in full day they are pale and never darker than the
-    sky (Indar's big planet, low on the horizon all day long, otherwise made a black dome). They
-    only hide the background at nightfall, more so as the sun gets weaker;
+    the sun, 0.65 to 0.85 for the big planet), tinted by `Color`. `<Sun/>` marks the sun; `Depth` gives the draw order. Star fields
+    (`indar_starfield01.dds`, `Size` 3) repeat their texture 8 times. Like the game's `Satellite`
+    shader, the studio gives stars, planets and nebulae the texture's raw color × `Color` ×
+    2^(m × `Brightness` − 8), where m is the average of the three channels. Brightness is therefore
+    an exponent: a planet's lit edge shines dozens of times more than its dark side, so that at dawn
+    and in daytime only a thin crescent remains, and the stars (12 at night, 2 at 6:00) go out.
+    These bodies are added to the sky, dimmed by the fog and the clouds; a planet hides the bodies
+    farther away, never the sky. The sun and moon follow the same law on maps at the game's exposure:
+    the moon is a hundred times white there at midnight, hence its sharp disc in the haze. Air and
+    clouds dim every body twice there, except air in front of the sun, once (`star_or_planet`): measured
+    on the dawn sun, the moon and the planet's arc, not explained. Elsewhere, their disc keeps its own setting (`Brightness` brought back so that 12 = color as is);
   - `<map>_Clouds.xml`, `<Clouds>`: `DensityTexture` (`sky_<map>_clouds.dds`) holds three cumulus
     shapes (R, G, B) and a stratus veil (A), blended by `TextureDensityWeights`, with
     `CumulusContrast` (exponent), `CumulusTiling` and `StratusTiling` (repeats), `CumulusScroll`
     (scrolling) and `Color`. The studio projects the texture onto a flat ceiling, reads it
     bicubically (otherwise the contrast brings out the grid of its very enlarged pixels), and lights
-    the clouds with the current sun. `SilverLining` and the internal animation settings
+    the clouds with the current sun. Their thresholds follow the curve of the `Cloud` shader
+    (6x⁵ − 15x⁴ + 10x³). As in the 2026 game, they are laid after the fog, which therefore does not
+    erase them, and take its color in the proportion 1,000 × min(`Density`, 0.0008): 80% on Indar.
+    `SilverLining` and the internal animation settings
     (`CumulusAnimation*`) are not used.
     `ShadowAlpha` sets the opacity of their shadow on the ground (`g_cloudShadowAlphaPower` in the
     `globalLight` shader, in its `HighQualityLighting` variant): 0.6 to 0.7 on Indar, 0.4 on
     Amerish, none at night on Esamir. The game goes from the lit point toward the sun up to the
     cumulus ceiling (1,000 m), reads the already weighted density there (`CloudBlend` shader),
     multiplies it by 4 and then by `ShadowAlpha`, and removes only the direct sunlight.
+    `CloudBlend` changed between the two versions of the game: in 2019 it adds R, G and B; in 2026,
+    G covers B by its weight, then R covers the result (`layer_weights`, as soon as the folder of
+    the current game is given). At 13:00 on Esamir (R 0.9, G 0.5), adding them made the clouds and
+    their shadow too thick: the terrain, almost without sun, looked hazy.
 - **Terrain (`<map>_<a>_<b>.cnk<n>`)**: a `CNK<n>` header, version, decompressed size, compressed
   size, then a compressed stream. That stream is **LZHAM alpha 8** (2012) inside a zlib wrapper:
   `5E D1` = method 14 (LZHAM), a 2^20-byte window, correct %31 checksum. LZHAM version 1.0 (2015)
@@ -506,7 +618,13 @@ crates/studio       the editor (eframe/egui + wgpu)
     the near terrain (one vertex every 2 m) and the far one (8 m) do not line up, and the sky showed
     through the cracks;
   - normals of vertices shared by two quarters are averaged;
-  - ecosystem detail fades near edges whose neighbor has a different detail.
+  - ecosystem detail fades near edges whose neighbor has a different detail;
+  - it stays whole until 36 m before its limit (240 m at high quality), then gives way to the baked
+    color. The game's `Terrain5LayerLod` shader does not fade it with distance, and captures show it
+    whole up to about 220 m, then gone. Fading it from 36 m on, as before, left only 65% of the
+    game's fine contrast between 110 and 200 m (93% now);
+  - far away, the ground's reflection and smoothness come from `SpecNY` (red and green), as in the
+    game's `TerrainLodTile` shader, instead of a constant.
 - **Ground flora (`<map>_<a>_<b>.cnk0`)**: same wrapper as the other chunks (`CNK0`, LZHAM alpha),
   4 × 4 tiles of 64 m. Plants are already placed there by the game (34.6 million on Hossin, 55
   million on Amerish). Decompressed contents:
@@ -515,8 +633,8 @@ crates/studio       the editor (eframe/egui + wgpu)
     image (ecosystem blend, see below) and a last block (the list of ecosystems, in another order,
     not used);
   - a fine terrain mesh: vertices per side, height grid (4 bytes per point), indices (u16), 16-byte
-    vertices (x, z from 0 to 64 in the tile, far and near height in 1/32 m, 8 bytes) and one draw
-    batch per tile (up to 5,120 triangles).
+    vertices (x, z from 0 to 64 in the tile, far and near height in 1/32 m, normal on 4 bytes,
+    ground tint as B, G, R, A bytes) and one draw batch per tile (up to 5,120 triangles).
   - A plant = packed position (u32) + tint (B, G, R, A bytes, like a Direct3D color). Bits 0 to 13:
     the tile's triangle; bits 14 to 22 and 23 to 31: barycentric coordinates over 512 (their
     histograms decrease linearly and are correlated at −0.5: u + v ≤ 1). `flcli flore` checks the
@@ -535,20 +653,69 @@ crates/studio       the editor (eframe/egui + wgpu)
     others stay low (green grass: A ≈ 150; rock: B ≈ 200). The studio assembles the four tiles of a
     128 m quarter into a 128 px map, read without spilling from one tile into another (the channels
     do not mean the same ecosystems there), and stores the details of every ecosystem used in two
-    texture arrays (color relative to its mean and blend height; relief).
+    texture arrays (color as is and blend height; relief).
+    These details are read at the position on the map, as in the game, not in the scenery, whose
+    origin is the chosen point: otherwise the patterns (bare rock blocks, snowy cracks) slide when
+    that point moves.
+  - **Ground tint**: color = overlay(vertex tint, blended detail). The tint is drawn as 128 × 128
+    points below the blend map (`quad_tint`), the first and last on the quarter's edges. The studio
+    used to deduce it from the baked color texture: where two neighboring tiles do not have the same
+    ecosystems, the deduction turned olive on one side, with a sharp edge.
   - `FloraModel` material: color (atlas) multiplied by the plant's tint where the `_TM` mask is
-    white. The tint goes to the GPU in the (unused) w row of the instance matrix.
+    white. The tint goes to the GPU in the (unused) w row of the instance matrix. Rules of the
+    `FloraModelInstanced` shader: d = distance / 60 m (height counts half as much); the plant loses
+    up to half its height with d, the cutout threshold rises from 0.5 to 1 between d = 0.75 and 1,
+    and its normal, normal map included and the same on both sides, is pulled toward the plant's
+    vertical by b + t (1 − b), with b = `BiasNormals` and t = `Transmittance`. These settings are in
+    each plant's material, under the hash of their name (`flora_params`): t is 0.71 for Indar grass,
+    0.85 for Esamir grass, 0.31 for an Esamir pebble. t also drives the lighting, like the leaves' s
+    below (against the light, only if `DoubleSided`). `SpecMin`/`Max` and `SpecSmoothnessMin`/`Max`
+    bound reflection and smoothness; `EnableSway` at 0 (pebbles, snow chunks) turns the wind off.
+    Tangent and binormal are already signed `Float3` values, not bytes: remapped to −1..1 like the
+    others, they gave normals about 130° off. Plants follow the slope of the ground (deduced from the
+    two rotations each instance receives). They cast no shadow: their material has no `CastShadow` pass.
+  - `Foliage` material (trees, bushes): it has a `CastShadow` pass, cut out at 0.5 by the color's
+    alpha (`vs_shadow_leaf`, `fs_shadow_leaf`). Where one shadow map texel covers several leaves, it
+    is kept at random according to alpha, otherwise a distant tree would lose its shadow. The blue s
+    of `_S` is the leaf's translucency (the game's `globalLight`): in the sun, lighting wraps
+    around, sat(N·L + s²) / (1 + s²)²; against the light,
+    sat(−N·L) · N·V · s · min(1 / max(R, G, B) − 1, 2) is added. At 254 / 255 and above, s falls back
+    to 0: the game only keeps its fractional part.
+    - Tint (`foliage_params`): the material's own, `OverlayB`, blended with the color as an "overlay"
+      on sRGB values, where the red of the relief says so (0.5 = neutral). Hossin's ferns (0.14, 0.17,
+      0.13) thus reflect nine times less light than their texture. The `Foliage` shader mixes
+      `OverlayB` with `OverlayA` through a noise, but a map's objects go through `FoliageInstanced`,
+      which only has `OverlayB`; captures confirm it on four plants.
+    - Surface: `_S` gives metal (R²), gloss (G²) and roughness (A), as for the rest of the scenery. A
+      leaf whose normal points away from the eye is lit as if seen from the other side. On the back of
+      its triangles, it goes toward white (`BacksideDesat`), reflects less (`BacksideSpec`) and its
+      texture is blurrier (`BacksideBlur`), each time in proportion to s.
+    - Received shadow (`shadow_deep`, `ShadowProjector` shader): each read of the shadow map steps a
+      little further toward the sun, up to `LEAF_DEPTH` × s meters. Neighboring leaves therefore do not
+      cast a full shadow, and the sun gets inside the crowns. In the game this distance depends on the
+      size of its shadow maps, which is unknown: the studio's 100 m are measured on six captures.
+    - A plant added by the user gets the tint but keeps a matte surface.
+  - `Trunk` material (bark of Indar's trees, Biolab plants): almost the buildings' `Structure` shader
+    (`structure_params`, kind 5). An overlaid color (`Overlay`, a `_TC` texture, on the 2nd UV set),
+    dosed by the red of the relief, warms the wood; the detail relief (`DetailMask`, `DetailBump`,
+    `DetailFrequency`) goes with it. Without this rule, Indar's trunks came out purplish grey instead
+    of reddish brown.
 - **Anti-aliasing**:
   - MSAA: samples are resolved by the post-processing, as an average weighted by
     1 / (1 + luminance). A plain HDR average, clipped to 1 afterwards, kept a jagged edge wherever
-    one side goes above 1 (bright sky, emissives, sun highlight). 2× and 8× are only offered if the
+    one side goes above 1 (bright sky, emissives, sun highlight). Each sample is first clamped to 0:
+    the shields' distortion can make one negative, and a luminance of −1 divided by zero, which the
+    bloom spread into a black square. 2× and 8× are only offered if the
     card supports them for `Rgba16Float` and `Depth32Float` (the
     `TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES` feature requested when creating the device);
-  - foliage: "alpha to coverage" on the opaque pipelines. Alpha is sharpened over one pixel
-    (`(a − 0.5) / fwidth(a) + 0.5`), so the cutout stays sharp up close but its edges are spread
-    over the MSAA samples. Alpha is also boosted by 10% per mip level (4 at most): mips average the
-    alpha, and a distant tree got thinner. Any stronger, the boost brings out the colored (often
-    cyan) edges of foliage textures;
+  - foliage: `shade` reads the alpha at the place of each MSAA sample (`sample_pos`), at a mip level
+    that much sharper, and keeps only those where it reaches 0.5 (`sample_mask`). The cutout is that
+    of an image rendered larger, then reduced. Before, "alpha to coverage" gave the same samples to
+    two overlapping leaves: the sky showed through between them, and the crowns got thinner. As in
+    the game, alpha is not boosted in the distance;
+  - edge of the leaf cards: the center of a pixel straddling that edge is outside the card, where the
+    texture, which repeats, returns the leaf of the opposite edge (dotted lines in the sky around the
+    trees). The color, the relief and `_S` are therefore read at the "centroid" (`VOut::uvc`);
   - highlights: the variance of the normal between neighboring pixels (`dpdx`, `dpdy`) widens the
     roughness (Kaplanyan and Tokuyoshi, kernel capped at 0.18);
   - FXAA: a compact version of Timothy Lottes's, on the final image (an intermediate sRGB copy), in
@@ -565,11 +732,34 @@ crates/studio       the editor (eframe/egui + wgpu)
   `Hossin_Props_Water_LOD0.dme` mesh is a 1,024 m plane placed 122 times on the map, at different
   heights. In `Algae_OC`, RGB is the algae color and A open water (white) or covered (grey, 73); the
   two are correlated at −0.92. The reliefs are in DXT5nm (X in A, Y in G) without the `_N` suffix:
-  they are read as linear. The studio repeats the textures in meters (algae 9 m, bubbles 2.5 m,
-  ripples 3.1 and 4.7 m, swirls 7.3 m, matched by eye on game captures), tints the algae by `Tint`
-  at half strength (×2.2 in linear: toward sRGB 112 / 119 / 60 under the noon sun, as in the game),
-  gives them a roughness of 0.6 and the bubbles' relief, and leaves open water the ripples, the
-  swirls and 60% of the reflection (murky water). Rings are procedural: one 4 m cell out of two
+  they are read as linear. The studio follows the principles of the disassembled `SubsurfaceSwamp`
+  and `Swamp` passes (`swamp_water` in `render.rs`), with nothing tuned by eye:
+  - the algae do not come from `Overlay` but from a mask: the engine's noise texture (`noise.dds`),
+    contrasted by 6x⁵ − 15x⁴ + 10x³, read at the position on the map, at two different scales for the
+    color (patches of a few tens of meters) and for the surface (speckles);
+  - the color is `Tint`, lit by the sun along the bottom's normal and fading with depth, then
+    `Overlay` where there are algae: its colors are as dark as the water;
+  - open water is smooth and half metallic (metal 0.5, that is 0.25 after the game's square); algae
+    have a roughness of 0.55 and `OverlayNM`'s relief. The difference in reflection, more than the
+    color, is what draws the patches;
+  - the write masks of these passes (`ColorWrite`: 7) leave the G-buffer's alpha untouched. The
+    amount of non-metallic reflection is therefore the **bottom**'s: low on mud, higher on a concrete
+    slab, which then shows under the water. The studio stores this amount in the alpha of the normals
+    image (`shade_gloss`, hence its `Rgba16Float` format), copies that image before the water and
+    reads it back (`fs_swamp`);
+  - the game blends the water's color with the bottom's in its G-buffer, hence in sRGB values, then
+    lights the result once: the bottom shows far less than when blending light. The studio no longer
+    has the bottom's color at that point; it recovers it by dividing the light it returns (copy of
+    the scene, haze removed) by the light received at the surface;
+  - the sky's reflection follows the game's table (`g_brdfLookupTexture`), approximated by
+    (1 − cos)⁵ / (1 + 6 roughness²) (`game_dose`, 0.025 off on average) and without the roughness
+    floor, which the game keeps for the sun and the lamps;
+  - the water replaces the pixel's ambient light, roughness and normal, then writes its depth
+    (`fs_swamp_depth`): occlusion and screen reflections see it. The reflections of the bulbs and of
+    the sun on the ripples come from there.
+
+  Compared with seven 2026 Hossin captures, from evening to night (none at noon). Rings are
+  procedural: one 4 m cell out of two
   spawns a ring every 3.5 to 8.5 s at a random point; it spreads at 0.7 m/s (0.2 m crests) and dies
   out in 3 s. The effects placed by the game (`Hossion_Water_Ripple`, `_Bubbles`, `_Flies`,
   `_Fishswarm`, 15 in all) are not read.
@@ -582,9 +772,9 @@ crates/studio       the editor (eframe/egui + wgpu)
   alpha) and `Distortion` (refraction). The surface's alpha is
   sat(8 d) · min(0.75 + 0.01 d + coverage, 1): the same formula for all three, the coverage being
   the algae (swamp) or the shore foam (ocean). The studio draws water after the opaque pass,
-  without writing depth, and blends it over the scenery with this alpha, d taken from the image's
+  without writing depth (except swamps), and blends it over the scenery with this alpha, d taken from the image's
   depth (like force fields). The water's color follows the `Subsurface` pass (sea and rivers;
-  swamps keep their rendering): in sRGB, 0.65 × `Tint` (grey 0.15 for rivers) plus 3.5 × c² (c⁴
+  swamps have their own, see above): in sRGB, 0.65 × `Tint` (grey 0.15 for rivers) plus 3.5 × c² (c⁴
   for rivers), c being the product of two `Caustics` layers laid on the bottom (× 0.05 / depth ×
   `WaterTiling`, scrolling by `TexScrollU1`/`V1`), lit by the sun plus `Ambience` and fading out
   beyond `LightScattering` m of bottom. At sea come the glints (two `Caustics` layers on the UVs,
@@ -607,6 +797,19 @@ crates/studio       the editor (eframe/egui + wgpu)
   drawing water, reads this copy at the shifted point if it lies behind the surface, and adds the
   difference to the blend. A few pixels at most, near the camera: the effect mostly shows when
   the water moves (timeline playing, "Water" quality high).
+- **Water of the recent maps** (`recent_water` in `water.wgsl`, settings in
+  `recent_water_params`): the 2026 maps' `Water2019` and `Water2022` materials no longer follow
+  `Water2013`. The bottom shows through × tint^(density · depth / 4), the tint being `TintSemantic`
+  (sRGB) scaled by the hour (`MinDayColor`, `MaxDayColor`, `MinNightColor`, `MaxNightColor`). The
+  water's own color covers it by 1 − 2^(−density · distance) − `DepthOpacityBias`. The reflection
+  takes half the sky (Schlick 0.02 × `Reflection`), read with the X axis flipped: it is mirrored
+  east to west, as in the game. The sun's glint (power 1536) and its halo (16) are added. Three
+  reliefs (`BumpMap1` to `3`) each scroll at their own speed. Compared with Esamir captures (a pool, and
+  the lake with the sun behind); the sun's glint could not be. Not reproduced: the scenery reflected from the screen (`g_WaterReflectionTexture`), which left
+  patches on pools when tried. `StreamWater2019` rivers use another shader and keep the 2019 rules.
+  Esamir's lake is a single sheet (`Esamir_Props_Water_Massive`) at the middle of the map: a water
+  sheet is therefore kept as soon as its footprint touches the scenery, no longer only its center
+  (`reaches`).
 - **Wake in water** (`wake.rs`): for each character (a root actor with `L_ANKLE` and `R_ANKLE`
   bones, 6 at most), the ankle positions are replayed from its tracks at past instants, without
   touching the current pose (only the bone chains down to the ankles are evaluated). The water
@@ -635,6 +838,12 @@ crates/studio       the editor (eframe/egui + wgpu)
   continuous derivative. ACES (Narkowicz's approximation) divides very dark tones by 4 to 5: a
   night scene then needs +0.5 to +1 EV. Sharpening: after AMD FidelityFX CAS, on the 4 neighbors,
   toned down where the contrast is already high.
+- **The game's vignette** (`g_enableVignette`, `tonemap` and `ToneMapLowEnd` shaders, on by
+  default): with the game's color grading, the light is multiplied before the curve by
+  1 − 0.75 × min(r², 1), where r² = ((W v)² + (H u)²) / (W² + H²), u and v going from −1 to 1 and
+  W × H being the image size. The axes are crossed: on a wide image, the top and bottom darken much
+  more than the sides. The "Vignette" setting scales its strength (1 = same as the game). The
+  exposure of the "Game" look (+0.8 EV) is matched with it.
 - **Sun flare**: a port of the game's `SkyMask` and `flare` shaders, which the game leaves off
   (`FlareColor` is 0 in `materials_3.xml`, and no sky file sets it). A quarter-resolution mask
   keeps the sky (infinite depth) × cos⁴ of the angle to the sun × (1 − r²/2), r being the distance
@@ -671,32 +880,101 @@ crates/studio       the editor (eframe/egui + wgpu)
   smear over the still background. The game reads 4 points; here one read every 1.5 pixels (4 to
   64): 4 spaced points made a moiré on the fabric of outfits. The exposure lasts one game frame
   at 60 fps × the strength (0 to 2). The game's `fogblur`, a radial blur of its fog and sun-shaft
-  map, has no equivalent: the studio's sun shafts are computed per pixel, with no map to blur.
+  map, is not reproduced: the studio's sun shafts are computed per pixel, with no map to blur.
+  Instead, `fog_sunlit` takes 48 steps (24 in the game; 36 when the image is supersampled), offset
+  by a quarter step between the four pixels of a 2 × 2 block, which then take their average.
 - **Post-processing**: the scene is drawn in HDR (`Rgba16Float`), then:
   - half-resolution ambient occlusion, the game's (`ambientOcclusion` and
-    `ambientOcclusionUpsample` shaders, decompiled), from depth alone (read back from the
-    multisampled target): normal rebuilt from the neighbors, 24 screen points on the game's spiral
-    (a disc 1/8 of the image height, capped at the equivalent of 20 m), mirrored by a 2 × 2 pixel
-    pattern, then smoothing with 4 filtered reads at composite time. As in the game's lighting, it
-    only dims the ambient light (sky, reflections): every scene pass also writes, into a second
-    target, the ambient light it contains after fog, which translucent surfaces fade with their
-    alpha; the composite subtracts ambient × (1 − occlusion);
-  - bloom: extraction above a threshold of 1 (with a progressive knee), 6 downsamples ("dual
+    `ambientOcclusionUpsample` shaders, decompiled), from depth (read back from the
+    multisampled target) and from the normal the scene stores, texture relief included (rebuilt from
+    the neighbors where there is none): 24 screen points on the game's spiral (a disc 1/8 of the
+    image height, capped at the equivalent of 20 m), mirrored by a 2 × 2 pixel pattern. This gives a
+    hidden direction and its share; `fs_ao_full` reads them back at full resolution with each
+    pixel's normal, over four neighbors that weigh less when their normal differs from the pixel's.
+    Grass depends on it: its normal is pulled toward the vertical, so only the foot of the tufts,
+    covered by the other blades, gets dark. With a normal taken from depth, whole tufts went dark.
+    It fully dims the ambient light (sky, reflections), and partly the direct light (sun, lamps) of
+    the scenery: the game keeps √occlusion of it, which the studio approximates with a share of 0.6
+    (`OPAQUE_AO`); a plant loses a share (1 − color) of it on its translucent part, and the light
+    passing through it stays whole. So every scene pass also writes, into a second target, the light
+    that occlusion can remove, after fog, which translucent surfaces fade with their alpha; the
+    composite subtracts that light × (1 − occlusion). Characters and added objects only lose ambient
+    light;
+  - bloom (other than the game's halo, see color grading): extraction above a threshold of 1 (with a progressive knee), 6 downsamples ("dual
     Kawase" filter), upsampling by adding the levels;
   - depth of field (optional);
   - motion blur (optional);
-  - composite: color × occlusion + bloom, color grading, into the final sRGB image (occlusion fades
+  - composite: color − hidden light + bloom, color grading, into the final sRGB image (occlusion fades
     out on what goes above 1 to 2.5: neons, LEDs, bright highlights);
   - FXAA then sharpening (optional).
 
   Without effects, the image is the same as before, apart from anti-aliasing on a few edges, now
-  averaged in linear light. Occlusion applies to all light, sun included (a common choice in real
-  time, simpler than isolating it on the ambiance), and the grid and gizmos are drawn before it.
+  averaged in linear light. The grid and gizmos are drawn before occlusion.
+- **Scenery materials** (`scenery_lit`, the game's `globalLight`, `pointLight` and `spotLight`
+  shaders, disassembled): the metal share (R² of `_S`) replaces the diffuse with a tinted
+  reflection, the glaze (G²) lays a white Beckmann reflection on top; both are divided by |L + V|². The map's lamps and those of the scenery's effects follow the current game's law: (1 − d/R)² (R: range), color taken
+  without sRGB decoding × intensity. The 2019 shaders had another law, range × (1/d² − 1/R²), which
+  gunfire flashes keep. A lamp wraps around the edges of a leaf and goes through it when behind it, by the
+  same rule as the sun. Both kinds of lamps use the same strength: checked at night on Hossin's light
+  sticks (six captures), not on the other objects with an effect lamp (ammo depots, spawn tubes, Biolab
+  domes). The sun and these lamps follow the game's high-quality variant
+  (`LightingQuality` at its highest): a GGX lobe widened by the glaze for metal, Smith masking for the
+  glaze, and a glaze Fresnel that takes its share from the diffuse, even on a material without glaze.
+  With the simple law (the other `globalLight` variant), the ground under a low sun facing the camera
+  shone like a mirror: 241 out of 255 against 138 in the game, and 138 with this one. Ambient occlusion
+  dims them at composite time (see above). Glowing
+  areas: color × 2^(8 B − 4), where B is the blue channel of `_S`, except on foliage (`Foliage`
+  material), which keeps this dose in the blue of its relief `_N` (the blue of its `_S` says how much
+  light the leaf lets through). Five reliefs out of 26 have one: Hossin's bulbs and yellow flowers,
+  and a few spots on Amerish and Biolab trees. Read this way, with no other setting, it gives the bulbs
+  the brightness of five Hossin captures, from 21:00 to 1:20; nothing checks it by day. In the game they
+  do not light what surrounds them (`EFX_PlantBulbs` only plays particles): the light sticks placed near
+  them do, unseen (`Hossin_Props_Lightstick_*`, 2,495 on the map), with a lamp that reaches 20 or 25 m.
+  Two factors are calibrated on captures: 30 for lamps (`PLACED_LIGHT`;
+  20 with the 2019 textures, whose floors are matte) and 26 for glowing areas (`SCENERY_EMISSIVE`), at
+  dawn on Indar (white point 4.65). At other hours, `sky::lamp_gains` makes them follow the white
+  point, which behaves as an exposure value (in stops), not as a divisor: when it rises by 1, a placed
+  lamp loses half its on-screen brightness, a glowing area 40% (measured at seven hours of Indar and
+  Esamir, within 0.33 stop). The sky and the sun follow the same law ("Game exposure",
+  above); `Glow` panels, particles
+  and gunfire flashes do not follow it yet. Outside the measured white points (4.25 to 8.75), the
+  brightness no longer changes: midday on Indar is unverified. Grass reads `_S` differently (`floraModel`: R reflection, G smoothness). Characters
+  and added objects keep the previous rule, except for this foliage glow.
+- **Ambient occlusion per map**: sharpness, size and exponent come from the map's sky
+  (`<Post><AmbientOcclusion>`: 2.667, 0.05 and 3.321 on Indar); the quality settings multiply them.
+- **Maps of the current game** (`GameData::set_recent`, `--recent FOLDER` in captures): if the user
+  sets the installed game's folder, the whole scenery comes from it: `.zone`, terrain, models,
+  textures, effects, beacons (`read_zone` in `decor.rs`). A missing or unreadable map falls back to
+  the 2019 one; `--old-map` ("2019 map" checkbox) picks it on purpose, and the project remembers it.
+  Characters, weapons and animations stay those of 2019. A file missing from 2019 is looked up in
+  the current game. Faction shields and holograms are not in the `.zone` files.
+- **Recent textures**, on a 2019 map and outside the scenery:
+  about thirty building and furniture textures (`Common_Structures_*`, `Common_Props_*`) are read, if
+  the user sets it, from the installed game, where they were redone since 2019 on the same unwrap.
+  The others stay those of 2019, like their models. Nothing is written to that folder.
+  Esamir's sky (`takes_recent_sky`) comes from there too: settings, domes, clouds, celestial bodies,
+  aurora, and the blowing snow, without its 2019 fog layer. It follows the game's exposure, like
+  Indar, Hossin and Amerish. The aurora is at 0.3 of its strength. As in the game, the aurora also shows by day, behind the clouds and the haze.
+  The skies of Hossin and Amerish come from there as well (`RECENT_SKIES`).
+- **Randomly launched effects** (`RandomEffect` in `<Map>Areas.xml`, `fx/gpu.rs`): around the camera,
+  or near the center of the area with `AreaRelative` (snow gusts on Esamir's ridges).
+  `MinFrequency` and `MaxFrequency` are read as seconds between two launches: per second, these gusts
+  would make a fog that captures of the game do not show.
+- **Screen reflections** (`fs_ssr`, after the principle of the game's `SslrCast` and `SslrCompose`):
+  at half resolution, the ray reflected by the surface is followed through the image (48 equal
+  screen steps, then bisection) until it passes behind something. Strength: 0.19 × (1 − (roughness /
+  0.6)^0.55), that is 3 to 4% on a room's floor; fade over the last fifth of the image. As in the
+  game's high-quality version, the ray follows the scenery's normal, texture relief included (third
+  scene target, `NORMAL_FORMAT`), and the blur grows with roughness and with the gap between
+  neighboring normals: the reflection of a neon tube scatters on the floor's grain. Roughness travels in the ambient target's alpha (1: no reflection, the value any
+  translucent surface brings it back to). Only the scenery receives them. A tiled photo looks for its
+  reflections in the reduced whole image, like the occlusion.
 - **Force fields** (`forcefield.wgsl`): the game's `ForceFieldColor`, `ForceFieldColor_planar` and
   `AdditiveGlow` shaders, from their disassembly, with the settings of the material and of the
   actor's palette (`Mesh::params`). The lightning's light is a radiance, divided by the white point,
   while `ForceFieldOpacity` × `ShieldColor` is in image units. PlanetSideLocal does not do this
-  division: its lightning is about ten times brighter. Shields read the depth, in a separate pass.
+  division: its lightning is about ten times brighter. Flat fields (`_planar`: spawn tubes, doors)
+  are full when seen head-on, and tripled (`PLANAR_FIELD`) to match a capture. Shields read the depth, in a separate pass.
 - **Ground fog** (`ground_fog`, the game's `GroundFog` shader, decompiled): two reads of the 3D
   noise on the UVs (× `Scale`, × `DetailScale`, scrolling by `ScrollU`, `ScrollV`), their product +
   `DepthImpact` × the vertical gap to the scenery behind (up to 1 m), × a fade against the scenery,
