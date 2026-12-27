@@ -87,7 +87,8 @@ pub mod slot {
     pub const WATER_FOAM_NORMAL: u32 = 60_282_692;
     /// `Overlay` : nappe d'algues des marais (`Hossin_Props_Water_Algae_OC.dds`) ; RGB couleur des
     /// algues, A eau libre (blanc) ou couverte (gris). Même nom, donc même emplacement, pour la
-    /// couleur superposée des matériaux `TwoSided` (voir [`super::Mesh::two_sided_overlay`])
+    /// couleur superposée des matériaux `TwoSided` (voir [`super::Mesh::two_sided_overlay`]) et de
+    /// l'écorce des arbres (`Trunk`)
     pub const WATER_OVERLAY: u32 = -1_261_849_043i32 as u32;
     /// `OverlayNM` : relief des algues des marais (`Hossin_Props_Water_Algae_N.dds`)
     pub const WATER_OVERLAY_NM: u32 = 1_378_333_147;
@@ -193,8 +194,8 @@ pub struct Mesh {
     /// chenilles (`TankTread`) : défilement de la texture (UV0, en u) par mètre parcouru le long
     /// de l'axe +z du modèle, voir [`tread_rate`] ; 0 pour les autres matériaux
     pub tread: f32,
-    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol, structures et
-    /// flore du sol : paramètres numériques
+    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol, structures,
+    /// flore du sol et feuillages : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
@@ -226,13 +227,15 @@ impl Mesh {
     /// Shader de structure du jeu que suit ce matériau : 1 pour `Structure` (`structure.efb` :
     /// `Structure`, `StructureNoOcclusion`, `StructureInstanced`), 2 pour `StructureBlend`
     /// (`structureblend.efb`, et sa version instanciée), 3 pour `StructureTint`, 4 pour
-    /// `StructureSnow`, 0 sinon.
+    /// `StructureSnow`, 5 pour l'écorce des arbres (`Trunk`, `trunk.efb` : même relief de détail et
+    /// même couleur superposée que `Structure`), 0 sinon.
     pub fn structure_kind(&self) -> u8 {
         match self.material_definition.to_ascii_lowercase().as_str() {
             "structure" | "structurenoocclusion" | "structureinstanced" => 1,
             "structureblend" | "structureblendinstanced" => 2,
             "structuretint" => 3,
             "structuresnow" => 4,
+            "trunk" | "trunkinstanced" => 5,
             _ => 0,
         }
     }
@@ -243,6 +246,7 @@ impl Mesh {
             1 | 4 => &[slot::TILING_OVERLAY],
             2 => &[slot::TILING_OVERLAY, slot::DIFFUSE_B, slot::SPEC_B, slot::BLEND_MASK],
             3 => &[slot::TILING_OVERLAY, slot::TILING_TINT],
+            5 => &[slot::WATER_OVERLAY],
             _ => &[],
         };
         slots.iter().filter_map(|s| self.slot_texture(*s))
@@ -719,9 +723,10 @@ impl Model {
             let def_water = def_name.to_ascii_lowercase().contains("water");
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
             let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
-            let def_structure = def_name.to_ascii_lowercase().starts_with("structure");
+            let def_structure = ["structure", "trunk"].iter().any(|d| def_name.to_ascii_lowercase().starts_with(d));
             let def_bump = is_bump_rigid(&def_name);
             let def_flora = def_name.to_ascii_lowercase().starts_with("floramodel");
+            let def_foliage = def_name.to_ascii_lowercase().starts_with("foliage");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -753,7 +758,7 @@ impl Model {
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
                 tread,
-                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump || def_flora).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump || def_flora || def_foliage).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))

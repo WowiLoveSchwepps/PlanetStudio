@@ -201,7 +201,7 @@ pub struct Quality {
     pub ssr: bool,
     /// détail des écosystèmes du terrain
     pub terrain: TerrainQuality,
-    /// flore de qualité haute : bords des feuillages lissés (avec le MSAA), feuillage garni au loin
+    /// flore de qualité haute : bords des feuillages lissés (avec le MSAA)
     pub flora_hq: bool,
     /// nombre de particules d'ambiance
     pub particles: ParticleQuality,

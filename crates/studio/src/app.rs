@@ -1698,7 +1698,7 @@ impl StudioApp {
                     .selected_text(if q.flora_hq { tr!("Haute", "High") } else { tr!("Basse", "Low") })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut q.flora_hq, false, tr!("Basse (découpe nette)", "Low (hard cutout)"));
-                        ui.selectable_value(&mut q.flora_hq, true, tr!("Haute (bords lissés, feuillage garni au loin)", "High (smoothed edges, fuller foliage in the distance)"));
+                        ui.selectable_value(&mut q.flora_hq, true, tr!("Haute (bords lissés)", "High (smoothed edges)"));
                     })
                     .response
                     .on_hover_text(tr!("Les bords lissés demandent le MSAA", "Smoothed edges need MSAA"));
@@ -4220,11 +4220,11 @@ impl StudioApp {
                 ui.label(egui::RichText::new(tr!("Jeu actuel (facultatif)", "Current game (optional)")).strong());
                 ui.label(tr!(
                     "Si PlanetSide 2 est installé sur ce PC, indique aussi son dossier : le décor \
-                     prendra ses cartes d'aujourd'hui (bases refaites, Oshur…), ses textures et le \
-                     nouveau ciel d'Esamir. Rien n'y est modifié.",
+                     prendra ses cartes d'aujourd'hui (bases refaites, Oshur…), ses textures et les \
+                     nouveaux ciels d'Amerish, d'Esamir et d'Hossin. Rien n'y est modifié.",
                     "If PlanetSide 2 is installed on this PC, set its folder too: the scenery will use \
-                     today's maps (rebuilt bases, Oshur…), its textures and the new Esamir sky. \
-                     Nothing in it is modified."
+                     today's maps (rebuilt bases, Oshur…), its textures and the new skies of Amerish, \
+                     Esamir and Hossin. Nothing in it is modified."
                 ));
                 ui.horizontal(|ui| {
                     if ui.button(tr!("📁 Parcourir…", "📁 Browse…")).clicked() {

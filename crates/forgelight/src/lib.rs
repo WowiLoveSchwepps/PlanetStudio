@@ -29,53 +29,6 @@ use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicUsize;
 
-/// Feuillage dont la texture de couleur ne correspond pas à la géométrie : le jeu reprend celle
-/// d'un autre arbre (ici les branches enneigées d'Esamir, dont l'alpha dessine des plaques
-/// blanches), alors que la forme des feuilles est dans le canal B du `_S` et leur couleur dans
-/// les teintes de l'acteur. On compose une texture de couleur à partir du `_S` : alpha = B,
-/// couleur = teinte sombre → claire selon A, ombrée par G.
-pub struct MaskedFoliage {
-    /// `_S` du feuillage
-    pub spec: &'static str,
-    /// nom donné à la texture composée (absente des archives du jeu)
-    pub color: &'static str,
-    /// teintes de l'acteur (`TintAliases` du `.adr`), en sRGB
-    pub dark: [f32; 3],
-    pub light: [f32; 3],
-}
-
-pub const MASKED_FOLIAGE: &[MaskedFoliage] = &[MaskedFoliage {
-    spec: "Common_Props_Biolab_Flora_TallTree_Leaves_S.dds",
-    color: "Common_Props_Biolab_Flora_TallTree_Leaves_C.dds",
-    dark: [0.384, 0.216, 0.400],
-    light: [0.539, 0.494, 0.0],
-}];
-
-/// Texture de couleur composée d'un [`MaskedFoliage`] à partir de son `_S` décodé.
-pub fn compose_masked_foliage(f: &MaskedFoliage, spec: &dds::Image) -> dds::Image {
-    let mips = spec
-        .mips
-        .iter()
-        .map(|m| {
-            let mut out = vec![0u8; m.len()];
-            for (o, p) in out.chunks_exact_mut(4).zip(m.chunks_exact(4)) {
-                let (g, b, a) = (p[1] as f32 / 255.0, p[2], p[3] as f32 / 255.0);
-                // les reflets clairs du `_S` prennent la teinte claire, le reste la sombre
-                let t = ((a - 0.7) / 0.25).clamp(0.0, 1.0) * 0.7;
-                // G vaut ~0,5 au milieu des feuilles : ombrage autour de 1
-                let shade = (g / 0.5).clamp(0.0, 1.6);
-                for k in 0..3 {
-                    let c = (f.dark[k] + (f.light[k] - f.dark[k]) * t) * shade;
-                    o[k] = (c.clamp(0.0, 1.0) * 255.0).round() as u8;
-                }
-                o[3] = b;
-            }
-            out
-        })
-        .collect();
-    dds::Image::rgba(spec.width, spec.height, mips)
-}
-
 /// Accès haut niveau aux données du jeu.
 pub struct GameData {
     pub root: PathBuf,
@@ -210,10 +163,6 @@ impl GameData {
                     }
                 }
             }
-            let spec = mesh.specular.as_deref().unwrap_or("");
-            if let Some(f) = MASKED_FOLIAGE.iter().find(|f| f.spec.eq_ignore_ascii_case(spec)) {
-                mesh.diffuse = Some(f.color.to_string());
-            }
         }
         Ok(model)
     }
@@ -241,9 +190,6 @@ impl GameData {
 
     /// Décode une texture `.dds` ou `.tga` en RGBA8.
     pub fn load_texture(&self, name: &str) -> Result<dds::Image> {
-        if let Some(f) = MASKED_FOLIAGE.iter().find(|f| f.color.eq_ignore_ascii_case(name)) {
-            return Ok(compose_masked_foliage(f, &self.load_texture(f.spec)?));
-        }
         let data = self.read(name)?;
         if name.to_ascii_lowercase().ends_with(".tga") {
             tga::decode(&data).with_context(|| format!("texture {name}"))
@@ -257,7 +203,7 @@ impl GameData {
     /// ne lit pas les pixels.
     pub fn load_texture_gpu(&self, name: &str) -> Result<dds::Image> {
         let lower = name.to_ascii_lowercase();
-        if !lower.ends_with(".dds") || MASKED_FOLIAGE.iter().any(|f| f.color.eq_ignore_ascii_case(name)) {
+        if !lower.ends_with(".dds") {
             return self.load_texture(name);
         }
         // (une texture récente illisible, d'un format inconnu, laisse la place à l'ancienne)
