@@ -88,7 +88,7 @@ impl TerrainQuality {
         match self {
             Self::Low => tr!("Basse (détail jusqu'à 60 m)", "Low (detail up to 60 m)"),
             Self::Medium => tr!("Moyenne (110 m)", "Medium (110 m)"),
-            Self::High => tr!("Haute (200 m)", "High (200 m)"),
+            Self::High => tr!("Haute (240 m, comme le jeu)", "High (240 m, like the game)"),
             Self::Ultra => "Ultra (350 m)",
         }
     }
@@ -98,7 +98,7 @@ impl TerrainQuality {
         match self {
             Self::Low => 60.0,
             Self::Medium => 110.0,
-            Self::High => 200.0,
+            Self::High => 240.0,
             Self::Ultra => 350.0,
         }
     }

@@ -1732,6 +1732,9 @@ fn shade(i: VOut) -> vec4<f32> {
         if ((edges & 2u) != 0u) { fade *= smoothstep(0.0, e, 1.0 - i.uv.y); }
         if ((edges & 4u) != 0u) { fade *= smoothstep(0.0, e, i.uv.x); }
         if ((edges & 8u) != 0u) { fade *= smoothstep(0.0, e, 1.0 - i.uv.x); }
+        // les textures du sol se lisent à la position dans la carte, comme dans le jeu : `i.wpos`
+        // part du centre du décor, et leurs motifs (blocs de roche, fissures) glissaient avec lui
+        let at = i.wpos + g.cloud_so.xyz;
         if (mat.extra2.y > 0.5) {
         // mélange au pixel près, comme le shader `Terrain5LayerLod` du jeu (carte de 1 m par
         // pixel) : l'écosystème de fond de la tuile, puis ceux de R, V, B, A peints l'un sur
@@ -1767,8 +1770,8 @@ fn shade(i: VOut) -> vec4<f32> {
         let gs = exp2(bias);
         let gx = dpdx(i.wpos) * gs;
         let gy = dpdy(i.wpos) * gs;
-        let p1 = eco_plane(a1, select(-1.0, 1.0, n[a1] > 0.0), i.wpos, gx, gy);
-        let p2 = eco_plane(a2, select(-1.0, 1.0, n[a2] > 0.0), i.wpos, gx, gy);
+        let p1 = eco_plane(a1, select(-1.0, 1.0, n[a1] > 0.0), at, gx, gy);
+        let p2 = eco_plane(a2, select(-1.0, 1.0, n[a2] > 0.0), at, gx, gy);
         var col = vec3<f32>(0.5);
         var spc = TERRAIN_FAR_SPEC;
         var dn = vec3<f32>(0.0);
@@ -1833,10 +1836,10 @@ fn shade(i: VOut) -> vec4<f32> {
         }
         } else {
         let ds = max(mat.detail.xy, vec2<f32>(0.1));
-        let gd = textureSampleBias(t_spec, s_tex, i.wpos.xz / ds.x, bias);
-        let rx = textureSampleBias(t_camo, s_tex, i.wpos.zy / ds.y, bias);
-        let ry = textureSampleBias(t_camo, s_tex, i.wpos.xz / ds.y, bias);
-        let rz = textureSampleBias(t_camo, s_tex, i.wpos.xy / ds.y, bias);
+        let gd = textureSampleBias(t_spec, s_tex, at.xz / ds.x, bias);
+        let rx = textureSampleBias(t_camo, s_tex, at.zy / ds.y, bias);
+        let ry = textureSampleBias(t_camo, s_tex, at.xz / ds.y, bias);
+        let rz = textureSampleBias(t_camo, s_tex, at.xy / ds.y, bias);
         var w = pow(abs(n0), vec3<f32>(4.0));
         w = w / max(w.x + w.y + w.z, 1e-4);
         let gk = mat.detail.z;
@@ -2229,7 +2232,8 @@ const DECOR_SHADOW_BACK: f32 = 4000.0;
 const SKY_SHADER: &str = r#"
 struct SkyU {
     inv_view_proj: mat4x4<f32>,
-    // caméra dans le repère du jeu (m) ; w : 1 s'il y a des nuages
+    // caméra dans le repère du jeu (m) ; w : 1 s'il y a des nuages, plus la part dans laquelle ils
+    // couvrent le ciel (`Clouds::cover`)
     eye: vec4<f32>,
     // nuages : poids des cumulus R, G, B et du stratus A (`TextureDensityWeights`)
     cloud_w: vec4<f32>,
@@ -2392,7 +2396,14 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     // astre sous l'horizon (nuit d'Esamir : -10°) : il n'éclaire plus les nuages, sinon le terme
     // des stratus (10 × s² × soleil) peint tout le ciel de leur couleur (vert la nuit), ce que le
     // jeu ne montre pas ; fondu sur ±2° autour de l'horizon
-    let sun = g.sun.rgb * gcol * clamp((l.y + 0.035) / 0.07, 0.0, 1.0);
+    // le matin d'Esamir en 2026, ils prennent aussi le gain du soleil des surfaces, qui s'efface
+    // (au carré) quand la grande couche de cumulus (R) recouvre le ciel : mesuré sur dix-sept
+    // captures (il aide à 9 h, R = 0,05, et rend le ciel trop clair à 13 h, R = 0,9), pas lu dans
+    // les shaders
+    let clear = clamp(1.0 - u.cloud_w.r, 0.0, 1.0);
+    let share = clamp(u.eye.w - 1.0, 0.0, 1.0) * clear * clear;
+    let gain = mix(1.0, max(g.sun.w, 1.0), share);
+    let sun = g.sun.rgb * gain * gcol * clamp((l.y + 0.035) / 0.07, 0.0, 1.0);
     // (unités du studio : celles de l'image du jeu × point blanc / 12)
     let wp = 12.0 * g.skyp.y;
     // `lit` dépasse 1 dans les cumulus épais : le mélange du jeu (non borné) sort alors de
@@ -2421,9 +2432,9 @@ fn sky_light(d: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
     }
     if (u.eye.w > 0.5) {
         // ajoutés au ciel déjà embrumé, à la couleur de la brume pour la plus grande part (voir
-        // plus haut)
+        // plus haut) ; sur l'Esamir de 2026, le matin, ils le couvrent (`live_cloud_cover`)
         let n = clouds(d);
-        c = c + mix(n.rgb, air * n.a, tint) * g.quality.y;
+        c = c * (1.0 - n.a * clamp(u.eye.w - 1.0, 0.0, 1.0)) + mix(n.rgb, air * n.a, tint) * g.quality.y;
     }
     return c;
 }
@@ -7394,7 +7405,7 @@ impl Renderer {
                 cloud_light: [0.0, l.x, l.y, l.z],
             };
             if let Some(c) = c {
-                su.eye[3] = 1.0;
+                su.eye[3] = 1.0 + c.cover;
                 su.cloud_w = [c.weights[0] * cumulus, c.weights[1] * cumulus, c.weights[2] * cumulus, c.weights[3] * stratus];
                 su.cloud_color = [c.color[0] * light, c.color[1] * light, c.color[2] * light, c.contrast];
                 su.cloud_tiling = [c.tiling[0], c.tiling[1], c.scroll[0], c.scroll[1]];

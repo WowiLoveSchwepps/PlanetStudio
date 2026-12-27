@@ -286,6 +286,9 @@ pub struct Clouds {
     /// opacité de l'ombre des nuages sur le sol (`ShadowAlpha`, qui devient
     /// `g_cloudShadowAlphaPower` dans le shader `globalLight` du jeu ; 1 par défaut, comme lui)
     pub shadow_alpha: f32,
+    /// part (0 à 1) dans laquelle les nuages couvrent le ciel au lieu de s'y ajouter
+    /// ([`live_cloud_cover`])
+    pub cover: f32,
 }
 
 /// Sommet d'un maillage du ciel : position (m, autour de la caméra), normale, UV.
@@ -930,9 +933,22 @@ pub fn satellites_at(xml: &str, hour: f32) -> Vec<Satellite> {
     out
 }
 
+/// Poids des trois cumulus (R, G, B) dans la densité des nuages. En 2019, le shader `CloudBlend`
+/// du jeu les additionne tels quels. Celui de 2026 (`live`) superpose les couches : G recouvre B à
+/// hauteur de son poids, puis R recouvre le tout. La densité reste une somme pondérée, avec
+/// d'autres poids : à 13 h sur Esamir (R 0,9, G 0,5), G ne compte plus que pour 0,05. Additionnés,
+/// ils épaississaient les nuages de midi et leur ombre au sol. Le stratus (A) ne change pas.
+fn layer_weights([r, g, b, stratus]: [f32; 4], live: bool) -> [f32; 4] {
+    if !live {
+        return [r, g, b, stratus].map(|v| v.max(0.0));
+    }
+    let (r, g) = (r.clamp(0.0, 1.0), g.clamp(0.0, 1.0));
+    [r, (1.0 - r) * g, (1.0 - r) * (1.0 - g) * b.max(0.0), stratus.max(0.0)]
+}
+
 /// Couche de nuages de la section `<Clouds>` à une heure donnée (`None` sans texture ou sans
-/// nuage à cette heure).
-pub fn clouds_at(xml: &str, hour: f32) -> Option<Clouds> {
+/// nuage à cette heure). `live` : mélange des couches du jeu actuel (voir [`layer_weights`]).
+pub fn clouds_at(xml: &str, hour: f32, live: bool) -> Option<Clouds> {
     let c = section(xml, "Clouds");
     let texture = tags(c, "DensityTexture").first().and_then(|t| attr(t, "File"))?.to_string();
     let w = interp(&keyed(c, "TextureDensityWeights", &["R-Cumulus1", "G-Cumulus2", "B-Cumulus3", "A-Stratus"]), hour)?;
@@ -944,7 +960,7 @@ pub fn clouds_at(xml: &str, hour: f32) -> Option<Clouds> {
     let scroll = interp(&keyed(c, "CumulusScroll", &["U", "V"]), hour).unwrap_or(vec![0.0, 0.0]);
     Some(Clouds {
         texture,
-        weights: [w[0], w[1], w[2], w[3]].map(|v| v.max(0.0)),
+        weights: layer_weights([w[0], w[1], w[2], w[3]], live),
         color: [col[0], col[1], col[2]].map(|v| v / 255.0),
         contrast: one("CumulusContrast", "Power", 2.5).clamp(0.1, 9.9),
         anim: [one("CumulusAnimationTiling", "Frequency", 1.0), one("CumulusAnimationSpeed", "Speed", 0.0), one("Animation", "Intensity", 0.0)],
@@ -952,6 +968,7 @@ pub fn clouds_at(xml: &str, hour: f32) -> Option<Clouds> {
         tiling: [one("CumulusTiling", "Frequency", 3.0), one("StratusTiling", "Frequency", 1.0)],
         scroll: [scroll[0], scroll[1]],
         shadow_alpha: one("ShadowAlpha", "Value", 1.0).max(0.0),
+        cover: 0.0,
     })
 }
 
@@ -1041,9 +1058,22 @@ const LIVE_ESAMIR_AMBIENT_EV: f32 = 1.0;
 const LIVE_ESAMIR_MORNING_SUN: f32 = 0.85;
 
 /// Part du réglage du matin sur Esamir : entière sur les heures mesurées (et dès 8 h, où le dôme
-/// de midi commence), nulle dès 17 h ; entre les deux, un fondu que rien ne mesure.
+/// de midi commence, à 13 h 30, dernière capture ; heures estimées d'après le soleil), nulle dès
+/// 17 h ; entre les deux, un fondu que rien ne mesure.
 fn esamir_morning(hour: f32) -> f32 {
-    ((hour - 5.0) / 3.0).min((17.0 - hour) / 4.5).clamp(0.0, 1.0)
+    ((hour - 5.0) / 3.0).min((17.0 - hour) / 3.5).clamp(0.0, 1.0)
+}
+
+/// Part dans laquelle les nuages couvrent le ciel, au lieu de s'y ajouter : sur Esamir en 2026, aux
+/// heures du réglage du matin. Leur densité y culmine à 13 h ; ajoutés, ils rendaient le ciel de
+/// quatre captures autour du lac 1,37 à 1,48 fois trop clair, contre 1,12 à 1,21 ainsi, avec le
+/// réglage du matin entier jusqu'à 13 h 30. Ils prennent alors aussi une part du gain du soleil des
+/// surfaces, qui s'efface quand la grande couche de cumulus recouvre le ciel (voir le shader).
+/// Ailleurs ils s'ajoutent : l'aube d'Indar y perd ses nuages, le soir d'Esamir est moins juste. Les
+/// shaders du jeu n'expliquent pas cette différence. Essayé sans succès : les atténuer par la brume,
+/// ou diviser leur part de brume par le point blanc (ce que le shader `Cloud` semble faire).
+fn live_cloud_cover(live_esamir: bool, morning: f32) -> f32 {
+    if live_esamir { morning.clamp(0.0, 1.0) } else { 0.0 }
 }
 
 /// Force de l'aurore, calée de jour sur les mêmes captures, où elle reste visible mais pâle.
@@ -1099,7 +1129,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     } else {
         satellites_at(&format!("<Satellites>{}\n{own}</Satellites>", section(&extra, "Satellites")), hour)
     };
-    let clouds = clouds_at(&extra, hour);
+    let clouds = clouds_at(&extra, hour, game.recent().is_some());
     let mut meshes: Vec<SkyMesh> = Vec::new();
     for f in mesh_files(&xml) {
         match load_sky_meshes(game, &f) {
@@ -1151,6 +1181,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
     }
     if let Some(c) = &mut clouds {
         c.color = c.color.map(|v| v * k);
+        c.cover = live_cloud_cover(live_esamir, morning);
     }
     let [evening_ev, morning_ev] = LIVE_ESAMIR_DOME_EV;
     let live_ev = if live_esamir { evening_ev + (morning_ev - evening_ev) * morning } else { 0.0 };
@@ -1515,13 +1546,21 @@ mod tests {
 
     #[test]
     fn esamir_morning_covers_the_measured_hours() {
-        for h in [8.0, 9.15, 12.5] {
+        for h in [8.0, 9.15, 12.5, 13.5] {
             assert_eq!(esamir_morning(h), 1.0);
         }
         for h in [0.0, 5.0, 17.0, 17.5, 23.0] {
             assert_eq!(esamir_morning(h), 0.0);
         }
-        assert!((esamir_morning(14.75) - 0.5).abs() < 1e-5);
+        assert!((esamir_morning(15.25) - 0.5).abs() < 1e-5);
+    }
+
+    /// Les nuages ne couvrent le ciel que sur l'Esamir de 2026, le matin.
+    #[test]
+    fn clouds_cover_only_the_live_esamir_morning() {
+        assert_eq!(live_cloud_cover(true, esamir_morning(12.0)), 1.0);
+        assert_eq!(live_cloud_cover(true, esamir_morning(17.5)), 0.0);
+        assert_eq!(live_cloud_cover(false, 1.0), 0.0);
     }
 
     #[test]
@@ -1611,8 +1650,13 @@ mod tests {
             <TextureDensityWeights Time="0:00" R-Cumulus1="0.0" G-Cumulus2="0.0" B-Cumulus3="0.85" A-Stratus="0.0" />
             <TextureDensityWeights Time="12:00" R-Cumulus1="0.1" G-Cumulus2="0.2" B-Cumulus3="0.0" A-Stratus="0.1" />
             <CumulusContrast Time="12:00" Power="2.0" /><Color Time="12:00" R="255" G="0" B="0" /></Clouds></Sky>"#;
-        let c = clouds_at(xml, 12.0).unwrap();
+        let c = clouds_at(xml, 12.0, false).unwrap();
         assert_eq!(c.weights, [0.1, 0.2, 0.0, 0.1]);
+        // jeu actuel : les couches se recouvrent au lieu de s'additionner
+        let near = |a: [f32; 4], b: [f32; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-5);
+        assert!(near(clouds_at(xml, 12.0, true).unwrap().weights, [0.1, 0.18, 0.0, 0.1]));
+        assert!(near(layer_weights([0.9, 0.5, 0.2, 0.5], true), [0.9, 0.05, 0.01, 0.5]));
+        assert!(near(layer_weights([0.0, 0.0, 0.85, 0.6], true), [0.0, 0.0, 0.85, 0.6]));
         assert_eq!((c.contrast, c.color), (2.0, [1.0, 0.0, 0.0]));
         assert_eq!((c.anim, c.silver), ([1.0, 0.0, 0.0], [1.0, 1.0]));
         // sans `ShadowAlpha` : 1, la valeur par défaut du shader du jeu
@@ -1622,9 +1666,9 @@ mod tests {
             "</Clouds>",
             r#"<ShadowAlpha Time="0:00" Value="0" /><ShadowAlpha Time="2:00" Value="0" /><ShadowAlpha Time="3:00" Value=".35" /><ShadowAlpha Time="21:00" Value="1" /></Clouds>"#,
         );
-        assert_eq!(clouds_at(&esamir, 1.0).unwrap().shadow_alpha, 0.0);
-        assert_eq!(clouds_at(&esamir, 21.0).unwrap().shadow_alpha, 1.0);
-        assert_eq!(clouds_at("<Sky/>", 12.0), None);
+        assert_eq!(clouds_at(&esamir, 1.0, true).unwrap().shadow_alpha, 0.0);
+        assert_eq!(clouds_at(&esamir, 21.0, true).unwrap().shadow_alpha, 1.0);
+        assert_eq!(clouds_at("<Sky/>", 12.0, true), None);
     }
 
     #[test]
