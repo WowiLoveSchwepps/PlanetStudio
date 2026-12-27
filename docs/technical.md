@@ -122,7 +122,7 @@ cargo run --release -p flcli -- fbx Dancing.fbx
 ```
 crates/forgelight   library that reads the game's formats
   pack.rs           .pack2 archives (CRC64 index, zlib)
-  namelist.rs       file name reconstruction (and guessed names of unreferenced actors)
+  namelist.rs       file name reconstruction (cited, stored inside sounds and effects, built, guessed)
   dme.rs            DMOD v4 models and DMAT materials (index size: the high bit is a flag)
   materials.rs      materials_3.xml (vertex layouts)
   model.rs          vertex, weight and bone decoding

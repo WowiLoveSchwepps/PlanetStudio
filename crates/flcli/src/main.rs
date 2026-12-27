@@ -1035,7 +1035,7 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Signature des effets DX11 du jeu : assets sans nom dans la namelist, qui portent le nom de
+/// Signature des effets DX11 du jeu (`.dx11efb`, nommés d'après leur contenu) : ils portent le nom de
 /// l'effet (chaîne terminée par un zéro) à l'octet 0x78, puis ses shaders compilés, chacun un
 /// conteneur `DXBC` dont la taille totale est à l'octet 24.
 ///
@@ -1125,7 +1125,8 @@ fn extract_shaders(gd: &GameData, dir: &std::path::Path, filter: &str) -> Result
     let mut hashes: Vec<_> = gd.index.entries.keys().copied().collect();
     hashes.sort_unstable();
     for h in hashes {
-        if gd.index.names.contains_key(&h) {
+        // les effets sont sans nom ou en `.dx11efb` : inutile de lire les autres assets nommés
+        if gd.index.names.get(&h).is_some_and(|n| !n.to_ascii_lowercase().ends_with(".dx11efb")) {
             continue;
         }
         let Ok(data) = gd.index.read_entry(&gd.index.entries[&h]) else { continue };

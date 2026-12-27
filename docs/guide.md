@@ -754,8 +754,8 @@ VR, the tutorial and `quickload`.
 On first launch, PlanetStudio asks for the folder of the 2019 version of PlanetSide 2 (**Browse…**
 button). It never searches your disk for the game on its own. The path is saved in
 `%APPDATA%/PlanetStudio/config.json` and can be changed from **File > Change game folder…**.
-PlanetStudio then indexes the file names once (about 77,000 names) and caches them in
-`%APPDATA%/PlanetStudio/namelist.txt`.
+PlanetStudio then indexes the file names once (about 158,000 names for 170,000 files) and caches them
+in `%APPDATA%/PlanetStudio`, in the `namelist*.txt` files.
 
 The interface is available in English and French. On first launch, it follows the language of
 Windows (French for a French Windows, English otherwise); change it any time from the

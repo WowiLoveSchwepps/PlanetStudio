@@ -60,6 +60,18 @@ impl Sound {
     }
 }
 
+/// Nom du premier son d'une banque : celui de son fichier, sans l'extension. La table des noms suit
+/// les en-têtes des sons : la place de chaque nom (u32), puis les noms, terminés par un zéro.
+pub fn name(b: &[u8]) -> Option<String> {
+    let version = u32_at(b, 4).ok()?;
+    let (headers, size) = (u32_at(b, 12).ok()? as usize, u32_at(b, 16).ok()? as usize);
+    let base = if version == 0 { 64 } else { 60 };
+    let table = b.get(base + headers..)?.get(..size)?;
+    let name = table.get(u32_at(table, 0).ok()? as usize..)?;
+    let name = std::str::from_utf8(name.split(|&c| c == 0).next()?).ok()?;
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// Décode le premier son d'une banque.
 pub fn decode(b: &[u8]) -> Result<Sound> {
     ensure!(b.starts_with(b"FSB5"), "pas une banque FSB5");
@@ -183,6 +195,17 @@ mod tests {
         assert_eq!((s.rate, s.channels, s.samples.len()), (48_000, 1, 60));
         // 7 : +7/8 +7/4 +7/2 +7 = 0+1+3+7 ; puis pas n° 8 (16) : -(2+4+8+16)
         assert_eq!(&s.samples[..3], &[1000, 1011, 981]);
+    }
+
+    #[test]
+    fn internal_name() {
+        let mut b = bank(PCM16, 0, &[], b"\x04\0\0\0WPN_Test_01\0\0\0");
+        // sans table de noms
+        assert_eq!(name(&b), None);
+        b[16..20].copy_from_slice(&18u32.to_le_bytes());
+        assert_eq!(name(&b).as_deref(), Some("WPN_Test_01"));
+        assert_eq!(name(&b[..70]), None);
+        assert_eq!(name(b"FSB5"), None);
     }
 
     #[test]

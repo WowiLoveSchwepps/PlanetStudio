@@ -1779,6 +1779,8 @@ impl StudioApp {
                     self.adr_names = gd.index.names_with_ext("adr");
                     self.dme_names = gd.index.names_with_ext("dme");
                     self.mrn_names = gd.index.names_with_ext("mrn");
+                    // doublons 64 bits (`RifleX64.mrn`) : une autre version de Morpheme, pas lue
+                    self.mrn_names.retain(|n| !n.to_ascii_lowercase().ends_with("x64.mrn"));
                     self.camo_catalog = camo::catalog(&gd);
                     self.decal_catalog = decal::catalog(&gd);
                     self.load_impacts(&gd);

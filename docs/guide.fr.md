@@ -779,8 +779,8 @@ et `quickload`.
 Au premier lancement, PlanetStudio demande le dossier de la version 2019 de PlanetSide 2 (bouton
 **Parcourir…**). Il ne cherche jamais le jeu tout seul sur le disque. Le chemin est retenu dans
 `%APPDATA%/PlanetStudio/config.json` et se change dans **Fichier > Changer de dossier de jeu…**.
-PlanetStudio indexe ensuite les noms de fichiers une seule fois (environ 77 000 noms), puis les garde
-en cache dans `%APPDATA%/PlanetStudio/namelist.txt`.
+PlanetStudio indexe ensuite les noms de fichiers une seule fois (environ 158 000 noms pour 170 000
+fichiers), puis les garde en cache dans `%APPDATA%/PlanetStudio`, dans les fichiers `namelist*.txt`.
 
 L'interface existe en français et en anglais. Au premier lancement, elle suit la langue de Windows ;
 elle se change dans le menu **🌐 Langue / Language** (choix retenu dans `config.json`).
