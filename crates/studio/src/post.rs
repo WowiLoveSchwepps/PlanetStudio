@@ -821,7 +821,11 @@ fn fs_resolve(@builtin(position) fc: vec4<f32>) -> Resolved {
     var amb = vec4<f32>(0.0);
     var wsum = 0.0;
     for (var s = 0; s < n; s++) {
-        let c = textureLoad(t_ms, p, s).rgb;
+        // borné : la déformation du décor vu à travers un bouclier (`screen_shift`) retire l'image
+        // moyenne du pixel à chaque échantillon ; au bord d'une silhouette devant le soleil, un
+        // échantillon sombre tombait sous −1, son poids divisait par zéro et le bloom étalait ce
+        // pixel invalide en un grand carré noir
+        let c = clamp(textureLoad(t_ms, p, s).rgb, vec3<f32>(0.0), vec3<f32>(6.0e4));
         let w = 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
         sum += c * w;
         amb += textureLoad(t_ms_amb, p, s) * w;
@@ -1116,6 +1120,15 @@ fn sun_flare(fc: vec2<f32>) -> vec3<f32> {
 
 const FLARE_TAPS: i32 = 32;
 
+// Vignettage du jeu (`g_enableVignette` de son `tonemap.fx`, 2019 comme 2026) : la lumière perd
+// jusqu'aux trois quarts dans les coins, avant la courbe des tons. Le shader croise les axes (la
+// hauteur est pesée par la largeur de l'image, et l'inverse) : le haut et le bas s'assombrissent
+// donc bien plus que les côtés, ce que montrent les captures. `uv` : sur l'image entière.
+fn game_vignette(uv: vec2<f32>, size: vec2<f32>, strength: f32) -> f32 {
+    let p = (uv * 2.0 - 1.0) * size.yx;
+    return 1.0 - 0.75 * strength * min(dot(p, p) / dot(size, size), 1.0);
+}
+
 @fragment
 fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = fc.xy / pu.size.xy;
@@ -1154,7 +1167,7 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         // comme le jeu : lumière divisée par le point blanc de l'heure (`game.z` : la ramène aux
         // unités du jeu, puis la divise), sa courbe, puis la table d'étalonnage de l'heure, sur
         // l'image encodée sRGB
-        c = game_tonemap(c * pu.game.z);
+        c = game_tonemap(c * pu.game.z * game_vignette((fc.xy + pu.frame.xy) / pu.frame.zw, pu.frame.zw, pu.grade2.w));
         if (pu.game.w > 0.5) {
             let s = to_srgb(c);
             c = from_srgb(mix(lut_read(s, 0.0), lut_read(s, 1.0), pu.game.y));
@@ -1173,7 +1186,8 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let aspect = pu.frame.z / max(pu.frame.w, 1.0);
     let d = (full / pu.frame.zw - 0.5) * vec2<f32>(aspect, 1.0);
     let r = length(d) / length(vec2<f32>(aspect, 1.0) * 0.5);
-    c = c * (1.0 - pu.grade2.w * 0.85 * smoothstep(0.3, 1.15, r));
+    // (celui du jeu, avec sa courbe, est déjà passé : voir `game_vignette`)
+    if (pu.game.x < 0.5) { c = c * (1.0 - pu.grade2.w * 0.85 * smoothstep(0.3, 1.15, r)); }
 
     // grain : un tirage par pixel de l'image exportée, plus présent dans les tons moyens
     if (pu.grade3.x > 0.0) {
@@ -1324,12 +1338,12 @@ impl PostFx {
     /// Rendu « jeu » : le rendu des tons et l'étalonnage du jeu à l'heure du ciel de la carte
     /// (`game_grading`), à utiliser avec le ciel, le brouillard et le voile de la carte. Le
     /// contraste, la saturation et la teinte restent neutres : ils compensaient le Reinhard qui
-    /// tenait lieu de la courbe du jeu avant qu'on la lise dans son shader. Les +0,5 IL viennent
+    /// tenait lieu de la courbe du jeu avant qu'on la lise dans son shader. Les +0,8 IL viennent
     /// de captures d'Indar du serveur live : l'échelle entre la lumière du studio et celle du jeu
-    /// n'est pas encore connue pour toutes les sources (ciel, lampes). Pas de vignettage ni de
-    /// grain, absents du jeu.
+    /// n'est pas encore connue pour toutes les sources (ciel, lampes). Le vignettage est
+    /// celui du jeu (`game_vignette`) ; pas de grain, absent du jeu.
     pub fn game() -> Self {
-        Self { exposure: 0.5, game_grading: true, ..Self::default() }
+        Self { exposure: 0.8, game_grading: true, vignette: 1.0, ..Self::default() }
     }
 
     /// Multiplicateurs de la balance des blancs (luminosité conservée).

@@ -277,7 +277,13 @@ fn fog_parts(dir: vec3<f32>, dist0: f32) -> FogParts {
     // densité
     let dist = min(dist0, g.fog2.x);
     let od = g.fog.y * dist * fog_mean(dir, dist);
-    return FogParts(phase * g.sun.rgb * lum, probe * lum, max(1.0 - exp(-od), 0.0), od, dist);
+    // Le soleil de la brume est celui des surfaces, gain compris (`g.sun.w`, voir `sun_gain` dans
+    // sky.rs) ; la lumière du ciel y est réduite d'autant plus. Sans cela, la brume restait claire à
+    // l'ombre et les rayons du soleil s'y perdaient. Calé sur l'ombre de deux ponts d'Indar (5,6 h
+    // et 6 h) : la meilleure part du ciel y est de 0,2, soit 1 / 2,3². Là où le gain vaut 1 (lune,
+    // autres cartes), rien ne change.
+    let gain = max(g.sun.w, 1.0);
+    return FogParts(phase * g.sun.rgb * gain * lum, probe * lum / (gain * gain), max(1.0 - exp(-od), 0.0), od, dist);
 }
 
 // densité moyenne du rayon jusqu'à `dist`, relativement au plancher (plus dense en dessous)
@@ -300,25 +306,29 @@ fn fog_terms(dir: vec3<f32>, dist: f32) -> vec4<f32> {
 
 // Part du brouillard éclairée par le soleil (variante ombrée du shader `fog` du jeu) : le rayon
 // est parcouru à travers les cartes d'ombre du décor, la densité de chaque pas comptée éclairée ou
-// non ; hors de ces cartes, tout est éclairé. Pas serrés près de l'œil (t = L·s²), où les rais se
-// voient. Le soleil diffusé est multiplié par (1 − e^(−épaisseur éclairée)) / (1 − e^(−totale)).
+// non ; hors de ces cartes, tout est éclairé. Pas un peu plus serrés près de l'œil
+// (t = L·s·(1 + s) / 2). Le jeu fait 24 pas réguliers puis floute sa carte de brume en étoile autour
+// du soleil (`fogblur`) ; ici, sans carte à flouter, les quatre pixels d'un bloc de 2 × 2 se
+// partagent les départs, puis prennent leur moyenne (dérivées d'écran). Le soleil diffusé est multiplié par (1 − e^(−épaisseur éclairée)) / (1 − e^(−totale)).
 fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
     if (g.shadow.x < 0.5 || g.screen.z <= 0.0 || od < 0.005) { return 1.0; }
     let len = min(dist, g.screen.w);
     if (len <= 0.0) { return 1.0; }
-    let n = 24;
-    // décalage des pas : bruit de gradient entrelacé sur le pixel de l'écran
+    let n = i32(g.vol.w * 1.5);
+    // décalage des pas : bruit de gradient entrelacé sur le bloc de 2 × 2, plus un quart de pas par pixel
     let clip = g.view_proj * vec4<f32>(wpos, 1.0);
     let px = floor((clip.xy / max(clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + 0.5) * g.screen.xy);
-    let j = fract(52.982919 * fract(dot(px, vec2<f32>(0.06711056, 0.00583715))));
+    let block = floor(px * 0.5);
+    let q = px - block * 2.0;
+    let j = fract(52.982919 * fract(dot(block, vec2<f32>(0.06711056, 0.00583715))) + 0.25 * (q.x + 2.0 * q.y));
     var tot = 0.0;
     var shade = 0.0;
     for (var i = 0; i < n; i++) {
         let s = (f32(i) + j) / f32(n);
-        let t = len * s * s;
+        let t = len * s * (0.5 + 0.5 * s);
         let p = g.cam_pos.xyz + dir * t;
-        // densité × longueur du pas (dt = 2 L s / n)
-        let w = exp(min(-(p.y - g.fog.w) * g.fog.z, 20.0)) * (2.0 * len * s / f32(n));
+        // densité × longueur du pas (dt = L (1/2 + s) / n)
+        let w = exp(min(-(p.y - g.fog.w) * g.fog.z, 20.0)) * (len * (0.5 + s) / f32(n));
         tot += w;
         var v = decor_point(p);
         if (g.char_shadow.x > 0.5) { v = v * shadow_point(g.char_vp, 0, p, false); }
@@ -327,7 +337,10 @@ fn fog_sunlit(dir: vec3<f32>, dist: f32, od: f32, wpos: vec3<f32>) -> f32 {
     // part d'ombre mesurée, sur le bout de rayon parcouru
     let od_shade = min(g.fog.y * len * fog_mean(dir, len) * shade / max(tot, 1e-6), od);
     let lit = clamp((1.0 - exp(-(od - od_shade))) / max(1.0 - exp(-od), 1e-5), 0.0, 1.0);
-    return mix(1.0, lit, g.screen.z);
+    // moyenne du bloc
+    let row = lit + select(-0.5, 0.5, q.x < 0.5) * dpdxFine(lit);
+    let mean = row + select(-0.5, 0.5, q.y < 0.5) * dpdyFine(row);
+    return mix(1.0, clamp(mean, 0.0, 1.0), g.screen.z);
 }
 
 // brouillard sur une surface, puis fondu du décor dans le ciel (lui aussi dans le brouillard), là
@@ -2240,13 +2253,16 @@ fn cloud_bicubic(uv: vec2<f32>, lod: f32) -> vec4<f32> {
 // direction du regard × `g_color`) au soleil × `g_color`, le stratus prenant le soleil × 10 ×
 // sa densité². Opacité : densités × 4, plus faibles loin du soleil, effacées sous l'horizon.
 // Toutes les transitions (plafond rabattu, rongement, rayons, horizon) sont des courbes
-// cubiques x² (3 − 2x) dans le shader du jeu.
+// 6x⁵ − 15x⁴ + 10x³ dans le shader du jeu.
 //
 // Composition (états de la passe du jeu) : le dôme n'écrit que ses couleurs (`writeAlpha` 0,
 // masque RGB), puis les nuages se mélangent en `SrcBlend` = InvDestAlpha, `DestBlend` = One :
 // l'alpha de l'image étant nul, leur couleur (déjà multipliée par leur opacité) S'AJOUTE au
 // dôme, sans le masquer. Leur opacité ne sert qu'à cacher ce qui est dessiné ensuite derrière
-// eux (astres).
+// eux (astres). Le shader du jeu actuel (2026) lit la brume déjà dessinée (`fogMap`) : les nuages
+// passent après elle, sans qu'elle les efface, et prennent sa couleur dans la proportion
+// 1 000 × min(`Density`, 0,0008), soit 80 % sur Indar. En 2019 ils n'en savaient rien : à
+// l'aube, la brume les effaçait et le ciel restait nu.
 //
 // La lumière vient de la vraie direction du soleil ou de la lune, même sous l'horizon (la lune
 // d'Esamir est à −10° à minuit) ; l'éclairage du décor, lui, la garde au-dessus.
@@ -2258,11 +2274,6 @@ const LIGHTING_RADIUS: f32 = 2.5;
 const GODRAY_START: f32 = 0.2;
 const GODRAY_END: f32 = 0.8;
 const CLARITY: f32 = 1.0;
-
-// courbe des nuages du jeu (`Cloud.fxh`) : x² (3 − 2x)
-fn smooth3(x: f32) -> f32 {
-    return x * x * (3.0 - 2.0 * x);
-}
 
 fn cumulus_at(uv: vec2<f32>, lod: f32) -> f32 {
     return dot(textureSampleLevel(t_cloud, s_repeat, uv, lod).rgb, u.cloud_w.rgb);
@@ -2281,7 +2292,7 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     let vy = select(v.y, 1e-4, abs(v.y) < 1e-4);
     let pr = v.xz / vy;
     // plafond des cumulus, rabattu vers la caméra sous l'horizon
-    let hz = smooth3(clamp((v.y + 0.2) * 1.666667, 0.0, 1.0));
+    let hz = smooth5(clamp((v.y + 0.2) * 1.666667, 0.0, 1.0));
     let p = (pr * max(CUMULUS_HEIGHT - eye.y, 0.0) * hz + eye.xz) / CUMULUS_HEIGHT;
     let scroll = u.cloud_tiling.zw * t;
     // bruit 3D : ronge les cumulus. Le shader du jeu lit la tranche `g_animationShift` (0,6 par
@@ -2291,7 +2302,7 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     // des nuages scintillait.
     let nuv = vec3<f32>(p.x * u.cloud_anim.x + scroll.x, 0.6 + u.cloud_anim.y * t * 0.01, p.y * u.cloud_anim.x + scroll.y);
     let nz = textureSampleLevel(t_noise3, s_noise3, nuv, 0.0).r;
-    let erode = smooth3(clamp(2.0 * nz * u.cloud_anim.z * CLARITY, 0.0, 1.0));
+    let erode = smooth5(clamp(2.0 * nz * u.cloud_anim.z * CLARITY, 0.0, 1.0));
     let uv = p * u.cloud_tiling.x * 0.1 + scroll;
     let sz = vec2<f32>(textureDimensions(t_cloud));
     let gr = max(length(dpdx(uv) * sz), length(dpdy(uv) * sz));
@@ -2312,7 +2323,7 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     let m4 = m * m * m * m;
     let a = m4 + clamp(lit1 - m4, 0.0, 1.0);
     let gf = clamp((2.0 * dist - GODRAY_START) / (GODRAY_END - GODRAY_START), 0.0, 1.0);
-    let b = lit1 + a * (1.0 - smooth3(gf));
+    let b = lit1 + a * (1.0 - smooth5(gf));
     let c = u.cloud_color.w;
     let lit = pow(max(d0 * b * c * (10.0 - c) * 0.1, 0.0), c);
     // stratus, caché par les cumulus
@@ -2333,29 +2344,40 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     // l'intervalle. Avec l'astre coupé (couleur nulle), il devenait négatif et retirait du vert
     // au ciel : taches violet sombre passagères la nuit d'Esamir. Borné à 0.
     let col = min(max(mix(amb, sun, lit), vec3<f32>(0.0)) + s * s * sun * wp * 10.0, vec3<f32>(28.0 * g.skyp.y));
-    let alpha = clamp((s + d0) * (LIGHTING_RADIUS - dist) / LIGHTING_RADIUS * smooth3(clamp(v.y / HORIZON_FADE, 0.0, 1.0)) * 4.0, 0.0, 1.0);
+    let alpha = clamp((s + d0) * (LIGHTING_RADIUS - dist) / LIGHTING_RADIUS * smooth5(clamp(v.y / HORIZON_FADE, 0.0, 1.0)) * 4.0, 0.0, 1.0);
     return vec4<f32>(col * alpha, alpha);
+}
+
+// ciel complet dans une direction : dôme, rayons du soleil, brume, nuages (`frag` : pixel)
+fn sky_light(d: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
+    var c = sky_color(d);
+    // rayons du soleil jusqu'au bout de leur portée, comme sur le décor (sinon les trouées de
+    // ciel entre les feuilles restent nettes au milieu de l'air éclairé)
+    let far = g.cam_pos.xyz + d * 1.0e5;
+    c = sun_shafts(c, far, frag);
+    // le brouillard du jeu s'applique aussi au ciel (distance bornée par `FadeRange`)
+    var air = vec3<f32>(0.0);
+    var tint = 0.0;
+    if (g.fog.x > 0.5) {
+        let p = fog_parts(d, 1.0e6);
+        air = p.sun * fog_sunlit(d, p.dist, p.od, far) + p.sky;
+        c = mix(c, air * g.quality.y, p.f);
+        tint = min(g.fog.y, 0.0008) * 1000.0;
+    }
+    if (u.eye.w > 0.5) {
+        // ajoutés au ciel déjà embrumé, à la couleur de la brume pour la plus grande part (voir
+        // plus haut)
+        let n = clouds(d);
+        c = c + mix(n.rgb, air * n.a, tint) * g.quality.y;
+    }
+    return c;
 }
 
 @fragment
 fn fs_sky(i: SOut) -> @location(0) vec4<f32> {
     let w = u.inv_view_proj * vec4<f32>(i.ndc, 0.5, 1.0);
     let d = normalize(w.xyz / w.w - g.cam_pos.xyz);
-    var c = sky_color(d);
-    if (u.eye.w > 0.5) {
-        // ajoutés au dôme (voir plus haut)
-        c = c + clouds(d).rgb * g.quality.y;
-    }
-    // rayons du soleil jusqu'au bout de leur portée, comme sur le décor (sinon les trouées de
-    // ciel entre les feuilles restent nettes au milieu de l'air éclairé)
-    let far = g.cam_pos.xyz + d * 1.0e5;
-    c = sun_shafts(c, far, i.clip.xy);
-    // le brouillard du jeu s'applique aussi au ciel (distance bornée par `FadeRange`)
-    if (g.fog.x > 0.5) {
-        let p = fog_parts(d, 1.0e6);
-        c = mix(c, (p.sun * fog_sunlit(d, p.dist, p.od, far) + p.sky) * g.quality.y, p.f);
-    }
-    return vec4<f32>(c, 1.0);
+    return vec4<f32>(sky_light(d, i.clip.xy), 1.0);
 }
 
 // Astres : un carré dans la direction de l'astre, à l'infini (w = 0), toujours derrière la scène.
@@ -2394,9 +2416,35 @@ fn vs_sat(@builtin(vertex_index) vi: u32) -> AOut {
     o.dir = v;
     return o;
 }
+// Étoiles, planètes et nébuleuses, comme le shader `Satellite` du jeu : couleur brute de la texture ×
+// `Color` × 2^(moyenne de ses trois canaux × `Brightness` − 8), en unités de l'image. La
+// luminosité est un exposant : le bord éclairé d'une planète brille des dizaines de fois plus que
+// sa face sombre, qui disparaît le jour (il n'en reste qu'un mince croissant), et les étoiles
+// (12 la nuit, 2 à 6 h) s'éteignent dès l'aube. Le jeu les ajoute au ciel (`InvDestAlpha`, One)
+// là où les nuages ne les cachent pas ; l'opacité d'une planète ne cache que les astres plus
+// lointains : le ciel est redessiné par-dessus elle.
+const STAR_CAP: f32 = 6.0;
+// linéaire → sRGB : la texture est chargée en sRGB, le shader du jeu la lit brute
+fn sat_srgb(c: vec3<f32>) -> vec3<f32> {
+    let k = clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+    return select(k * 12.92, 1.055 * pow(max(k, vec3<f32>(1e-6)), vec3<f32>(1.0 / 2.4)) - 0.055, k > vec3<f32>(0.0031308));
+}
+fn star_or_planet(tex: vec4<f32>, d: vec3<f32>, frag: vec2<f32>) -> vec4<f32> {
+    let raw = sat_srgb(tex.rgb);
+    var c = raw * sat.color.rgb * exp2((raw.r + raw.g + raw.b) / 3.0 * sat.roll.w - 8.0);
+    // (au-delà, la courbe du jeu est déjà au blanc : borné pour ne pas gonfler le bloom)
+    c = c * min(1.0, STAR_CAP / max(max(c.r, max(c.g, c.b)), 1e-4)) * g.skyp.y * g.quality.y;
+    // (sous l'horizon, l'astre s'efface : le terrain lointain ne va pas jusqu'au bout du monde)
+    let a = tex.a * smoothstep(-0.10, -0.05, d.y);
+    var seen = a * (1.0 - fog_terms(d, 1.0e6).a);
+    if (u.eye.w > 0.5) { seen = seen * (1.0 - clouds(d).a); }
+    let hide = a * sat.roll.y;
+    return vec4<f32>(c * seen + sky_light(d, frag) * hide, hide);
+}
 @fragment
 fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     let tex = textureSample(t_sat, s_repeat, i.uv);
+    if (sat.roll.z < 0.5) { return star_or_planet(tex, normalize(i.dir), i.clip.xy); }
     // sous l'horizon, l'astre s'efface (le terrain lointain ne va pas jusqu'au bout du monde)
     let d = normalize(i.dir);
     var a = tex.a * smoothstep(-0.01, 0.03, d.y);
@@ -2408,10 +2456,7 @@ fn fs_sat(i: AOut) -> @location(0) vec4<f32> {
     // disque du soleil et de la lune : sa texture est presque unie (211 à 222 en sRGB) alors que
     // les captures de nuit du jeu montrent des cratères bien marqués (×2 entre les taches et le
     // fond, en linéaire) ; le contraste est accentué autour de la valeur médiane (0,68)
-    var t = tex.rgb;
-    if (sat.roll.z > 0.5) {
-        t = pow(max(t, vec3<f32>(0.0)) / 0.68, vec3<f32>(sat.roll.w)) * 0.68;
-    }
+    let t = pow(max(tex.rgb, vec3<f32>(0.0)) / 0.68, vec3<f32>(sat.roll.w)) * 0.68;
     let rgb = t * sat.color.rgb * g.quality.y * a;
     // la lumière du ciel est devant l'astre : il s'y ajoute (pâle le jour, jamais plus sombre
     // que le ciel) et ne cache le fond (étoiles, crépuscule) que dans la proportion `roll.y`
@@ -5589,23 +5634,31 @@ impl Renderer {
             let (h, p) = (s.heading.to_radians(), s.pitch.to_radians());
             Vec3::new(p.cos() * h.sin(), p.sin(), p.cos() * h.cos())
         };
-        // Une planète cache le ciel derrière elle seulement quand il fait sombre : de jour, la
-        // lumière de l'atmosphère, devant elle, l'emporte (comme la lune en plein jour). Le disque
-        // du soleil suit la même règle : le jour il s'ajoute au ciel, la nuit (c'est la lune) il
-        // cache les nuages et le halo, sinon il n'était qu'un aplat clair sans ses taches. Les
-        // étoiles s'ajoutent toujours.
+        if !s.sun {
+            // une planète cache les astres derrière elle, un fond d'étoiles non
+            let hide = if s.additive() { 0.0 } else { 1.0 };
+            return SatUniform {
+                dir: [dir.x, dir.y, dir.z, s.size],
+                uv: s.uv,
+                color: [s.tint[0], s.tint[1], s.tint[2], 0.0],
+                roll: [s.roll.to_radians(), hide, 0.0, s.brightness],
+            };
+        }
+        // Le disque du soleil s'ajoute au ciel le jour (la lumière de l'atmosphère, devant lui,
+        // l'emporte) ; la nuit (c'est la lune) il cache les nuages et le halo, sinon il n'était
+        // qu'un aplat clair sans ses taches.
         let sun_lum = self.sun_color.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        let occlusion = if s.additive() { 0.0 } else { (1.0 - sun_lum * 1.6).clamp(0.0, 1.0) };
+        let occlusion = (1.0 - sun_lum * 1.6).clamp(0.0, 1.0);
         // le soleil est un disque blanc pur sur toutes les captures du jeu, même à l'aube ; la lune
         // (faible, ou bleutée) garde sa couleur et ses taches
         let warm = ((s.color[0] / s.color[2].max(1e-4) - 0.5) / 0.4).clamp(0.0, 1.0);
-        let day = if s.sun { ((sun_lum - 0.08) / 0.06).clamp(0.0, 1.0) * warm } else { 0.0 };
+        let day = ((sun_lum - 0.08) / 0.06).clamp(0.0, 1.0) * warm;
         let c = Vec3::from(s.color).lerp(Vec3::splat(SUN_DISC), day);
         SatUniform {
             dir: [dir.x, dir.y, dir.z, s.size],
             uv: s.uv,
             color: [c.x, c.y, c.z, day],
-            roll: [s.roll.to_radians(), occlusion, if s.sun { 1.0 } else { 0.0 }, MOON_CONTRAST],
+            roll: [s.roll.to_radians(), occlusion, 1.0, MOON_CONTRAST],
         }
     }
 
@@ -7077,8 +7130,8 @@ impl Renderer {
                 SUN_RAYS_DENSITY * rays_extra * if draw_sky { self.night_air } else { 1.0 },
                 rays_reach,
                 SUN_RAYS_ANISOTROPY,
-                // pas le long du rayon : moins quand l'image est suréchantillonnée (la réduction
-                // moyenne le bruit du départ décalé)
+                // pas le long du rayon (× 1,5 dans `fog_sunlit`) : moins quand l'image est
+                // suréchantillonnée (la réduction moyenne le bruit du départ décalé)
                 if self.render_ss >= 2.0 { 24.0 } else { 32.0 },
             ],
             skyp: [

@@ -319,7 +319,8 @@ impl StudioApp {
                 if look.clicked() || game.clicked() {
                     let base = crate::post::PostFx::game();
                     let fx = &mut self.post_fx;
-                    (fx.game_grading, fx.exposure, fx.temperature) = (true, base.exposure, base.temperature);
+                    (fx.game_grading, fx.exposure, fx.temperature, fx.vignette) =
+                        (true, base.exposure, base.temperature, base.vignette);
                     if look.clicked() {
                         s.set_indar_look();
                         fx.exposure += crate::decor::indar_look::EXPOSURE;

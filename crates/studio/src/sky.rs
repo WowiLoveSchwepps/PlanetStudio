@@ -150,8 +150,8 @@ struct LiveSky {
     hash: u64,
     /// heures ajoutées à celle du studio pour lire le fichier
     offset: f32,
-    /// luminosité en pleine nuit (1 le jour) des nuages et de l'air éclairé, puis des astres
-    /// (lune, étoiles, planètes). Calées sur des captures du jeu live, lune haute : le haut du
+    /// luminosité en pleine nuit (1 le jour) des nuages et de l'air éclairé, puis de la lune
+    /// (étoiles et planètes ont leur propre loi). Calées sur des captures du jeu live, lune haute : le haut du
     /// ciel n'y est que le noir relevé en sarcelle par `amerish_colorkey_night`, les nuages
     /// restent discrets et la lune claire ; nuages (4, 44, 81) contre (5, 46, 85), lune
     /// (55, 170, 206) contre (70, 161, 194). Le dôme lui-même n'en dépend plus : l'exposant de
@@ -244,8 +244,12 @@ pub struct Satellite {
     pub roll: f32,
     /// largeur du carré, en tangente de l'angle
     pub size: f32,
-    /// couleur (linéaire) × luminosité, à l'échelle du dôme
+    /// couleur (linéaire) × luminosité, à l'échelle du dôme : disque du soleil et de la lune
     pub color: [f32; 3],
+    /// `Color` (valeurs du fichier / 255) et `Brightness` des étoiles et des planètes, pour la loi
+    /// du shader du jeu : couleur × 2^(moyenne de la texture × `Brightness` − 8)
+    pub tint: [f32; 3],
+    pub brightness: f32,
     /// disque du soleil (ou de la lune) : suit la direction de la lumière du studio
     pub sun: bool,
 }
@@ -572,9 +576,10 @@ fn load_sky_meshes(game: &GameData, file: &str) -> Result<Vec<SkyMesh>> {
 /// − [`DOME_ALPHA_REFERENCE`]).
 ///
 /// Correction d'exposition (en IL) qui accorde le dôme au studio, réglée avant que l'alpha soit lu
-/// et gardée telle quelle : à 0,9, le ciel de plein jour d'Indar (×1,23) se rapproche des
-/// captures du jeu sans trop éclaircir le brouillard, qui prend la couleur de l'horizon du dôme.
-const DOME_EV_REFERENCE: f32 = 0.9;
+/// et recalée sur douze captures d'Indar (4,9 h à 8,9 h) une fois le vignettage du jeu reproduit :
+/// à 0,5, le ciel de plein jour (×1,62) tombe à 4 à 6 niveaux sur 255 de deux captures dégagées.
+/// Elle valait 0,9 quand le ciel paraissait trop clair, faute de ce vignettage.
+const DOME_EV_REFERENCE: f32 = 0.5;
 
 /// Exposant de l'alpha du dôme de midi d'Indar (alpha 186 sur toute la texture) : ce dôme
 /// garde la luminosité qu'il avait dans le studio avant que l'alpha soit lu.
@@ -589,9 +594,9 @@ fn dome_exposure_at(xml: &str, hour: f32) -> f32 {
 
 /// Correction ajoutée au dôme d'aube d'Indar dès sa dernière clé (5 h, `EvComp` 0,6) : à 0,6, le
 /// ciel de l'aube sortait bleu nuit et étoilé derrière une brume brune, alors que le jeu live le
-/// montre lilas et clair. Calée sur cinq captures (4,9 h à 6,7 h) : l'écart moyen de couleur du
-/// ciel passe de 30 à 20 sur 255. Sa cause dans le jeu n'est pas connue.
-const DAWN_DOME_EV: f32 = 4.0;
+/// montre lilas et clair. Calée sur six captures (4,9 h à 6,7 h), nuages et vignettage du jeu
+/// compris. Sa cause dans le jeu n'est pas connue.
+const DAWN_DOME_EV: f32 = 5.5;
 
 /// `EvComp` de chaque clé de `<Dome>`, avec deux corrections pour les dômes d'Indar, calées sur des
 /// captures du jeu live (2026-12-25) :
@@ -640,6 +645,8 @@ pub struct Grading {
     /// point blanc du rendu des tons (`<Exposure WhitePoint>`) : 11,3 en plein jour sur Indar,
     /// 4,8 à l'aube et au coucher, 4,5 la nuit
     pub white_point: f32,
+    /// force du halo (`<Bloom Strength>`) : 0,05 à 13 h, 0,15 à minuit sur Indar
+    pub bloom: Option<f32>,
     /// les deux tables qui encadrent l'heure (RGBA, 256 × 16 : x = tranche de bleu × 16 + rouge,
     /// y = vert) et la part de la seconde
     pub luts: Option<(Vec<u8>, Vec<u8>, f32)>,
@@ -648,6 +655,11 @@ pub struct Grading {
 /// Point blanc de `<Post><Exposure>` à une heure donnée.
 pub fn white_point_at(xml: &str, hour: f32) -> Option<f32> {
     interp(&keyed(section(xml, "Post"), "Exposure", &["WhitePoint"]), hour).map(|v| v[0].max(0.1))
+}
+
+/// Force du halo de `<Post><Bloom>` à une heure donnée.
+pub fn bloom_at(xml: &str, hour: f32) -> Option<f32> {
+    interp(&keyed(section(xml, "Post"), "Bloom", &["Strength"]), hour).map(|v| v[0].clamp(0.0, 1.0))
 }
 
 /// Tables de `<ColorGrading>` qui encadrent l'heure : (avant, après, part de « après »).
@@ -685,7 +697,7 @@ fn grading_at(game: &GameData, xml: &str, hour: f32) -> Option<Grading> {
         let lb = if b.eq_ignore_ascii_case(&a) { la.clone() } else { load_lut(game, &b)? };
         Some((la, lb, t))
     });
-    Some(Grading { white_point, luts })
+    Some(Grading { white_point, bloom: bloom_at(xml, hour), luts })
 }
 
 /// Occlusion ambiante de `<Post>` à une heure donnée.
@@ -865,8 +877,8 @@ fn interp_angles(keys: &[(f32, Vec<f32>)], hour: f32) -> Option<Vec<f32>> {
     Some(out)
 }
 
-/// Luminosité d'un astre qui correspond à la couleur telle quelle sur le dôme (le soleil et les
-/// planètes valent 14 à 24 le jour, les étoiles 12 la nuit et 2 le jour).
+/// Luminosité du soleil ou de la lune qui correspond à la couleur telle quelle sur le dôme (ils
+/// valent 14 à 24).
 const SATELLITE_REFERENCE: f32 = 12.0;
 
 /// Fichiers cités par `<Includes>`.
@@ -914,12 +926,7 @@ pub fn satellites_at(xml: &str, hour: f32) -> Vec<Satellite> {
             let one = |tag: &str, name: &str| interp(&keyed(block, tag, &[name]), hour).map(|v| v[0]);
             let o = interp_angles(&keyed(block, "Orientation", &["Yaw", "Pitch", "Roll"]), hour).unwrap_or(vec![0.0; 3]);
             let c = interp(&keyed(block, "Color", &["Red", "Green", "Blue"]), hour).unwrap_or(vec![255.0; 3]);
-            let mut b = one("Brightness", "Value").unwrap_or(SATELLITE_REFERENCE) / SATELLITE_REFERENCE;
-            // étoiles : le jeu les noie de jour dans l'exposition du ciel clair ; ici, le dôme est
-            // affiché tel quel, donc on les éteint plus franchement (2 / 12 → 3 %)
-            if uv[2] > 1.0 || uv[3] > 1.0 {
-                b *= b;
-            }
+            let brightness = one("Brightness", "Value").unwrap_or(SATELLITE_REFERENCE).max(0.0);
             Some(Satellite {
                 texture,
                 uv,
@@ -928,7 +935,9 @@ pub fn satellites_at(xml: &str, hour: f32) -> Vec<Satellite> {
                 pitch: o[1],
                 roll: o[2],
                 size: one("Size", "Value").unwrap_or(0.1).max(0.0),
-                color: [c[0], c[1], c[2]].map(|v| srgb_to_linear(v) * b.max(0.0)),
+                color: [c[0], c[1], c[2]].map(|v| srgb_to_linear(v) * brightness / SATELLITE_REFERENCE),
+                tint: [c[0], c[1], c[2]].map(|v| v / 255.0),
+                brightness,
                 sun: block.contains("<Sun/>") || block.contains("<Sun />"),
             })
         })
@@ -1256,9 +1265,9 @@ fn shadow_strength(xml: &str, zone: &str, hour: f32) -> f32 {
 }
 
 /// Gain du soleil sur les surfaces d'une carte de [`LIVE_DAY`]. Sur des captures d'Indar en 2026
-/// (5 h à 8,9 h), l'ombre portée, la brume et le ciel du studio ont la luminosité du jeu, mais le
-/// sol au soleil est trop sombre. Meilleure valeur sur les neuf vues ensoleillées : entre 2 et
-/// 2,5 (écart moyen des douze vues : 25 niveaux sur 255 sans gain, 15 avec). Les autres cartes,
+/// (5 h à 8,9 h), l'ombre portée et le ciel du studio ont la luminosité du jeu, mais le sol au
+/// soleil est trop sombre. La brume prend le même gain (`fog_parts` dans render.rs). Meilleure
+/// valeur sur les neuf vues ensoleillées : entre 2 et 2,5 (écart moyen des douze vues : 25 niveaux sur 255 sans gain, 15 avec). Les autres cartes,
 /// sans capture pour en juger, gardent 1.
 const LIVE_DAY_SUN: f32 = 2.3;
 
@@ -1330,9 +1339,9 @@ mod tests {
         assert!((dome_exposure_at(XML, 21.0) - 2f32.powf(2.0 + base)).abs() < 1e-4);
         assert!((dome_exposure_at(XML, 14.0) - 2f32.powf(base)).abs() < 1e-4);
         assert!((dome_exposure_at("<Sky/>", 12.0) - 2f32.powf(base)).abs() < 1e-6);
-        // le dôme de midi d'Indar (alpha 186, EvComp 1,2) garde ×1,23 = 2^(1,2 − 0,9)
+        // le dôme de midi d'Indar (alpha 186, EvComp 1,2) vaut ×1,62 = 2^(1,2 − 0,5)
         let noon = dome_alpha_scale(186.0 / 255.0) * 2f32.powf(1.2 + base);
-        assert!((noon - 2f32.powf(0.3)).abs() < 1e-4, "{noon}");
+        assert!((noon - 2f32.powf(1.2 - DOME_EV_REFERENCE)).abs() < 1e-4, "{noon}");
         assert!((dome_alpha_scale(0.5) - 1.0).abs() < 1e-6);
     }
 
@@ -1358,6 +1367,9 @@ mod tests {
                 <Texture File="colorkey_identity.tga" Time="20:00"/>
             </ColorGrading></Post>"#;
         assert_eq!(white_point_at(xml, 13.0), Some(11.3));
+        let halo = r#"<Post><Bloom Time="5:00" Strength="0.1"/><Bloom Time="13:00" Strength="0.3"/></Post>"#;
+        assert!((bloom_at(halo, 9.0).unwrap() - 0.2).abs() < 1e-4);
+        assert_eq!(bloom_at(xml, 13.0), None);
         assert!((white_point_at(xml, 20.0).unwrap() - 8.05).abs() < 1e-4);
         assert_eq!(white_point_at("<Sky/>", 12.0), None);
         // 19 h 45 : à mi-chemin entre le contraste léger et l'identité
@@ -1509,7 +1521,7 @@ mod tests {
         assert_eq!(s.len(), 2);
         // le plus lointain d'abord
         assert_eq!(s[0].texture, "stars.dds");
-        assert!(s[0].additive() && !s[0].sun && (s[0].color[0] - (2.0f32 / 12.0).powi(2)).abs() < 1e-5);
+        assert!(s[0].additive() && !s[0].sun && s[0].brightness == 2.0 && s[0].tint == [1.0; 3]);
         assert!(s[1].sun && !s[1].additive() && s[1].uv == [0.5, 0.25, 0.5, 0.25] && s[1].size == 0.075);
         // 2 h 30 : à mi-chemin entre 250° et -40° (320°) par le plus court chemin
         let h = satellites_at(xml, 2.5)[1].heading;

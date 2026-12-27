@@ -6729,7 +6729,10 @@ pub(super) fn post_fx_controls(ui: &mut egui::Ui, fx: &mut crate::post::PostFx) 
         ui.label(egui::RichText::new(tr!("Objectif", "Lens")).strong());
         ui.end_row();
         ui.label(tr!("Vignettage", "Vignette"));
-        ui.add(egui::Slider::new(&mut fx.vignette, 0.0..=1.0)).on_hover_text(tr!("Assombrit les bords de l'image", "Darkens the edges of the image"));
+        ui.add(egui::Slider::new(&mut fx.vignette, 0.0..=1.0)).on_hover_text(tr!(
+            "Assombrit les bords de l'image. Avec l'étalonnage du jeu, c'est le vignettage du jeu : 1 = comme lui",
+            "Darkens the edges of the image. With the game grading, it is the game's own vignette: 1 = same as the game"
+        ));
         ui.end_row();
         ui.label("Grain");
         ui.add(egui::Slider::new(&mut fx.grain, 0.0..=1.0)).on_hover_text(tr!("Grain de pellicule, un par pixel de l'image exportée", "Film grain, one per pixel of the exported image"));
