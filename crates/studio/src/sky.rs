@@ -85,7 +85,8 @@ const FALLBACK_ZONE: &str = "Indar";
 /// (`sky_Hossin_c.dds`), nuages et étoiles d'Hossin, brouillard bleu-vert fondu dans le ciel
 /// entre 1 200 et 1 250 m. Même cycle que le studio (pas de décalage).
 ///
-/// Indar : `sky_indar.xml` est un ancien ciel. Le jeu live affiche celui de `Sky.xml`, dans
+/// Indar (soleil, dôme et brume : voir [`LIVE_DAY`], qui les remplace depuis le 2026-12-25 ; ce qui
+/// suit en décrit l'origine) : `sky_indar.xml` est un ancien ciel. Le studio part de `Sky.xml`, dans
 /// `data_x64_0.pack2` (nom absent de la namelist, retrouvé dans les archives `.pack` d'un client de
 /// 2014, où le fichier est le même à l'octet près ; ce client donne pourtant à Indar son propre
 /// `sky_Indar.xml`, plus rouge à l'aube) (sonde `indar_canyons`, mêmes dômes `sky_Indar_Dome_*`) : pas de `<Lens>`
@@ -108,6 +109,25 @@ const LIVE_SKIES: &[LiveSky] = &[
     LiveSky { zone: "Amerish", hash: 0x3490_e7b6_cf24_9cf5, offset: 12.0, night_dome: 0.1, night_astres: 0.4 },
     LiveSky { zone: "Hossin", hash: 0x846a_5e58_9613_e65f, offset: 0.0, night_dome: 1.0, night_astres: 1.0 },
 ];
+
+/// Fichier nommé qui donne l'heure par heure ([`LIVE_DAY_SECTIONS`]) d'un ciel de [`LIVE_SKIES`].
+///
+/// Indar : dix captures du jeu live (2026-12-25, bassin central et plateau nord-ouest, 4,9 h à 9 h)
+/// suivent `sky_indar_oceans.xml` et non `Sky.xml` : aube lilas et non beige, lointain net. Le
+/// client de 2026 a lui-même mis dans ce fichier l'étalonnage des canyons, coupé son `<Lens>`, et
+/// passé la « nébuleuse » dans `indar_starfield.xml` ; le client de 2019 ne les a que dans
+/// `Sky.xml`, d'où l'assemblage. (`sky_indar_highlands.xml` donne la même image à ces heures.)
+const LIVE_DAY: &[(&str, &str)] = &[("Indar", "sky_indar_oceans.xml")];
+const LIVE_DAY_SECTIONS: [&str; 5] = ["Includes", "SunLight", "Post", "Dome", "Fog"];
+
+/// Étalonnage que le client de 2026 donne à `sky_indar_oceans.xml` (neutre dans celui de 2019).
+const LIVE_DAY_GRADING: &str = r#"<ColorGrading>
+    <Texture File="indar_canyons_colorkey_night.tga" Time="0:00"/>
+    <Texture File="indar_canyons_colorkey_night.tga" Time="4:00"/>
+    <Texture File="indar_canyons_colorkey_noon.tga" Time="7:00"/>
+    <Texture File="indar_canyons_colorkey_noon.tga" Time="20:00"/>
+    <Texture File="indar_canyons_colorkey_night.tga" Time="23:00"/>
+</ColorGrading>"#;
 
 /// Brouillard des cartes dont le ciel n'en a pas (ou plus) : (carte, `Density` par m,
 /// `Gradient` par m, `Floor` en m, puis `FadeRange` `Near`, `Far` en m), remplace la
@@ -329,6 +349,9 @@ pub struct Sky {
     pub image: dds::Image,
     pub fog: Option<Fog>,
     pub sun: Option<Sun>,
+    /// gain de la lumière du soleil sur les surfaces (ni la brume, ni le ciel ; voir
+    /// [`LIVE_DAY_SUN`])
+    pub sun_gain: f32,
     /// astres, du plus lointain au plus proche
     pub satellites: Vec<Satellite>,
     pub clouds: Option<Clouds>,
@@ -559,23 +582,43 @@ fn dome_exposure_at(xml: &str, hour: f32) -> f32 {
     2f32.powf(ev - DOME_EV_REFERENCE - DOME_ALPHA_REFERENCE)
 }
 
-/// `EvComp` de chaque clé de `<Dome>`, comme le jeu : une seule correction par image, la dernière
-/// du fichier. `sky_Indar_Dome_1200` y est à −2 (7 h), 1,2 (13 h) et 1,2 (19 h), et le jeu live
-/// l'affiche à 1,2 dès le matin.
+/// Correction ajoutée au dôme d'aube d'Indar dès sa dernière clé (5 h, `EvComp` 0,6) : à 0,6, le
+/// ciel de l'aube sortait bleu nuit et étoilé derrière une brume brune, alors que le jeu live le
+/// montre lilas et clair. Calée sur cinq captures (4,9 h à 6,7 h) : l'écart moyen de couleur du
+/// ciel passe de 30 à 20 sur 255. Sa cause dans le jeu n'est pas connue.
+const DAWN_DOME_EV: f32 = 4.0;
+
+/// `EvComp` de chaque clé de `<Dome>`, avec deux corrections pour les dômes d'Indar, calées sur des
+/// captures du jeu live (2026-12-25) :
+/// - `sky_Indar_Dome_1200` garde toute la journée sa plus haute correction (1,2). Le fichier la
+///   fait partir de −2 à 7 h, ce qui donnait un ciel bleu nuit en plein matin ; le jeu est déjà
+///   azur à 6,7 h. L'après-midi (−2 à 20 h dans certains fichiers) n'a pas été vérifié ;
+/// - `sky_Indar_Dome_600` : voir [`DAWN_DOME_EV`].
 fn dome_ev_keys(xml: &str) -> Vec<(f32, Vec<f32>)> {
-    let keys: Vec<(f32, String, f32)> = tags(section(xml, "Dome"), "Texture")
+    let mut keys: Vec<(f32, String, f32)> = tags(section(xml, "Dome"), "Texture")
         .into_iter()
         .filter_map(|t| {
             let ev = attr(t, "EvComp").and_then(|v| v.trim().parse().ok()).unwrap_or(0.0);
             Some((attr(t, "Time").map_or(Some(0.0), parse_hour)?, attr(t, "File")?.to_ascii_lowercase(), ev))
         })
         .collect();
-    let mut out: Vec<(f32, Vec<f32>)> = keys
-        .iter()
-        .map(|(h, f, _)| (*h, vec![keys.iter().rev().find(|k| k.1 == *f).map_or(0.0, |k| k.2)]))
-        .collect();
-    out.sort_by(|a, b| a.0.total_cmp(&b.0));
-    out
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let is = |k: &(f32, String, f32), name: &str| k.1.starts_with(name);
+    let day = keys.iter().filter(|k| is(k, "sky_indar_dome_1200")).map(|k| k.2).fold(f32::MIN, f32::max);
+    let dawn = keys.iter().rposition(|k| is(k, "sky_indar_dome_600"));
+    keys.iter()
+        .enumerate()
+        .map(|(i, k)| {
+            let ev = if is(k, "sky_indar_dome_1200") {
+                day
+            } else if Some(i) == dawn {
+                k.2 + DAWN_DOME_EV
+            } else {
+                k.2
+            };
+            (k.0, vec![ev])
+        })
+        .collect()
 }
 
 /// Exposant HDR d'un alpha de dôme (0..1), comme le shader `SkyDome` : 2^(16 a − 8).
@@ -1069,6 +1112,7 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         image,
         fog: fog_at(&xml, hour).map(|f| fog_override(zone, f)),
         sun: sun_at(&xml, hour),
+        sun_gain: sun_gain(zone, sun_at(&xml, hour).as_ref()),
         satellites,
         clouds,
         textures,
@@ -1166,7 +1210,41 @@ fn sky_xml(game: &GameData, zone: &str) -> Option<(String, f32, [f32; 2])> {
         Some((text(game.index.read_entry(e).ok()?), l.offset, [l.night_dome, l.night_astres])).filter(|(x, ..)| valid(x))
     });
     let named = |z: &str| game.read(&format!("sky_{z}.xml")).ok().map(text).filter(valid).map(|x| (x, 0.0, [1.0; 2]));
+    let live = live.map(|(x, offset, night)| {
+        let day = LIVE_DAY.iter().find(|(z, _)| z.eq_ignore_ascii_case(zone)).and_then(|(_, f)| game.read(f).ok()).map(text);
+        let x = match day.filter(valid) {
+            Some(d) => with_sections(&with_sections(&x, &d, &LIVE_DAY_SECTIONS), LIVE_DAY_GRADING, &["ColorGrading"]),
+            None => x,
+        };
+        (x, offset, night)
+    });
     live.or_else(|| named(zone)).or_else(|| named(FALLBACK_ZONE))
+}
+
+/// Gain du soleil sur les surfaces d'une carte de [`LIVE_DAY`]. Sur des captures d'Indar en 2026
+/// (5 h à 8,9 h), l'ombre portée, la brume et le ciel du studio ont la luminosité du jeu, mais le
+/// sol au soleil est trop sombre. Meilleure valeur sur les neuf vues ensoleillées : entre 2 et
+/// 2,5 (écart moyen des douze vues : 25 niveaux sur 255 sans gain, 15 avec). Les autres cartes,
+/// sans capture pour en juger, gardent 1.
+const LIVE_DAY_SUN: f32 = 2.3;
+
+/// Gain du soleil sur les surfaces (voir [`LIVE_DAY_SUN`]) : entier de jour, 1 sous la lune (non
+/// mesuré), en fondu entre les deux selon la luminosité de l'astre.
+fn sun_gain(zone: &str, sun: Option<&Sun>) -> f32 {
+    let day = sun.map_or(0.0, |s| ((s.intensity - 0.35) / 0.2).clamp(0.0, 1.0));
+    if LIVE_DAY.iter().any(|(z, _)| z.eq_ignore_ascii_case(zone)) { 1.0 + (LIVE_DAY_SUN - 1.0) * day } else { 1.0 }
+}
+
+/// `xml` avec les sections `names` de `from` à la place des siennes (gardées si `from` ne les a pas).
+fn with_sections(xml: &str, from: &str, names: &[&str]) -> String {
+    let mut out = xml.to_string();
+    for n in names {
+        let (old, new) = (section(xml, n), section(from, n));
+        if !old.is_empty() && !new.is_empty() {
+            out = out.replacen(old, new, 1);
+        }
+    }
+    out
 }
 
 fn read_sky_file(p: &Path) -> Result<String> {
@@ -1289,6 +1367,47 @@ mod tests {
         let dusk = night_sky_scale(xml, 6.0, 0.0, 0.1);
         assert!((dusk - (0.1 + 0.9 * 0.5)).abs() < 1e-4, "{dusk}");
         assert_eq!(night_sky_scale(xml, 12.0, 0.0, 1.0), 1.0);
+    }
+
+    #[test]
+    fn dome_ev_indar() {
+        // `XML` : le dôme de midi n'a que −2, celui d'aube 0 à 4 h
+        let ev = |x: &str, h| interp(&dome_ev_keys(x), h).unwrap()[0];
+        assert_eq!((ev(XML, 0.0), ev(XML, 4.0), ev(XML, 7.0)), (-0.5, DAWN_DOME_EV, -2.0));
+        let day = XML.replace("<Texture Time=\"21:00\"", "<Texture Time=\"13:00\" File=\"sky_Indar_Dome_1200.tga\" EvComp=\"1.2\"/><Texture Time=\"21:00\"");
+        assert_eq!((ev(&day, 7.0), ev(&day, 10.0), ev(&day, 21.0)), (1.2, 1.2, 2.0));
+        // les autres dômes gardent leurs clés
+        let esamir = r#"<Dome><Texture Time="8:00" File="sky_esamir_dome_1200.tga" EvComp="2"/>
+            <Texture Time="13:00" File="sky_esamir_dome_1200.tga" EvComp="4.3"/></Dome>"#;
+        assert_eq!((ev(esamir, 8.0), ev(esamir, 13.0)), (2.0, 4.3));
+    }
+
+    #[test]
+    fn sections_replaced() {
+        let a = "<Sky><Post>p</Post><Fog>a</Fog><Dome>b</Dome></Sky>";
+        let b = "<Sky><Fog>x</Fog><Lens>l</Lens></Sky>";
+        assert_eq!(with_sections(a, b, &["Fog", "Dome", "Lens"]), "<Sky><Post>p</Post><Fog>x</Fog><Dome>b</Dome></Sky>");
+    }
+
+    #[test]
+    fn sun_gain_indar_day_only() {
+        let sun = |intensity| Sun { heading: 0.0, pitch: 40.0, color: [1.0; 3], intensity };
+        assert_eq!(sun_gain("indar", Some(&sun(0.95))), LIVE_DAY_SUN);
+        assert_eq!(sun_gain("Indar", Some(&sun(0.27))), 1.0);
+        assert_eq!(sun_gain("Amerish", Some(&sun(0.95))), 1.0);
+        assert_eq!(sun_gain("Indar", None), 1.0);
+    }
+
+    #[test]
+    fn sun_follows_the_arc() {
+        // captures du jeu live : soleil vers 41° / 41,5° sur la vue de 8,9 h
+        let xml = r#"<SunLight>
+            <Direction Time="6:00" Heading="22" Pitch="21"/><Direction Time="13:00" Heading="92" Pitch="60"/>
+            <Color Time="6:00" R="255" G="255" B="255" Brightness="13"/></SunLight>"#;
+        let s = sun_at(xml, 8.93).unwrap();
+        assert!((s.heading - 40.2).abs() < 0.5 && (s.pitch - 41.9).abs() < 0.5, "{} {}", s.heading, s.pitch);
+        let (a, b) = (sun_at(xml, 6.0).unwrap(), sun_at(xml, 13.0).unwrap());
+        assert!((a.heading - 22.0).abs() < 0.01 && (a.pitch - 21.0).abs() < 0.01 && (b.heading - 92.0).abs() < 0.01 && (b.pitch - 60.0).abs() < 0.01);
     }
 
     #[test]

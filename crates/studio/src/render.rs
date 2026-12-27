@@ -37,7 +37,7 @@ struct Globals {
     shadow: vec4<f32>,
     // sol qui reçoit l'ombre : centre x, centre z, demi-côté, hauteur
     ground: vec4<f32>,
-    // soleil : couleur × intensité (linéaire)
+    // soleil : couleur × intensité (linéaire) ; w : gain sur les surfaces (voir `Sky::sun_gain`)
     sun: vec4<f32>,
     // qualité : x rayon du filtrage des ombres (texels), y luminosité, z biais de mip des
     // textures, w filtrage bicubique des gros plans
@@ -781,13 +781,31 @@ fn vs_main(v: VIn) -> VOut {
     return o;
 }
 
+// Flore du sol (shader `FloraModelInstanced` du jeu) : distance d'une plante, 1 = 60 m (la hauteur
+// compte moitié moins). La plante rapetisse avec elle, jusqu'à la moitié de sa hauteur, s'efface
+// à partir des trois quarts et n'est plus dessinée au-delà de 1.
+fn flora_distance(p: vec3<f32>) -> f32 {
+    return length((p - g.cam_pos.xyz) * vec3<f32>(1.0 / 60.0, 1.0 / 120.0, 1.0 / 60.0));
+}
+// Part de la verticale de la plante dans sa normale : le jeu y tire la normale des brins, qui
+// s'éclairent alors comme le sol (`g_BiasNormals`, `g_Transmittance`). Ces deux réglages sont
+// posés par le moteur, dans aucun fichier : valeur calée sur des captures d'Indar.
+const FLORA_UP: f32 = 0.75;
+
 // décor : modèles rigides instanciés, une matrice monde par instance (dans `bones`) ; sa ligne w
 // porte la teinte de la flore du sol
 @vertex
 fn vs_static(v: VIn, @builtin(instance_index) inst: u32) -> VOut {
     let raw = bones[inst];
     let m = mat4x4<f32>(vec4<f32>(raw[0].xyz, 0.0), vec4<f32>(raw[1].xyz, 0.0), vec4<f32>(raw[2].xyz, 0.0), raw[3]);
-    var wp = m * vec4<f32>(v.pos, 1.0);
+    let flora = raw[0].w + raw[1].w + raw[2].w > 0.0;
+    var pos = v.pos;
+    var far = 0.0;
+    if (flora) {
+        far = flora_distance(raw[3].xyz);
+        pos.y *= 1.0 - 0.5 * min(far, 1.0);
+    }
+    var wp = m * vec4<f32>(pos, 1.0);
     // plantes : balancement dans le vent, à l'échelle de l'objet
     let k = length(raw[0].xyz);
     wp = wp + vec4<f32>(sway_offset(raw[3].xyz, wp.xyz, v.color.x * k, g.sway, g.sway2), 0.0) + fog_lift();
@@ -801,6 +819,12 @@ fn vs_static(v: VIn, @builtin(instance_index) inst: u32) -> VOut {
     o.uv2 = v.uv2;
     o.tint = vec3<f32>(raw[0].w, raw[1].w, raw[2].w);
     o.opos = v.pos;
+    if (flora) {
+        o.normal = mix(normalize(o.normal), normalize(raw[1].xyz), FLORA_UP);
+        o.tangent.w = 0.0;
+        // trop loin : triangles vides
+        if (far > 1.0) { o.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    }
     return o;
 }
 
@@ -1461,7 +1485,9 @@ fn shade(i: VOut) -> vec4<f32> {
     // normale géométrique, retournée pour les faces vues de dos
     let n0 = normalize(i.normal);
     var ng = n0;
-    if (dot(ng, v) < 0.0) { ng = -ng; }
+    // (flore du sol : la même normale des deux côtés, comme le jeu)
+    let flora = i.tint.x + i.tint.y + i.tint.z > 0.0;
+    if (dot(ng, v) < 0.0 && !flora) { ng = -ng; }
     var n = ng;
     // relief : X dans A, Y dans G, convention « Y vers le haut de l'image » (= binormale)
     if (abs(i.tangent.w) > 0.001 && g.flags.x > 0.5) {
@@ -1603,7 +1629,8 @@ fn shade(i: VOut) -> vec4<f32> {
         // (lu dans sa tuile seulement : les canaux d'une tuile à l'autre ne désignent pas les
         // mêmes écosystèmes)
         let tp = clamp(i.uv * 128.0, cell * 64.0 + 0.5, cell * 64.0 + 63.5) / 128.0;
-        let bw = textureSampleLevel(t_dsel, s_main, tp, 0.0);
+        // (la moitié basse de l'image est la teinte du sol, voir plus bas)
+        let bw = textureSampleLevel(t_dsel, s_main, tp * vec2<f32>(1.0, 0.5), 0.0);
         // plans de projection, choisis par la normale du relief de la carte (plus fine que le
         // maillage, comme le maillage `.cnk0` que le jeu dessine de près) : la composante la plus
         // faible est écartée, les deux autres perdent 0,9375 fois la plus forte. Le plan qui
@@ -1667,12 +1694,17 @@ fn shade(i: VOut) -> vec4<f32> {
             spc = s0.s * cover + acc_s;
             dn = s0.d * cover + acc_d;
             let mc = eco_mean(slot).rgb * cover_m + acc_m;
-            // teinte du jeu (couleur de ses sommets, 0,5 = neutre ; elle n'est pas dans les
-            // chunks) : retrouvée de la texture de couleur du quart, que le jeu cuit à partir des
-            // mêmes détails (couleur cuite = overlay(teinte, détail moyen)). Lue à 2 m, comme les
-            // sommets du jeu, pour ne pas reprendre le détail cuit dans la texture.
+            // teinte du jeu : la couleur des sommets de son maillage fin (0,5 = neutre), rangée sous
+            // la carte de mélange, un point par mètre, le premier et le dernier sur les bords du
+            // quart (voir `decor::quad_tint`)
+            let tuv = clamp(i.uv, vec2<f32>(0.0), vec2<f32>(1.0)) * 127.0 + 0.5;
+            let vt = textureSampleLevel(t_dsel, s_main, vec2<f32>(tuv.x, tuv.y + 128.0) / vec2<f32>(128.0, 256.0), 0.0);
+            // sans elle : retrouvée de la texture de couleur du quart, que le jeu cuit à partir
+            // des mêmes détails (couleur cuite = overlay(teinte, détail moyen)). Lue à 2 m, pour
+            // ne pas reprendre le détail cuit dans la texture.
             let lv = max(log2(f32(textureDimensions(t_diffuse).x) / 64.0), 0.0);
-            let tint = overlay_inverse(to_srgb(textureSampleLevel(t_diffuse, s_main, i.uv, lv).rgb), mc);
+            let guess = overlay_inverse(to_srgb(textureSampleLevel(t_diffuse, s_main, i.uv, lv).rgb), mc);
+            let tint = select(guess, vt.rgb, vt.a > 0.99);
             near = overlay(vec4<f32>(tint, 0.0), vec4<f32>(col, 0.0)).rgb;
         }
         // au loin (réglage de qualité) et au bord des quarts, le détail s'efface : couleur cuite
@@ -1771,6 +1803,18 @@ fn shade(i: VOut) -> vec4<f32> {
     // (actor.flags.z : personnage que le décor n'ombre pas, éclairage de cinéma)
     let sun_d = select(decor_shadow_at(i.wpos, nl), 1.0, actor.flags.z > 0.5);
     let ndl = max(dot(n, l), 0.0) * sun_c * sun_d;
+    // Feuilles : le bleu de leur `_S` dit combien elles laissent passer la lumière (shaders
+    // `FoliageInstanced` et `globalLight` du jeu). Au soleil, l'éclairage déborde sur les bords ;
+    // à contre-jour, la feuille s'allume de sa propre couleur, d'autant plus qu'elle est sombre.
+    var sun_diff = ndl;
+    if (mat.flags.z > 1.5) {
+        let s = clamp(ts.b, 0.0, 1.0);
+        let nl0 = dot(n, l);
+        let wrap = 1.0 + s * s;
+        let dark = min(1.0 / max(max(base.r, max(base.g, base.b)), 1e-3) - 1.0, 2.0);
+        let through = clamp(-nl0, 0.0, 1.0) * max(dot(n, v), 0.0) * s * dark;
+        sun_diff = ((clamp(nl0 + s * s, 0.0, 1.0) / (wrap * wrap) + through) * sun_c * sun_d);
+    }
     let ndh = max(dot(n, h), 0.0);
     let a = rough * rough;
     let a2 = min(a * a + kernel, 1.0);
@@ -1779,7 +1823,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let shin = clamp(2.0 / a2 - 2.0, 2.0, 4096.0);
     let f0 = mix(vec3<f32>(0.04), base, metal);
     let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
-    let spec = fres * ((shin + 2.0) / 8.0) * pow(ndh, shin) * ndl * occ * g.sun.rgb;
+    let spec = fres * ((shin + 2.0) / 8.0) * pow(ndh, shin) * ndl * occ * g.sun.rgb * g.sun.w;
 
     let kd = base * (1.0 - metal * 0.85);
     let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ);
@@ -1800,7 +1844,7 @@ fn shade(i: VOut) -> vec4<f32> {
         var pre = env_radiance(r, rough_r * g.env.z) * g.env.w;
         if (water_sky) { pre = sky_refl; }
         let spec_env = pre * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ;
-        c = kd * (irr + ndl * g.sun.rgb) + spec + spec_env;
+        c = kd * (irr + sun_diff * g.sun.rgb * g.sun.w) + spec + spec_env;
         amb = kd * irr + spec_env;
     } else {
         // éclairage fixe du studio, à l'échelle de l'intensité d'ambiance (flags.z, 1 = d'origine)
@@ -1809,7 +1853,7 @@ fn shade(i: VOut) -> vec4<f32> {
         // reflet d'ambiance approximatif : sans lui, le métal serait noir
         var env = f0 * hemi * occ * (1.0 - rough_r * 0.7) * 1.6;
         if (water_sky) { env = sky_refl * env_brdf(f0, rough_r, max(dot(n, v), 0.0)) * occ; }
-        c = kd * (hemi + ndl * g.sun.rgb + fill) + spec + env;
+        c = kd * (hemi + sun_diff * g.sun.rgb * g.sun.w + fill) + spec + env;
         amb = kd * (hemi + fill) + env;
     }
     c = c + lamps;
@@ -1846,6 +1890,8 @@ fn shade(i: VOut) -> vec4<f32> {
     if (mat.flags.z > 0.5) {
         var fa = dif.a;
         if (g.flags.w > 0.5) { fa = fa * (1.0 + min(mip, 4.0) * 0.1); }
+        // flore du sol : seuil qui monte de 0,5 à 1 entre 45 et 60 m, comme le jeu
+        if (flora) { fa -= 0.95 * 0.5 * clamp(flora_distance(i.wpos) * 4.0 - 3.0, 0.0, 1.0); }
         if (g.flags.w > 1.5) {
             out_a = clamp((fa - 0.5) / alpha_w + 0.5, 0.0, 1.0);
             if (out_a <= 0.0) { discard; }
@@ -1934,8 +1980,13 @@ struct ShadowU {
 @group(0) @binding(2) var s_noise3: sampler;
 @group(1) @binding(0) var<storage, read> bones: array<mat4x4<f32>>;
 
+// feuillages : couleur du matériau, dont l'alpha découpe les feuilles
+@group(2) @binding(0) var t_leaf: texture_2d<f32>;
+@group(2) @binding(1) var s_leaf: sampler;
+
 struct VIn {
     @location(0) pos: vec3<f32>,
+    @location(2) uv: vec2<f32>,
     @location(3) joints: vec4<u32>,
     @location(4) weights: vec4<f32>,
     @location(8) color: vec4<f32>,
@@ -1950,14 +2001,43 @@ fn vs_shadow(v: VIn) -> @builtin(position) vec4<f32> {
     return sg.light_vp * (m * vec4<f32>(v.pos, 1.0));
 }
 
-@vertex
-fn vs_shadow_static(v: VIn, @builtin(instance_index) inst: u32) -> @builtin(position) vec4<f32> {
+fn static_clip(v: VIn, inst: u32) -> vec4<f32> {
     // (ligne w : teinte de la flore du sol, voir `vs_static`)
     let raw = bones[inst];
     let m = mat4x4<f32>(vec4<f32>(raw[0].xyz, 0.0), vec4<f32>(raw[1].xyz, 0.0), vec4<f32>(raw[2].xyz, 0.0), raw[3]);
     let wp = m * vec4<f32>(v.pos, 1.0);
     let k = length(raw[0].xyz);
     return sg.light_vp * (wp + vec4<f32>(sway_offset(raw[3].xyz, wp.xyz, v.color.x * k, sg.sway, sg.sway2), 0.0));
+}
+
+@vertex
+fn vs_shadow_static(v: VIn, @builtin(instance_index) inst: u32) -> @builtin(position) vec4<f32> {
+    return static_clip(v, inst);
+}
+
+struct LeafOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_shadow_leaf(v: VIn, @builtin(instance_index) inst: u32) -> LeafOut {
+    return LeafOut(static_clip(v, inst), v.uv);
+}
+
+// Découpe à 0,5 comme le jeu. Là où un texel de la carte couvre plusieurs feuilles (carte
+// lointaine), la moyenne de l'alpha passe sous 0,5 et l'arbre perdrait son ombre : le texel est
+// alors gardé au hasard, avec une probabilité égale à l'alpha ; le filtrage en fait une ombre à
+// demi dense.
+@fragment
+fn fs_shadow_leaf(i: LeafOut) {
+    let a = textureSample(t_leaf, s_leaf, i.uv).a;
+    let size = vec2<f32>(textureDimensions(t_leaf));
+    let dx = dpdx(i.uv * size);
+    let dy = dpdy(i.uv * size);
+    let mip = 0.5 * log2(max(max(dot(dx, dx), dot(dy, dy)), 1e-12));
+    let noise = fract(52.982919 * fract(dot(floor(i.clip.xy), vec2<f32>(0.06711056, 0.00583715))));
+    if (a < mix(0.5, max(noise, 0.02), smoothstep(2.0, 4.0, mip))) { discard; }
 }
 "#;
 
@@ -3024,8 +3104,10 @@ struct GpuMesh {
     accepts_decal: bool,
     /// clé du matériau dans le cache des bind groups (sans le camouflage)
     material: String,
-    /// découpé par l'alpha de la couleur (feuillages) ; ne projette pas d'ombre
+    /// découpé par l'alpha de la couleur (feuillages), jusque dans son ombre
     alpha_test: bool,
+    /// vrai feuillage (`Foliage…`) : le bleu de son `_S` est sa transparence à la lumière
+    leaf: bool,
     /// terrain : relief en repère du monde, sol mat
     terrain: bool,
     /// eau : surface sombre et lisse qui reflète le ciel ; ne projette pas d'ombre
@@ -3520,6 +3602,12 @@ fn is_alpha_tested(material_definition: &str) -> bool {
     ["foliage", "grass", "leaves", "leaf", "alphatest", "cutout", "flora"].iter().any(|k| m.contains(k))
 }
 
+/// Feuilles des arbres et des buissons (effets `Foliage` et `FoliageInstanced` du jeu). L'herbe
+/// (`FloraModel`) ne laisse pas passer la lumière.
+fn is_leaf(material_definition: &str) -> bool {
+    material_definition.to_ascii_lowercase().starts_with("foliage")
+}
+
 /// Exposant appliqué à la texture du disque du soleil et de la lune (voir `fs_sat`) : les taches
 /// de `esamir_planets.dds` (0,65 à 0,80 en linéaire) passent de ×1,23 à ×3,5 environ : après
 /// l'étalonnage de nuit, l'écart entre taches et fond rejoint celui des captures du jeu.
@@ -3773,6 +3861,11 @@ pub struct Renderer {
     pub decor_shades_actors: bool,
     shadow_pipeline: wgpu::RenderPipeline,
     shadow_static_pipeline: wgpu::RenderPipeline,
+    /// ombre des feuillages, découpée par l'alpha de leur couleur
+    shadow_leaf_pipeline: wgpu::RenderPipeline,
+    leaf_layout: wgpu::BindGroupLayout,
+    /// texture de chaque feuillage pour cette passe ; vidé avec `materials`
+    leaf_binds: HashMap<String, wgpu::BindGroup>,
     decor_pipeline: wgpu::RenderPipeline,
     /// champs de force translucides (acteurs, décor)
     ff_mesh_pipeline: wgpu::RenderPipeline,
@@ -3893,6 +3986,8 @@ pub struct Renderer {
     aureole: Option<([f32; 3], [f32; 3])>,
     /// soleil du ciel à son heure, sous l'horizon compris
     sky_sun: Option<crate::sky::Sun>,
+    /// gain du soleil sur les surfaces (voir `Sky::sun_gain`), 1 sans ciel
+    sun_gain: f32,
     /// multiplicateurs des nuages : cumulus, stratus, clarté
     pub cloud_gain: [f32; 3],
     /// saturation du terrain (1 = celle du jeu)
@@ -4281,9 +4376,41 @@ impl Renderer {
             bind_group_layouts: &[&shadow_layout, &actor_layout],
             push_constant_ranges: &[],
         });
-        // mêmes sommets que le rendu, seuls position, os et poids sont lus
+        // feuillages : la passe lit aussi l'alpha de leur couleur
+        let leaf_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("shadow leaf"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let shadow_leaf_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow leaf"),
+            bind_group_layouts: &[&shadow_layout, &actor_layout, &leaf_layout],
+            push_constant_ranges: &[],
+        });
+        // mêmes sommets que le rendu, seuls position, UV, os et poids sont lus
         let shadow_attrs = [
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: std::mem::offset_of!(forgelight::Vertex, uv) as u64,
+                shader_location: 2,
+            },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Uint32x4, offset: 32, shader_location: 3 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 4 },
             wgpu::VertexAttribute {
@@ -4292,9 +4419,9 @@ impl Renderer {
                 shader_location: 8,
             },
         ];
-        let mk_shadow = |entry: &str| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let mk_shadow = |entry: &str, leaf: Option<&str>| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(entry),
-            layout: Some(&shadow_pipeline_layout),
+            layout: Some(if leaf.is_some() { &shadow_leaf_pipeline_layout } else { &shadow_pipeline_layout }),
             vertex: wgpu::VertexState {
                 module: &shadow_shader,
                 entry_point: Some(entry),
@@ -4305,7 +4432,12 @@ impl Renderer {
                     attributes: &shadow_attrs,
                 }],
             },
-            fragment: None,
+            fragment: leaf.map(|f| wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some(f),
+                compilation_options: Default::default(),
+                targets: &[],
+            }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: SHADOW_FORMAT,
@@ -4319,8 +4451,9 @@ impl Renderer {
             multiview: None,
             cache: None,
         });
-        let shadow_pipeline = mk_shadow("vs_shadow");
-        let shadow_static_pipeline = mk_shadow("vs_shadow_static");
+        let shadow_pipeline = mk_shadow("vs_shadow", None);
+        let shadow_static_pipeline = mk_shadow("vs_shadow_static", None);
+        let shadow_leaf_pipeline = mk_shadow("vs_shadow_leaf", Some("fs_shadow_leaf"));
         let (shadow_view, shadow_layers) = Self::make_shadow_maps(&device, DEFAULT_SHADOW_SIZE);
         let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("shadow"),
@@ -4654,6 +4787,9 @@ impl Renderer {
             decor_shades_actors: true,
             shadow_pipeline,
             shadow_static_pipeline,
+            shadow_leaf_pipeline,
+            leaf_layout,
+            leaf_binds: HashMap::new(),
             decor_pipeline,
             ff_mesh_pipeline,
             ff_decor_pipeline,
@@ -4716,6 +4852,7 @@ impl Renderer {
             fog_density: 1.0,
             aureole: None,
             sky_sun: None,
+            sun_gain: 1.0,
             cloud_gain: [1.0; 3],
             ground_saturation: 1.0,
             dome_exposure: 1.0,
@@ -5126,6 +5263,7 @@ impl Renderer {
         self.post_settings.lut_mix = luts.map_or(0.0, |l| l.2);
         self.aureole = sky.and_then(|s| s.aureole());
         self.sky_sun = sky.and_then(|s| s.sun.clone());
+        self.sun_gain = sky.map_or(1.0, |s| s.sun_gain);
         self.sky_view = match sky.map(|s| &s.image) {
             Some(img) => Self::make_texture(&self.device, &self.queue, img.width, img.height, &img.mips[..1], COLOR_FORMAT),
             None => Self::make_texture(&self.device, &self.queue, 1, 1, &[vec![0, 0, 0, 255]], COLOR_FORMAT),
@@ -5556,6 +5694,7 @@ impl Renderer {
         self.texture_lod = lod;
         // les matériaux référencent l'échantillonneur
         self.materials.clear();
+        self.leaf_binds.clear();
     }
 
     fn material_sampler(device: &wgpu::Device, lod: f32) -> wgpu::Sampler {
@@ -5695,7 +5834,7 @@ impl Renderer {
         let params: [f32; 16] = [
             on(camo_view) * if camo_grey { 2.0 } else { 1.0 },
             on(decal_view),
-            flag(mesh.alpha_test),
+            flag(mesh.alpha_test) + flag(mesh.leaf && mesh.specular.as_deref().and_then(flat).is_some()),
             surface,
             detail_params[0],
             detail_params[1],
@@ -5908,6 +6047,30 @@ impl Renderer {
         self.textures.insert(key, view);
         // les matériaux qui attendaient cette texture seront recréés
         self.materials.clear();
+        self.leaf_binds.clear();
+    }
+
+    /// Textures des feuillages du décor pour la passe d'ombre.
+    fn prepare_leaf_binds(&mut self) {
+        let Some(d) = &self.decor else { return };
+        for b in d.batches.iter().filter(|b| b.shadow) {
+            let Some(model) = self.models.get(&b.asset) else { continue };
+            for t in model.meshes.iter().filter(|m| m.alpha_test).filter_map(|m| m.diffuse.as_ref()) {
+                if self.leaf_binds.contains_key(t) || self.layered.contains(t) {
+                    continue;
+                }
+                let Some(view) = self.textures.get(t) else { continue };
+                let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("shadow leaf"),
+                    layout: &self.leaf_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&self.sampler) },
+                    ],
+                });
+                self.leaf_binds.insert(t.clone(), bind);
+            }
+        }
     }
 
     /// Texture envoyée au GPU ; `linear` : valeurs brutes, sinon couleurs sRGB.
@@ -5999,6 +6162,7 @@ impl Renderer {
                         .map(|t| t.as_deref().unwrap_or("").to_ascii_lowercase())
                         .join("|")
                         + if is_alpha_tested(&m.material_definition) { "|a" } else { "" }
+                        + if is_leaf(&m.material_definition) { "|l" } else { "" }
                         + if m.material_definition == "Terrain" { "|t" } else { "" }
                         + if is_water(&m.material_definition) { "|w" } else { "" }
                         + &glow.iter().flatten().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>()
@@ -6017,6 +6181,7 @@ impl Renderer {
                         + &structure_params(m).map_or(String::new(), |st| format!("|st{st:?}"))
                         + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
                     alpha_test: is_alpha_tested(&m.material_definition),
+                    leaf: is_leaf(&m.material_definition),
                     terrain: m.material_definition == "Terrain",
                     water: is_water(&m.material_definition),
                     ff: ForceField::of(m),
@@ -6461,6 +6626,7 @@ impl Renderer {
         self.layered.retain(|k| !k.starts_with(prefix));
         if n != self.textures.len() {
             self.materials.clear();
+        self.leaf_binds.clear();
         }
     }
 
@@ -6598,6 +6764,7 @@ impl Renderer {
             self.layered.remove(t);
         }
         self.materials.clear();
+        self.leaf_binds.clear();
     }
 
     fn ensure_registered(
@@ -6734,7 +6901,7 @@ impl Renderer {
                 Some(s) => [s.center.x, s.center.z, 100.0, 0.0],
                 None => [0.0; 4],
             },
-            sun: self.sun_color.extend(0.0).to_array(),
+            sun: self.sun_color.extend(if draw_sky { self.sun_gain } else { 1.0 }).to_array(),
             quality: [
                 self.shadow_filter as f32,
                 self.brightness.max(0.0),
@@ -6891,6 +7058,7 @@ impl Renderer {
             self.queue.write_buffer(&self.line_buf, 0, bytemuck::cast_slice(&all));
         }
 
+        self.prepare_leaf_binds();
         let Some((tw, th)) = target.or(self.viewport.as_ref()).map(|t| (t.width, t.height)) else { return };
         let glow_counts = self.update_glows(eye, view_proj, glow_objs, tw, th);
         let (fx_draw, fx_copy) = if fx_active {
@@ -6965,6 +7133,7 @@ impl Renderer {
             decor: self.decor_serial,
             lift: self.decor.as_ref().map_or(0.0, |d| d.lift),
             models: self.models.len(),
+            leaves: self.leaf_binds.len(),
         });
         let far_stale = far_key.is_some() && far_key != self.far_shadow_drawn;
         for (layer, _) in [(1, shadow.is_some()), (2, far_stale)].into_iter().filter(|l| l.1) {
@@ -6976,6 +7145,18 @@ impl Renderer {
                 for b in d.batches.iter().filter(|b| b.shadow) {
                     let Some(model) = self.models.get(&b.asset) else { continue };
                     for m in model.meshes.iter().filter(|m| !m.alpha_test && !m.water && !m.translucent()) {
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+                    }
+                }
+                // feuillages, à part : ils lisent leur texture (sans elle, pas encore d'ombre)
+                pass.set_pipeline(&self.shadow_leaf_pipeline);
+                for b in d.batches.iter().filter(|b| b.shadow) {
+                    let Some(model) = self.models.get(&b.asset) else { continue };
+                    for m in model.meshes.iter().filter(|m| m.alpha_test && !m.water && !m.translucent()) {
+                        let Some(leaf) = m.diffuse.as_ref().and_then(|t| self.leaf_binds.get(t)) else { continue };
+                        pass.set_bind_group(2, leaf, &[]);
                         pass.set_vertex_buffer(0, m.vbuf.slice(..));
                         pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
@@ -7600,6 +7781,8 @@ struct FarShadowKey {
     decor: u64,
     lift: f32,
     models: usize,
+    /// feuillages dont la texture est arrivée
+    leaves: usize,
 }
 
 /// Coins de la zone des ombres lointaines : `r` mètres autour de `c` (calé sur une grille, pour ne

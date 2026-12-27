@@ -502,9 +502,9 @@ pub fn load(
 // ---------------------------------------------------------------- flore du sol
 
 /// Distance (m) jusqu'où la flore du sol (herbes, fougères, nénuphars…) est posée autour de la
-/// caméra : le jeu ne la dessine que de près, et elle compte des dizaines de milliers de plantes
-/// dans ce rayon.
-pub const GROUND_FLORA_RADIUS: f32 = 150.0;
+/// caméra. Le shader du jeu l'efface entre 45 et 60 m (voir `flora_distance` du rendu) ; la marge
+/// couvre le chemin fait par la caméra avant que la flore ne soit reposée.
+pub const GROUND_FLORA_RADIUS: f32 = 60.0 + GROUND_FLORA_REFRESH;
 
 /// La flore est reposée quand une caméra s'éloigne de plus de cette distance (m) du point
 /// autour duquel elle l'a été.
@@ -517,6 +517,8 @@ const FLORA_CHUNK: f32 = 256.0;
 #[derive(Clone, Copy, Debug)]
 struct Plant {
     pos: [f32; 3],
+    /// normale du sol sous la plante, sur laquelle elle est redressée
+    up: Vec3,
     yaw: f32,
     scale: f32,
     /// rang du modèle dans [`GroundFlora::models`]
@@ -634,7 +636,7 @@ impl GroundFlora {
                 }
                 let matrix = Mat4::from_scale_rotation_translation(
                     Vec3::splat(p.scale),
-                    glam::Quat::from_rotation_y(p.yaw),
+                    glam::Quat::from_rotation_arc(Vec3::Y, p.up) * glam::Quat::from_rotation_y(p.yaw),
                     Vec3::new(x, y, z) - origin,
                 );
                 let asset = self.models[p.model as usize].clone();
@@ -671,6 +673,7 @@ impl GroundFlora {
                     let Some(&(model, min_scale, max_scale)) = self.layers.get(&(te.eco, li)) else { continue };
                     for p in plants {
                         let Some(pos) = t.place(p) else { continue };
+                        let up = Vec3::from(t.ground_normal(p));
                         // tirage stable : cap et taille d'après la valeur de la plante
                         let h = p.packed.wrapping_mul(0x9E37_79B9) ^ (p.packed >> 15);
                         let yaw = (h & 0xffff) as f32 / 65536.0 * std::f32::consts::TAU;
@@ -679,7 +682,7 @@ impl GroundFlora {
                         // teinte : octets B, V, R, A (comme une couleur Direct3D)
                         let [b, g, r, _] = p.tint;
                         let tint = [r, g, b].map(|c| crate::sky::srgb_to_linear(c as f32));
-                        out.push(Plant { pos, yaw, scale, model, tint });
+                        out.push(Plant { pos, up, yaw, scale, model, tint });
                     }
                 }
             }
@@ -816,6 +819,9 @@ fn eco_detail(game: &GameData, e: &forgelight::zone::Eco) -> Result<dds::Image> 
     Ok(dds::Image::rgba(c.width, c.height, mips))
 }
 
+/// Côté de l'image de la teinte du sol d'un quart, en points.
+const TINT_SIDE: usize = 128;
+
 /// Carte de mélange d'un quart (128 px, 1 m par pixel) assemblée à partir des tuiles de 64 m du
 /// `.cnk0` de même nom, avec les écosystèmes de chaque tuile (numéros du `.zone`, −1 : aucun).
 ///
@@ -824,6 +830,8 @@ fn eco_detail(game: &GameData, e: &forgelight::zone::Eco) -> Result<dds::Image> 
 /// l'écosystème 0, qui fait le fond. Vérifié avec la flore (`flcli melange`) : les plantes d'un
 /// écosystème tombent là où son canal est fort (≈ 230 sur 255), les autres canaux restant bas.
 /// Les lignes de l'image suivent le x du monde, les colonnes le z, comme la couleur du quart.
+/// L'image rendue fait le double en hauteur : sa moitié basse est la teinte du sol (voir
+/// [`quad_tint`]).
 fn quad_blend(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) -> Option<(dds::Image, Vec<i32>)> {
     const T: usize = 64;
     let (ci, cj) = ((q >> 1) as i32, (q & 1) as i32);
@@ -859,7 +867,55 @@ fn quad_blend(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) 
             }
         }
     }
-    found.then(|| (dds::Image::rgba(2 * T as u32, 2 * T as u32, vec![px]), ecos))
+    px.extend(quad_tint(tiles, a, b, (ci, cj)));
+    found.then(|| (dds::Image::rgba(2 * T as u32, 4 * T as u32, vec![px]), ecos))
+}
+
+/// Teinte du sol d'un quart (`TINT_SIDE` points de côté, RGBA) : la couleur des sommets du
+/// maillage fin du `.cnk0`, sur laquelle le shader `Terrain5LayerLod` du jeu incruste le détail
+/// des écosystèmes. Le premier et le dernier point tombent sur les bords du quart : deux quarts
+/// voisins y lisent la même teinte. Alpha 0 : pas de sommet, teinte inconnue.
+fn quad_tint(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, (ci, cj): (i32, i32)) -> Vec<u8> {
+    const N: usize = TINT_SIDE;
+    let step = 128.0 / (N - 1) as f32;
+    let mut px = vec![0u8; N * N * 4];
+    for t in tiles {
+        let (tz, tx) = (t.x - a, t.y - b);
+        if !(0..4).contains(&tx) || !(0..4).contains(&tz) || tx / 2 != ci || tz / 2 != cj {
+            continue;
+        }
+        let (ox, oz) = ((tx % 2) as f32 * 64.0, (tz % 2) as f32 * 64.0);
+        for tri in &t.triangles {
+            let [Some(p), Some(q), Some(r)] = tri.map(|i| t.vertices.get(i as usize).map(|v| (v[0] + ox, v[1] + oz))) else { continue };
+            let [cp, cq, cr] = tri.map(|i| t.colors.get(i as usize).copied().unwrap_or([128; 4]));
+            let area = (q.0 - p.0) * (r.1 - p.1) - (r.0 - p.0) * (q.1 - p.1);
+            if area.abs() < 1e-6 {
+                continue;
+            }
+            let span = |lo: f32, hi: f32| ((lo / step).ceil().max(0.0) as usize, ((hi / step).floor().max(0.0) as usize).min(N - 1));
+            let (y0, y1) = span(p.0.min(q.0).min(r.0) - 1e-3, p.0.max(q.0).max(r.0) + 1e-3);
+            let (x0, x1) = span(p.1.min(q.1).min(r.1) - 1e-3, p.1.max(q.1).max(r.1) + 1e-3);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let (wx, wz) = (y as f32 * step, x as f32 * step);
+                    let u = ((wx - p.0) * (r.1 - p.1) - (r.0 - p.0) * (wz - p.1)) / area;
+                    let v = ((q.0 - p.0) * (wz - p.1) - (wx - p.0) * (q.1 - p.1)) / area;
+                    if u < -1e-3 || v < -1e-3 || u + v > 1.002 {
+                        continue;
+                    }
+                    let d = (y * N + x) * 4;
+                    // (octets B, V, R, A)
+                    for k in 0..3 {
+                        let c = 2 - k;
+                        let value = cp[c] as f32 * (1.0 - u - v) + cq[c] as f32 * u + cr[c] as f32 * v;
+                        px[d + k] = value.round().clamp(0.0, 255.0) as u8;
+                    }
+                    px[d + 3] = 255;
+                }
+            }
+        }
+    }
+    px
 }
 
 /// Textures de détail des écosystèmes, en deux tableaux à couches de même taille (une couche
@@ -1387,6 +1443,28 @@ pub fn build_overview(game: &GameData, zone_name: &str) -> Result<OverviewImage>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Deux tuiles voisines, deux teintes : chacune colore son côté, les bords compris ; hors des
+    /// tuiles connues, l'alpha reste à 0.
+    #[test]
+    fn ground_tint_reaches_the_edges() {
+        let tile = |x, y, bgra| forgelight::flora::FloraTile {
+            x,
+            y,
+            ecos: Vec::new(),
+            vertices: vec![[0.0, 0.0, 5.0], [64.0, 0.0, 5.0], [0.0, 64.0, 5.0], [64.0, 64.0, 5.0]],
+            colors: vec![bgra; 4],
+            triangles: vec![[0, 1, 2], [1, 3, 2]],
+            blend_dds: Vec::new(),
+            tail: Vec::new(),
+        };
+        // `x` de la tuile suit le z du monde (colonnes), `y` le x (lignes)
+        let px = quad_tint(&[tile(-12, -20, [10, 20, 30, 255]), tile(-11, -20, [40, 50, 60, 255])], -12, -20, (0, 0));
+        let at = |row: usize, col: usize| &px[(row * TINT_SIDE + col) * 4..][..4];
+        assert_eq!(at(0, 0), [30, 20, 10, 255]);
+        assert_eq!(at(0, TINT_SIDE - 1), [60, 50, 40, 255]);
+        assert_eq!(at(TINT_SIDE - 1, 0)[3], 0);
+    }
 
     /// Relief d'un vrai décor comparé à la hauteur exacte du terrain du jeu (dossier du jeu
     /// pris dans la configuration du studio). `cargo test -- --ignored relief_real`
