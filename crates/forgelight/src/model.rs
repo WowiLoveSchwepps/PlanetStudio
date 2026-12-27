@@ -189,7 +189,8 @@ pub struct Mesh {
     /// chenilles (`TankTread`) : défilement de la texture (UV0, en u) par mètre parcouru le long
     /// de l'axe +z du modèle, voir [`tread_rate`] ; 0 pour les autres matériaux
     pub tread: f32,
-    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol et structures : paramètres numériques
+    /// champs de force, hologrammes, bandes `Glow`, eau, Auraxium, brouillard au sol, structures et
+    /// flore du sol : paramètres numériques
     /// du matériau, palette de l'acteur comprise
     /// (`jenkins` du nom, valeurs ; les entiers gardent leurs bits)
     pub params: Vec<(u32, Vec<f32>)>,
@@ -347,6 +348,12 @@ pub struct Model {
     pub covered_slots: Vec<String>,
     /// effets composites de l'acteur (.adr `EffectList`), ex. `EFX_PlantBulbs_1`
     pub effects: Vec<String>,
+}
+
+/// Tangente ou binormale d'un sommet : octets de 0 à 1, à ramener entre −1 et 1, ou nombres décimaux
+/// déjà signés (`Float3` : flore du sol, `BumpSkin`).
+fn frame_vector(ty: ElemType, v: Vec4) -> Vec3 {
+    if ty == ElemType::Float3 { v.truncate() } else { v.truncate() * 2.0 - 1.0 }
 }
 
 fn read_elem(ty: ElemType, b: &[u8]) -> Vec4 {
@@ -591,10 +598,10 @@ impl Model {
                             normal = Some(if e.ty == ElemType::UByte4N { val.truncate() * 2.0 - 1.0 } else { val.truncate() })
                         }
                         ("Tangent", 0) => {
-                            tangent = Some(val.truncate() * 2.0 - 1.0);
+                            tangent = Some(frame_vector(e.ty, val));
                             mirror = if val.w < 0.5 { -1.0 } else { 1.0 };
                         }
-                        ("Binormal", 0) => binormal = Some(val.truncate() * 2.0 - 1.0),
+                        ("Binormal", 0) => binormal = Some(frame_vector(e.ty, val)),
                         ("Texcoord", 0) => uv = Vec2::new(val.x, val.y),
                         ("Texcoord", 1) => uv1 = Some(Vec2::new(val.x, val.y)),
                         ("Texcoord", 2) => uv2 = Some(Vec2::new(val.x, val.y)),
@@ -692,6 +699,7 @@ impl Model {
             let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
             let def_structure = def_name.to_ascii_lowercase().starts_with("structure");
             let def_bump = is_bump_rigid(&def_name);
+            let def_flora = def_name.to_ascii_lowercase().starts_with("floramodel");
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -723,7 +731,7 @@ impl Model {
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
                 tread,
-                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump || def_flora).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))
@@ -771,6 +779,13 @@ fn palette_indexed(map: &[crate::dme::BoneMapEntry], used: impl Iterator<Item = 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn frame_vectors_by_type() {
+        // flore du sol : déjà entre −1 et 1, à ne pas ramener une seconde fois
+        assert_eq!(frame_vector(ElemType::Float3, Vec4::new(-1.0, 0.0, 0.5, 1.0)), Vec3::new(-1.0, 0.0, 0.5));
+        assert_eq!(frame_vector(ElemType::UByte4N, Vec4::new(0.0, 0.5, 1.0, 1.0)), Vec3::new(-1.0, 0.0, 1.0));
+    }
 
     /// Boucle de chenille : brin du bas (y = 0) où u croît de 0,25 par mètre vers +z, brin du
     /// haut (y = 1) où il décroît, deux sommets de large.

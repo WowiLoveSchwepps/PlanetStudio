@@ -1340,11 +1340,12 @@ fn shadow_strength(xml: &str, zone: &str, hour: f32) -> f32 {
 const LIVE_DAY_SUN: f32 = 2.3;
 
 /// Gain du soleil sur les surfaces (voir [`LIVE_DAY_SUN`]) : entier de jour, 1 sous la lune (non
-/// mesuré), en fondu entre les deux selon la luminosité de l'astre. Le gain est entier à partir de
-/// 5,1 h (deux captures) ; avant 4,9 h, le soleil sur une piste et dans une salle (deux autres) n'en
-/// demande pas.
+/// mesuré), en fondu entre les deux selon la luminosité de l'astre. À l'aube d'Indar, le sol et
+/// l'herbe de cinq captures, datées par la hauteur du soleil ou par les ombres, demandent un gain de
+/// 1,2 à 4,9 h, 1,45 à 5,14 h, 2 à 5,2 h et 2,3 à 5,95 h : la montée va de 4,9 h à 5,55 h. Entière dès
+/// 5,1 h, comme avant, elle rendait l'herbe et le sol trop clairs.
 fn sun_gain(live: bool, sun: Option<&Sun>) -> f32 {
-    let day = sun.map_or(0.0, |s| ((s.intensity - 0.55) / 0.05).clamp(0.0, 1.0));
+    let day = sun.map_or(0.0, |s| ((s.intensity - 0.55) / 0.11).clamp(0.0, 1.0));
     if live { 1.0 + (LIVE_DAY_SUN - 1.0) * day } else { 1.0 }
 }
 

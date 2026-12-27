@@ -809,7 +809,9 @@ pub struct TerrainParts {
 
 /// Carte de normales d'un quart, rangée comme un `_N` (X dans A, Y dans G) mais en repère du
 /// monde : X = x du monde (alpha de `ColorNX`), Y = z du monde (alpha de `SpecNY`). Convention
-/// vérifiée contre les normales du maillage (flcli `normales`, cos moyen ≈ 0,97).
+/// vérifiée contre les normales du maillage (flcli `normales`, cos moyen ≈ 0,97). Les deux canaux
+/// libres portent le spéculaire (R) et le lissé (B), rouge et vert de `SpecNY` : le shader du
+/// terrain lointain du jeu (`TerrainLodTile`) prend l'un tel quel et 1 − l'autre comme rugosité.
 fn terrain_normals(color: &dds::Image, spec: &dds::Image) -> Option<dds::Image> {
     if (color.width, color.height) != (spec.width, spec.height) {
         return None;
@@ -820,7 +822,7 @@ fn terrain_normals(color: &dds::Image, spec: &dds::Image) -> Option<dds::Image> 
         .zip(&spec.mips)
         .take_while(|(c, s)| c.len() == s.len())
         .map(|(c, s)| {
-            c.chunks_exact(4).zip(s.chunks_exact(4)).flat_map(|(c, s)| [128, s[3], 128, c[3]]).collect()
+            c.chunks_exact(4).zip(s.chunks_exact(4)).flat_map(|(c, s)| [s[0], s[3], s[1], c[3]]).collect()
         })
         .collect();
     (!mips.is_empty()).then(|| dds::Image::rgba(color.width, color.height, mips))

@@ -722,8 +722,8 @@ struct VOut {
     @location(7) opos: vec3<f32>,
 };
 
-// terrain sans détail (au loin, quarts sans carte de mélange) : spéculaire et brillance moyens
-// des écosystèmes du jeu (milieu de leurs bornes `specMinMax`)
+// terrain sans carte de relief : spéculaire et brillance moyens des écosystèmes du jeu (milieu de
+// leurs bornes `specMinMax`). Les autres quarts ont les leurs (`decor::terrain_normals`)
 const TERRAIN_FAR_SPEC: vec2<f32> = vec2<f32>(0.3, 0.25);
 // camouflage en niveaux de gris : luminosité (linéaire) de _C pour laquelle le motif garde ses
 // valeurs telles quelles (dégradé calé sur la tenue)
@@ -890,11 +890,6 @@ fn vs_main(v: VIn) -> VOut {
 fn flora_distance(p: vec3<f32>) -> f32 {
     return length((p - g.cam_pos.xyz) * vec3<f32>(1.0 / 60.0, 1.0 / 120.0, 1.0 / 60.0));
 }
-// Part de la verticale de la plante dans sa normale : le jeu y tire la normale des brins, qui
-// s'éclairent alors comme le sol (`g_BiasNormals`, `g_Transmittance`). Ces deux réglages sont
-// posés par le moteur, dans aucun fichier : valeur calée sur des captures d'Indar.
-const FLORA_UP: f32 = 0.75;
-
 // décor : modèles rigides instanciés, une matrice monde par instance (dans `bones`) ; sa ligne w
 // porte la teinte de la flore du sol
 @vertex
@@ -923,8 +918,8 @@ fn vs_static(v: VIn, @builtin(instance_index) inst: u32) -> VOut {
     o.tint = vec3<f32>(raw[0].w, raw[1].w, raw[2].w);
     o.opos = v.pos;
     if (flora) {
-        o.normal = mix(normalize(o.normal), normalize(raw[1].xyz), FLORA_UP);
-        o.tangent.w = 0.0;
+        // la flore n'a pas d'Auraxium : la place porte la verticale de la plante
+        o.opos = normalize(raw[1].xyz);
         // trop loin : triangles vides
         if (far > 1.0) { o.clip = vec4<f32>(0.0, 0.0, 0.0, 1.0); }
     }
@@ -1625,6 +1620,12 @@ fn shade(i: VOut) -> vec4<f32> {
         // sur une face vue de dos, on garde la même perturbation de l'autre côté
         n = normalize(p - n0 * dot(p, n0) + ng * abs(dot(p, n0)));
     }
+    // flore du sol (shader `floraModel`) : sa normale, relief compris, est ensuite tirée vers la
+    // verticale de la plante, de `BiasNormals` + `Transmittance` × (1 − `BiasNormals`) : presque
+    // tout pour l'herbe, qui s'éclaire alors comme le sol, un tiers pour les cailloux
+    if (flora) {
+        n = normalize(mix(n, normalize(i.opos), mat.eco_size[0].y));
+    }
     // bandes `Glow` : le jeu les éclaire comme si elles faisaient face à la caméra
     if (glowing) {
         n = -normalize(vec3<f32>(g.view_proj[0].w, g.view_proj[1].w, g.view_proj[2].w));
@@ -1720,10 +1721,14 @@ fn shade(i: VOut) -> vec4<f32> {
     // terrain : détail des écosystèmes de près (texture du sol vue de dessus, roche projetée
     // sur les trois axes dans les pentes). Seule la luminosité du détail module la couleur.
     // `terrain_spec` : spéculaire et brillance (voir `TERRAIN_FAR_SPEC`)
-    var terrain_spec = TERRAIN_FAR_SPEC;
+    // (bleu à 1 : carte plate par défaut, sans valeurs)
+    let far_spec = select(TERRAIN_FAR_SPEC, tn.rb, tn.b < 0.999);
+    var terrain_spec = far_spec;
     if (terrain) {
-        // distance du détail réglée par la qualité du terrain (110 m : réglage d'origine)
-        var fade = 1.0 - smoothstep(g.quality2.y * 0.18, g.quality2.y, length(g.cam_pos.xyz - i.wpos));
+        // distance du détail réglée par la qualité du terrain. Le jeu garde le détail entier jusqu'à
+        // une limite (vers 220 m au réglage le plus haut, mesuré sur des captures ; son shader
+        // `Terrain5LayerLod` ne l'estompe pas), puis passe à la couleur cuite : ici sur 36 m
+        var fade = 1.0 - smoothstep(g.quality2.y - 36.0, g.quality2.y, length(g.cam_pos.xyz - i.wpos));
         // bords du quart (128 m) dont le voisin a un autre détail : estompé sur 16 m, pour passer
         // de l'un à l'autre sans marche. UV : x suit z du monde, y suit x.
         let edges = u32(mat.extra.z + 0.5);
@@ -1773,7 +1778,7 @@ fn shade(i: VOut) -> vec4<f32> {
         let p1 = eco_plane(a1, select(-1.0, 1.0, n[a1] > 0.0), at, gx, gy);
         let p2 = eco_plane(a2, select(-1.0, 1.0, n[a2] > 0.0), at, gx, gy);
         var col = vec3<f32>(0.5);
-        var spc = TERRAIN_FAR_SPEC;
+        var spc = far_spec;
         var dn = vec3<f32>(0.0);
         // couleur de près (sRGB)
         let far = to_srgb(base);
@@ -1805,7 +1810,7 @@ fn shade(i: VOut) -> vec4<f32> {
                     cover_m *= 1.0 - am;
                 }
             }
-            var s0 = EcoSample(vec4<f32>(0.5), TERRAIN_FAR_SPEC, vec3<f32>(0.0));
+            var s0 = EcoSample(vec4<f32>(0.5), far_spec, vec3<f32>(0.0));
             if (cover > 0.003) { s0 = eco_sample(slot, p1, p2, w2); }
             col = s0.c.rgb * cover + acc_c;
             spc = s0.s * cover + acc_s;
@@ -1825,9 +1830,9 @@ fn shade(i: VOut) -> vec4<f32> {
             near = overlay(vec4<f32>(tint, 0.0), vec4<f32>(col, 0.0)).rgb;
         }
         // au loin (réglage de qualité) et au bord des quarts, le détail s'efface : couleur cuite
-        // du quart, sol plat, spéculaire moyen
+        // du quart, sol plat, son propre spéculaire
         dn = dn * fade;
-        terrain_spec = mix(TERRAIN_FAR_SPEC, spc, fade);
+        terrain_spec = mix(far_spec, spc, fade);
         base = to_linear(mix(far, near, fade));
         if (g.flags.x > 0.5) {
             // normale du jeu : la normale tournée de la penchée du détail (axes échangés)
@@ -1880,14 +1885,16 @@ fn shade(i: VOut) -> vec4<f32> {
     // terrain : rugosité = 1 − brillance, comme le `gbuffer2` du jeu
     // flore du sol (shader `floraModel`) : G lissé, R reflet
     let rough_leaf = select(select(0.85, clamp(1.0 - terrain_spec.y, 0.08, 1.0), terrain), water_rough, water);
-    let rough0 = select(select(clamp(ts.a, 0.08, 1.0), rough_leaf, leaf), clamp(1.0 - ts.g, 0.08, 1.0), flora);
+    // (bornes du matériau : `SpecMin` et `SpecMax`, `SpecSmoothnessMin` et `Max` ; sans carte, le maximum)
+    let flora_s = mix(mat.eco_size[1].xz, mat.eco_size[1].yw, select(vec2<f32>(1.0), ts.rg, mat.eco_size[0].w > 0.5));
+    let rough0 = select(select(clamp(ts.a, 0.08, 1.0), rough_leaf, leaf), clamp(1.0 - flora_s.y, 0.08, 1.0), flora);
     // tissu ou armure mouillés : film d'eau brillant
     var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
     var emis = select(ts.b, 0.0, leaf);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
     // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
-    let glaze = select(select(ts.g, ts.r, flora), terrain_spec.x, terrain);
+    let glaze = select(select(ts.g, flora_s.x, flora), terrain_spec.x, terrain);
     var occ = select(glaze * glaze, water_refl, water);
     // Auraxium : l'alpha de la table mêle `auMetallicMin` et `Max` (métal), `auSmoothnessMin` et
     // `Max` (brillance), `auDielectricMin` et `Max` (reflet des parties non métalliques, que le jeu
@@ -1917,7 +1924,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let l = surface_light();
     let h = normalize(l + v);
     // ombre portée : décalage le long de la normale géométrique tournée vers le soleil
-    var nl = n0;
+    var nl = select(n0, n, flora);
     if (dot(nl, l) < 0.0) { nl = -nl; }
     let sun_c = char_shadow_at(i.wpos, nl);
     // (actor.flags.z : personnage que le décor n'ombre pas, éclairage de cinéma)
@@ -1926,13 +1933,15 @@ fn shade(i: VOut) -> vec4<f32> {
     // Feuilles : le bleu de leur `_S` dit combien elles laissent passer la lumière (shaders
     // `FoliageInstanced` et `globalLight` du jeu). Au soleil, l'éclairage déborde sur les bords ;
     // à contre-jour, la feuille s'allume de sa propre couleur, d'autant plus qu'elle est sombre.
+    // Flore du sol : le même calcul, avec la `Transmittance` de son matériau (à contre-jour,
+    // seulement s'il est `DoubleSided`).
     var sun_diff = ndl;
-    if (mat.flags.z > 1.5) {
-        let s = clamp(ts.b, 0.0, 1.0);
+    if (mat.flags.z > 1.5 || flora) {
+        let s = clamp(select(ts.b, mat.eco_size[0].x, flora), 0.0, 1.0);
         let nl0 = dot(n, l);
         let wrap = 1.0 + s * s;
         let dark = min(1.0 / max(max(base.r, max(base.g, base.b)), 1e-3) - 1.0, 2.0);
-        let through = clamp(-nl0, 0.0, 1.0) * max(dot(n, v), 0.0) * s * dark;
+        let through = clamp(-nl0, 0.0, 1.0) * max(dot(n, v), 0.0) * s * dark * select(1.0, mat.eco_size[0].z, flora);
         sun_diff = ((clamp(nl0 + s * s, 0.0, 1.0) / (wrap * wrap) + through) * sun_c * sun_d);
     }
     let ndh = max(dot(n, h), 0.0);
@@ -3359,6 +3368,8 @@ struct GpuMesh {
     /// structures du jeu (`Structure`, `StructureBlend`, `StructureTint`, `StructureSnow`), voir
     /// [`StructureMat`]
     structure: Option<StructureMat>,
+    /// flore du sol : réglages de la plante (voir [`flora_params`])
+    flora: Option<[f32; 8]>,
     /// chenilles : défilement de u par mètre parcouru (`forgelight::Mesh::tread`)
     tread: f32,
 }
@@ -3860,7 +3871,7 @@ fn is_alpha_tested(material_definition: &str) -> bool {
 }
 
 /// Feuilles des arbres et des buissons (effets `Foliage` et `FoliageInstanced` du jeu). L'herbe
-/// (`FloraModel`) ne laisse pas passer la lumière.
+/// (`FloraModel`) a ses propres réglages, voir [`flora_params`].
 fn is_leaf(material_definition: &str) -> bool {
     material_definition.to_ascii_lowercase().starts_with("foliage")
 }
@@ -3871,14 +3882,44 @@ fn is_leaf(material_definition: &str) -> bool {
 const MOON_CONTRAST: f32 = 6.0;
 
 /// Sommets d'un maillage, poids du vent compris (`Vertex::color`). Les herbes de la flore du sol
-/// (`floraModelInstanced`) se balancent selon leur hauteur : poids −1, voir `sway_offset`.
+/// (`floraModelInstanced`) se balancent selon leur hauteur : poids −1, voir `sway_offset`. Celles
+/// que leur matériau en dispense (`EnableSway` à 0 : cailloux, blocs de neige) ne bougent pas.
 fn wind_vertices(m: &forgelight::Mesh) -> std::borrow::Cow<'_, [forgelight::Vertex]> {
-    if !m.material_definition.to_ascii_lowercase().starts_with("floramodel") {
+    if !is_flora_model(m) {
         return std::borrow::Cow::Borrowed(&m.vertices);
     }
+    let sway = m.param("EnableSway").and_then(|v| v.first()).is_none_or(|x| x.to_bits() != 0);
     let mut v = m.vertices.clone();
-    v.iter_mut().for_each(|v| v.color = [-1.0; 4]);
+    v.iter_mut().for_each(|v| v.color = [if sway { -1.0 } else { 0.0 }; 4]);
     std::borrow::Cow::Owned(v)
+}
+
+fn is_flora_model(m: &forgelight::Mesh) -> bool {
+    m.material_definition.to_ascii_lowercase().starts_with("floramodel")
+}
+
+/// Réglages d'une plante de la flore du sol, écrits dans son matériau et propres à chacune : part
+/// de lumière qui traverse (`Transmittance` : 0,7 à 0,85 pour l'herbe, 0,3 pour un caillou
+/// d'Esamir), part de la verticale dans la normale (`BiasNormals`, à laquelle le shader ajoute la
+/// transmission), deux faces, carte spéculaire présente ; puis bornes du reflet et du lissé.
+fn flora_params(m: &forgelight::Mesh) -> Option<[f32; 8]> {
+    if !is_flora_model(m) {
+        return None;
+    }
+    let f = |name: &str, default: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(default);
+    let through = f("Transmittance", 0.0).clamp(0.0, 1.0);
+    let bias = f("BiasNormals", 0.0).clamp(0.0, 1.0);
+    let two_sided = m.param("DoubleSided").and_then(|v| v.first()).is_some_and(|x| x.to_bits() != 0);
+    Some([
+        through,
+        bias + through * (1.0 - bias),
+        if two_sided { 1.0 } else { 0.0 },
+        if m.specular.is_some() { 1.0 } else { 0.0 },
+        f("SpecMin", 0.0),
+        f("SpecMax", 0.0),
+        f("SpecSmoothnessMin", 0.0),
+        f("SpecSmoothnessMax", 0.0),
+    ])
 }
 
 /// Les cartes de données (relief, spéculaire) ne sont pas en sRGB.
@@ -6265,6 +6306,9 @@ impl Renderer {
             params[11] = 0.0;
             params[16..36].copy_from_slice(k);
         }
+        if let Some(k) = &mesh.flora {
+            params[36..44].copy_from_slice(k);
+        }
         if let Some(k) = &mesh.glow_bands {
             params[15] = 2.0;
             params[16..36].copy_from_slice(k.as_flattened());
@@ -6528,6 +6572,7 @@ impl Renderer {
                         + &m.bump_detail().map_or(String::new(), |(cube, k)| format!("|b{k}{}", cube.to_ascii_lowercase()))
                         + &if m.tread != 0.0 { format!("|tr{}", m.tread) } else { String::new() }
                         + &structure_params(m).map_or(String::new(), |st| format!("|st{st:?}"))
+                        + &flora_params(m).map_or(String::new(), |k| format!("|fl{k:?}"))
                         + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
                     alpha_test: is_alpha_tested(&m.material_definition),
                     leaf: is_leaf(&m.material_definition),
@@ -6561,6 +6606,7 @@ impl Renderer {
                     aur_lookup: m.aur_lookup().map(|t| t.to_ascii_lowercase()),
                     aur_k: aur_params(m),
                     structure: structure_params(m),
+                    flora: flora_params(m),
                     tread: m.tread,
                 }
             })
