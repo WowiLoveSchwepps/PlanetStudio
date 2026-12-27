@@ -27,6 +27,8 @@ use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Normales du décor, ramenées de [−1, 1] à [0, 1].
+pub const NORMAL_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgb10a2Unorm;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// Taille de l'occlusion ambiante par défaut et au plus : `a_fAOSize` du jeu (part de la hauteur de
 /// l'image), que son shader borne aussi à 1/8.
@@ -50,6 +52,27 @@ fn bloom_shape(strength: f32) -> (f32, f32) {
     let over = (s - 1.0).clamp(0.0, 2.0);
     (s.min(1.0) + over * BLOOM_EXTRA, BLOOM_SCATTER + (BLOOM_SCATTER_MAX - BLOOM_SCATTER) * over / 2.0)
 }
+/// Halo du jeu : nombre de réductions, chacune de moitié, qui pèsent autant (`g_BloomBlurStages`), et
+/// hauteur de l'image où elles se font. Calés ensemble sur une capture d'Esamir (lueur d'une lampe
+/// de plafond, de 1 à 8 pixels de son bord), et rapportés ici à la hauteur du rendu : la lueur garde
+/// la même taille à l'écran, quelle que soit la définition.
+const GAME_BLOOM_LEVELS: f32 = 4.0;
+const GAME_BLOOM_HEIGHT: f32 = 6220.0;
+
+/// Poids du halo du jeu dans une image haute de `height` pixels : (part des réductions plus fines
+/// qu'un pixel, soit l'image nette ; part de chacun des niveaux). Leur somme vaut 1.
+fn game_bloom_weights(height: f32, levels: usize) -> (f32, Vec<f32>) {
+    let end = GAME_BLOOM_LEVELS + (height.max(1.0) / GAME_BLOOM_HEIGHT).log2();
+    let start = end - GAME_BLOOM_LEVELS;
+    let over = |a: f32, b: f32| (b.min(end) - a.max(start)).max(0.0) / GAME_BLOOM_LEVELS;
+    let mut w: Vec<f32> = (0..levels).map(|i| over(i as f32, i as f32 + 1.0)).collect();
+    if let Some(last) = w.last_mut() {
+        // image très haute : le plus petit niveau tient lieu des suivants
+        *last += over(levels as f32, f32::INFINITY);
+    }
+    (over(f32::NEG_INFINITY, 0.0), w)
+}
+
 /// part du halo proche qui éclaire la saleté de l'objectif (× 0,25 dans le shader)
 const DIRT_BLOOM: f32 = 2.0;
 
@@ -138,9 +161,10 @@ struct PostU {
     lens: vec4<f32>,
     // reflets du soleil : x actifs, y grossissement (`g_flareZoom` du jeu), z, w taille du masque
     flare: vec4<f32>,
-    // couleur des reflets (`g_flareColor` du jeu : lumière du soleil × force), w libre
+    // couleur des reflets (`g_flareColor` du jeu : lumière du soleil × force), w force du halo
+    // du jeu (0 : halo du studio)
     flare_color: vec4<f32>,
-    // direction du soleil (monde, vers lui), w libre
+    // direction du soleil (monde, vers lui), w : 1 = halo du jeu, même coupé
     sun: vec4<f32>,
     // lumière du ciel aux coins de l'image entière (haut gauche, haut droite, bas gauche, bas
     // droite), pour la saleté de l'objectif
@@ -298,8 +322,9 @@ fn ssr_weight(rough: f32) -> f32 {
 
 /// Reflets d'écran, d'après le principe de `SslrCast` du jeu : du point vu part un rayon, renvoyé
 /// par la surface, qu'on suit dans l'image déjà dessinée jusqu'à ce qu'il passe derrière quelque
-/// chose. Comme dans le jeu, la normale vient de la profondeur seule, la couleur trouvée est ramenée
-/// sous le blanc sans changer de teinte, et le reflet s'efface sur le dernier dixième de l'image.
+/// chose. Comme dans la version de haute qualité du jeu, la normale est celle du décor, relief des
+/// textures compris (il disperse les reflets), la couleur trouvée est ramenée sous le blanc sans
+/// changer de teinte, et le reflet s'efface sur le dernier cinquième de l'image.
 /// La marche est celle du studio : pas égaux à l'écran, puis dichotomie. Sortie : couleur trouvée,
 /// alpha 1 si la surface reçoit des reflets.
 const SSR_SHADER: &str = r#"
@@ -308,6 +333,23 @@ const SSR_SHADER: &str = r#"
 // image entière réduite (photo par tuiles), sinon la même que `t_src`
 @group(0) @binding(5) var t_guide_src: texture_2d<f32>;
 @group(0) @binding(6) var s_lin: sampler;
+@group(0) @binding(7) var t_normal: texture_2d<f32>;
+
+// normale de la surface, relief des textures compris : moyenne des quatre points voisins d'un point
+// de la demi-résolution, sans ceux d'une autre surface
+fn ssr_normal(pix: vec2<i32>, c: vec4<f32>) -> vec3<f32> {
+    let geo = normal_at(pix, c);
+    var sum = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let q = clamp(pix - vec2<i32>(i & 1, i >> 1), vec2<i32>(0), vec2<i32>(pu.size.xy) - 1);
+        let near = max(1.0 - 20.0 * abs(world_at(q).w / c.w - 1.0), 0.0);
+        sum += (textureLoad(t_normal, q, 0).rgb * 2.0 - 1.0) * near;
+    }
+    let len = length(sum);
+    // (ni nulle, ni tournée à l'opposé de la surface vue)
+    if (len < 1e-3 || dot(sum, geo) <= 0.0) { return geo; }
+    return sum / len;
+}
 
 const SSR_STEPS: i32 = 48;
 const SSR_REACH: f32 = 200.0;
@@ -327,7 +369,7 @@ fn fs_ssr(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let c = world_at(pix);
     if (c.w <= 0.0 || ssr_weight(textureLoad(t_amb, pix, 0).a) <= 0.001) { return vec4<f32>(0.0); }
     let none = vec4<f32>(0.0, 0.0, 0.0, 1.0);
-    let n = normal_at(pix, c);
+    let n = ssr_normal(pix, c);
     let to_p = c.xyz - pu.eye.xyz;
     let dist = length(to_p);
     let r = reflect(to_p / max(dist, 1e-4), n);
@@ -383,7 +425,7 @@ fn fs_ssr(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     }
     if (hit < 0.0) { return none; }
     let uv = s0 + ds * hit;
-    let fade = max(abs(uv - 0.5) - 0.4, vec2<f32>(0.0)) * 10.0;
+    let fade = max(abs(uv - 0.5) - 0.3, vec2<f32>(0.0)) * 5.0;
     var col: vec3<f32>;
     if (pu.guide.x > 0.5) {
         col = textureSampleLevel(t_guide_src, s_lin, uv, 0.0).rgb;
@@ -398,11 +440,18 @@ fn fs_ssr(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
 "#;
 
 /// Ajout des reflets d'écran à la scène, d'autant plus flous que la surface est rugueuse (le jeu
-/// lit pour cela un niveau réduit, 2^(1,6 (rugosité / 0,6)^1,8) fois plus petit).
+/// lit pour cela un niveau réduit, 2^(1,6 (rugosité / 0,6)^1,8) fois plus petit) et que sa normale
+/// change d'un point au suivant.
 const SSR_ADD_SHADER: &str = r#"
 @group(0) @binding(1) var t_ssr: texture_2d<f32>;
 @group(0) @binding(2) var t_amb: texture_2d<f32>;
 @group(0) @binding(3) var s_lin: sampler;
+@group(0) @binding(4) var t_normal: texture_2d<f32>;
+
+fn add_normal(pix: vec2<i32>) -> vec3<f32> {
+    let n = textureLoad(t_normal, clamp(pix, vec2<i32>(0), vec2<i32>(pu.size.xy) - 1), 0).rgb * 2.0 - 1.0;
+    return n * inverseSqrt(max(dot(n, n), 1e-6));
+}
 
 @fragment
 fn fs_ssr_add(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
@@ -410,7 +459,15 @@ fn fs_ssr_add(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let k = ssr_weight(rough) * pu.ssr.x / max(pu.ssr.y, 1e-4);
     if (k <= 0.0) { discard; }
     let uv = fc.xy / pu.size.xy;
-    let radius = 0.7 * exp2(1.6 * pow(max(rough, 0.0) / 0.6, 1.8)) * max(pu.frame.w / 1080.0, 0.5);
+    // le relief brouille le reflet autant que la rugosité : écart le plus grand avec un point voisin
+    let p = vec2<i32>(fc.xy);
+    let n = add_normal(p);
+    let same = min(
+        min(abs(dot(n, add_normal(p + vec2<i32>(1, 0)))), abs(dot(n, add_normal(p - vec2<i32>(1, 0))))),
+        min(abs(dot(n, add_normal(p + vec2<i32>(0, 1)))), abs(dot(n, add_normal(p - vec2<i32>(0, 1))))),
+    );
+    let level = min(1.6 * pow(max(rough, 0.0) / 0.6, 1.8) + 10.0 * max(0.99 - same, 0.0), 5.0);
+    let radius = 0.7 * exp2(level) * max(pu.frame.w / 1080.0, 0.5);
     var sum = textureSampleLevel(t_ssr, s_lin, uv, 0.0);
     for (var i = 0; i < 12; i++) {
         let a = f32(i) * 2.3999632;
@@ -735,7 +792,7 @@ const BLOOM_SHADER: &str = r#"
 struct LevelU {
     // xy : texel de la source ; z : seuil ; w : genou
     src: vec4<f32>,
-    // xy : texel de la destination
+    // xy : texel de la destination ; z : 1 = halo du jeu (toute l'image, sans seuil)
     dst: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> lv: LevelU;
@@ -744,17 +801,23 @@ struct LevelU {
 
 // `extract` : extraction (seuil lu dans `lv.src`, appliqué à chaque lecture comme l'assemblage
 // l'applique à chaque pixel)
-fn tap(uv: vec2<f32>, extract: bool) -> vec3<f32> {
-    let c = textureSampleLevel(t_src, s_lin, uv, 0.0).rgb;
+// Halo du jeu : rgb garde toute l'image (au plafond près), et alpha l'intensité de ce qui dépasse
+// le seuil, dont la saleté de l'objectif s'éclaire.
+fn tap(uv: vec2<f32>, extract: bool) -> vec4<f32> {
+    let c = textureSampleLevel(t_src, s_lin, uv, 0.0);
     if (!extract) { return c; }
-    return bloom_excess(c, lv.src.z, lv.src.w);
+    let e = bloom_excess(c.rgb, lv.src.z, lv.src.w);
+    let a = max(e.r, max(e.g, e.b));
+    if (lv.dst.z < 0.5) { return vec4<f32>(e, a); }
+    let m = max(c.r, max(c.g, c.b));
+    return vec4<f32>(c.rgb * min(1.0, BLOOM_CAP / max(m, 1e-4)), a);
 }
 
 // Réduction de moitié sur 13 lectures (Jimenez, « Next Generation Post Processing in Call of
 // Duty: Advanced Warfare ») : chaque lecture bilinéaire moyenne 4 texels, l'ensemble couvre
 // 6 × 6 texels de la source. Plus ronde que 4 lectures : pas de carrés ni de pulsation quand
 // une petite lumière se déplace d'un pixel.
-fn down13(uv: vec2<f32>, extract: bool) -> vec3<f32> {
+fn down13(uv: vec2<f32>, extract: bool) -> vec4<f32> {
     let o = lv.src.xy;
     let a = tap(uv + o * vec2<f32>(-2.0, -2.0), extract);
     let b = tap(uv + o * vec2<f32>(0.0, -2.0), extract);
@@ -775,12 +838,12 @@ fn down13(uv: vec2<f32>, extract: bool) -> vec3<f32> {
 // extraction de ce qui dépasse le seuil, et première réduction
 @fragment
 fn fs_prefilter(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(down13(fc.xy * lv.dst.xy, true), 1.0);
+    return down13(fc.xy * lv.dst.xy, true);
 }
 
 @fragment
 fn fs_down(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
-    return vec4<f32>(down13(fc.xy * lv.dst.xy, false), 1.0);
+    return down13(fc.xy * lv.dst.xy, false);
 }
 
 // Remontée : le niveau plus petit, lissé par une tente 3 × 3, est mélangé au niveau de
@@ -789,16 +852,16 @@ fn fs_down(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
 fn fs_up(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = fc.xy * lv.dst.xy;
     let o = lv.src.xy;
-    var c = textureSampleLevel(t_src, s_lin, uv, 0.0).rgb * 4.0;
-    c += (textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, 0.0), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, 0.0), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(0.0, -o.y), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(0.0, o.y), 0.0).rgb) * 2.0;
-    c += textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, -o.y), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, -o.y), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, o.y), 0.0).rgb
-        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, o.y), 0.0).rgb;
-    return vec4<f32>(c / 16.0, 1.0);
+    var c = textureSampleLevel(t_src, s_lin, uv, 0.0) * 4.0;
+    c += (textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, 0.0), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, 0.0), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(0.0, -o.y), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(0.0, o.y), 0.0)) * 2.0;
+    c += textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, -o.y), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, -o.y), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(-o.x, o.y), 0.0)
+        + textureSampleLevel(t_src, s_lin, uv + vec2<f32>(o.x, o.y), 0.0);
+    return c / 16.0;
 }
 "#;
 
@@ -807,10 +870,12 @@ const RESOLVE_SHADER: &str = r#"
 @group(0) @binding(0) var t_ms: texture_multisampled_2d<f32>;
 // lumière d'ambiance des échantillons, moyennée avec les mêmes poids que leur couleur
 @group(0) @binding(1) var t_ms_amb: texture_multisampled_2d<f32>;
+@group(0) @binding(2) var t_ms_normal: texture_multisampled_2d<f32>;
 
 struct Resolved {
     @location(0) color: vec4<f32>,
     @location(1) ambient: vec4<f32>,
+    @location(2) normal: vec4<f32>,
 };
 
 @fragment
@@ -819,6 +884,7 @@ fn fs_resolve(@builtin(position) fc: vec4<f32>) -> Resolved {
     let n = i32(textureNumSamples(t_ms));
     var sum = vec3<f32>(0.0);
     var amb = vec4<f32>(0.0);
+    var normal = vec4<f32>(0.0);
     var wsum = 0.0;
     for (var s = 0; s < n; s++) {
         // borné : la déformation du décor vu à travers un bouclier (`screen_shift`) retire l'image
@@ -829,10 +895,11 @@ fn fs_resolve(@builtin(position) fc: vec4<f32>) -> Resolved {
         let w = 1.0 / (1.0 + max(c.r, max(c.g, c.b)));
         sum += c * w;
         amb += textureLoad(t_ms_amb, p, s) * w;
+        normal += textureLoad(t_ms_normal, p, s) * w;
         wsum += w;
     }
     let k = 1.0 / max(wsum, 1e-6);
-    return Resolved(vec4<f32>(sum * k, 1.0), amb * k);
+    return Resolved(vec4<f32>(sum * k, 1.0), amb * k, normal * k);
 }
 "#;
 
@@ -1129,19 +1196,45 @@ fn game_vignette(uv: vec2<f32>, size: vec2<f32>, strength: f32) -> f32 {
     return 1.0 - 0.75 * strength * min(dot(p, p) / dot(size, size), 1.0);
 }
 
+// décalage du halo rouge et bleu du jeu (part de la hauteur), calé sur une capture d'Esamir : plus
+// grand, un liseré vert absent du jeu apparaît au bout des lampes jaunes
+const BLOOM_SHIFT: f32 = 0.0004;
+
+// part d'un niveau du halo qui dépasse le seuil : tout avec le halo du studio ; avec celui du jeu,
+// sa teinte, bleuie comme dans le jeu (`LensEffects`), à l'intensité gardée dans alpha
+fn bright_part(b: vec4<f32>) -> vec3<f32> {
+    if (pu.sun.w < 0.5) { return b.rgb; }
+    let c = b.rgb * vec3<f32>(0.31, 0.93, 1.0);
+    return c * b.a / max(max(c.r, max(c.g, c.b)), 1e-4);
+}
+
 @fragment
 fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = fc.xy / pu.size.xy;
     var c = textureLoad(t_hdr, vec2<i32>(fc.xy), 0).rgb;
     // l'occlusion est déjà appliquée par la profondeur de champ ou le flou de mouvement
     if (pu.dof.x < 0.5) { c = occluded(c, textureLoad(t_amb, vec2<i32>(fc.xy), 0).rgb, uv); }
-    let bloom = textureSampleLevel(t_bloom, s_lin, uv, 0.0).rgb;
+    let bloom4 = textureSampleLevel(t_bloom, s_lin, uv, 0.0);
+    let bloom = bloom4.rgb;
     // Un pixel ne s'éclaire pas de son propre halo : on lui retire la part du halo qui vient de
     // lui-même (au plus ce qui dépasse le seuil chez lui). Une grande zone claire (ciel autour du
     // soleil, lueur toute proche), dont le halo vaut à peu près son propre excès, ne blanchit
     // donc pas : seuls ses bords débordent. Une petite lumière, dont le halo étalé est bien plus
     // faible que son cœur, garde ce cœur intact et s'entoure du halo entier.
-    if (pu.params.z > 0.0) {
+    if (pu.flare_color.w > 0.0) {
+        // halo du jeu : l'image entière floutée, mêlée à la nette pour une petite part. La nette
+        // s'efface d'autant là où elle est claire (jamais dans le noir).
+        let m = max(c.r, max(c.g, c.b)) * pu.game.z;
+        // Le flou se décale vers les bords de l'image : vers le centre pour le rouge, vers
+        // l'extérieur pour le bleu, le vert à moitié de chaque côté.
+        let fu = (fc.xy + pu.frame.xy) / pu.frame.zw;
+        let d = fu * 2.0 - 1.0;
+        let shift = (0.5 - fu) * (8.0 * dot(d, d) * BLOOM_SHIFT * pu.frame.w) / pu.size.xy;
+        let red = textureSampleLevel(t_bloom, s_lin, uv - shift, 0.0).rgb;
+        let blue = textureSampleLevel(t_bloom, s_lin, uv + shift, 0.0).rgb;
+        let halo = vec3<f32>(red.r, 0.5 * (red.g + blue.g), blue.b);
+        c = c * (1.0 - (1.0 - exp(-m)) * pu.flare_color.w) + halo * pu.flare_color.w;
+    } else if (pu.params.z > 0.0) {
         let e = bloom_excess(c, pu.params.w, max(pu.params.w * 0.5, 0.05));
         c = c + bloom * pu.params.z - min(e, bloom) * min(pu.params.z, 1.0);
     }
@@ -1150,7 +1243,7 @@ fn fs_composite(@builtin(position) fc: vec4<f32>) -> @location(0) vec4<f32> {
         let q = (fc.xy + pu.frame.xy - pu.frame.zw * 0.5) / h;
         let v = visor(q, length(pu.frame.zw * 0.5) / h, pu.lens.w);
         // halo large surtout, plus un peu du proche (cercles plus vifs près de la lumière)
-        let light = textureSampleLevel(t_dirt_light, s_lin, uv, 0.0).rgb * pu.lens.z + bloom * pu.lens.y * 0.25;
+        let light = bright_part(textureSampleLevel(t_dirt_light, s_lin, uv, 0.0)) * pu.lens.z + bright_part(bloom4) * pu.lens.y * 0.25;
         let dirt = lens_dirt(v.xy) * v.z;
         c = c + light * dirt * pu.lens.x * DIRT_GAIN;
         let fu = clamp((fc.xy + pu.frame.xy) / pu.frame.zw, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -1386,6 +1479,9 @@ pub struct PostSettings {
     pub bloom: f32,
     /// luminosité à partir de laquelle une zone brille
     pub bloom_threshold: f32,
+    /// force du halo du ciel de la carte, à l'heure du ciel : avec l'étalonnage du jeu, le halo
+    /// suit alors la loi du jeu, et `bloom` en devient une part (1 = comme le jeu)
+    pub sky_bloom: Option<f32>,
     /// FXAA sur l'image finale
     pub fxaa: bool,
     /// étalonnage, profondeur de champ et netteté du projet
@@ -1432,6 +1528,7 @@ impl Default for PostSettings {
             ssr: 0.0,
             bloom: 0.0,
             bloom_threshold: 1.0,
+            sky_bloom: None,
             fxaa: false,
             fx: PostFx::default(),
             focus: 5.0,
@@ -1657,7 +1754,11 @@ impl Post {
                 dst_factor: wgpu::BlendFactor::OneMinusConstant,
                 operation: wgpu::BlendOperation::Add,
             },
-            alpha: wgpu::BlendComponent::REPLACE,
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::Constant,
+                dst_factor: wgpu::BlendFactor::OneMinusConstant,
+                operation: wgpu::BlendOperation::Add,
+            },
         };
         let prefilter =
             fullscreen_pipeline(device, "bloom_prefilter", bloom_src.clone(), &bloom_layout, "fs_prefilter", HDR_FORMAT, None);
@@ -1676,7 +1777,7 @@ impl Post {
         let (ssr_layout, ssr) = Self::ssr_pipeline(device, samples);
         let ssr_add_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ssr_add"),
-            entries: &[uniform_entry(0), texture_entry(1, float, false), texture_entry(2, float, false), sampler_entry(3)],
+            entries: &[uniform_entry(0), texture_entry(1, float, false), texture_entry(2, float, false), sampler_entry(3), texture_entry(4, float, false)],
         });
         let add = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
@@ -1699,6 +1800,7 @@ impl Post {
             entries: &[
                 texture_entry(0, wgpu::TextureSampleType::Float { filterable: false }, true),
                 texture_entry(1, wgpu::TextureSampleType::Float { filterable: false }, true),
+                texture_entry(2, wgpu::TextureSampleType::Float { filterable: false }, true),
             ],
         });
         let resolve = fullscreen_pipeline_to(
@@ -1707,7 +1809,7 @@ impl Post {
             format!("{FULLSCREEN}{RESOLVE_SHADER}"),
             &resolve_layout,
             "fs_resolve",
-            &[HDR_FORMAT, HDR_FORMAT],
+            &[HDR_FORMAT, HDR_FORMAT, NORMAL_FORMAT],
             None,
         );
         let ldr_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -1797,6 +1899,7 @@ impl Post {
                 texture_entry(4, float, false),
                 texture_entry(5, float, false),
                 sampler_entry(6),
+                texture_entry(7, float, false),
             ],
         });
         let depth = DEPTH_READ.replace("DEPTH_TYPE", Self::depth_type(samples));
@@ -1968,6 +2071,8 @@ pub struct PostTargets {
     pub hdr_view: wgpu::TextureView,
     /// lumière d'ambiance de la scène (résolue si anticrénelage), que l'occlusion atténue
     pub amb_view: wgpu::TextureView,
+    /// normales du décor, pour les reflets d'écran
+    pub normal_view: wgpu::TextureView,
     /// scène floutée par la profondeur de champ (occlusion comprise)
     dof_view: wgpu::TextureView,
     /// flou avant lissage (alpha : rayon du cercle)
@@ -2014,8 +2119,8 @@ impl PostTargets {
         width: u32,
         height: u32,
         depth: &wgpu::TextureView,
-        msaa: Option<&wgpu::TextureView>,
-        msaa_amb: Option<&wgpu::TextureView>,
+        // image, ambiance et normales multiéchantillonnées, à résoudre
+        msaa: Option<[&wgpu::TextureView; 3]>,
     ) -> Self {
         let texture = |w: u32, h: u32, format, label| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -2033,6 +2138,7 @@ impl PostTargets {
         let hdr = texture(width, height, HDR_FORMAT, "hdr");
         let hdr_view = hdr.create_view(&Default::default());
         let amb_view = tex(width, height, HDR_FORMAT, "ambiance");
+        let normal_view = tex(width, height, NORMAL_FORMAT, "normales");
         let dof_view = tex(width, height, HDR_FORMAT, "dof");
         let dof_raw_view = tex(width, height, HDR_FORMAT, "dof_raw");
         let ao_size = ((width / 2).max(1), (height / 2).max(1));
@@ -2056,7 +2162,7 @@ impl PostTargets {
             .collect();
         let ssao_bind = Self::ssao_bind(device, post, depth, depth);
         let ssr_view = tex(ao_size.0, ao_size.1, HDR_FORMAT, "ssr");
-        let ssr_bind = Self::ssr_bind(device, post, depth, &hdr_view, &amb_view, None);
+        let ssr_bind = Self::ssr_bind(device, post, depth, [&hdr_view, &amb_view, &normal_view], None);
         let ssr_add_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("ssr_add"),
             layout: &post.ssr_add_layout,
@@ -2065,6 +2171,7 @@ impl PostTargets {
                 wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ssr_view) },
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&amb_view) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&normal_view) },
             ],
         });
         // flou : lit la scène ; lissage : lit le flou (même mise en page)
@@ -2092,13 +2199,14 @@ impl PostTargets {
         let dirt_view = bloom.get(dirt_level(bloom.len())).map(|b| &b.0).unwrap_or(&hdr_view);
         let inputs = CompositeInputs { bloom: bloom_view, ao: &ao_view, dirt: dirt_view, flare: &flare_view, amb: &amb_view };
         let composite_binds = [composite_bind(device, post, &hdr_view, &inputs), composite_bind(device, post, &dof_view, &inputs)];
-        let resolve_bind = msaa.zip(msaa_amb).map(|(ms, ms_amb)| {
+        let resolve_bind = msaa.map(|[ms, ms_amb, ms_normal]| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("msaa_resolve"),
                 layout: &post.resolve_layout,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(ms) },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(ms_amb) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(ms_normal) },
                 ],
             })
         });
@@ -2119,6 +2227,7 @@ impl PostTargets {
             hdr,
             hdr_view,
             amb_view,
+            normal_view,
             dof_view,
             dof_raw_view,
             ao_view,
@@ -2217,8 +2326,7 @@ impl PostTargets {
         device: &wgpu::Device,
         post: &Post,
         depth: &wgpu::TextureView,
-        hdr: &wgpu::TextureView,
-        amb: &wgpu::TextureView,
+        [hdr, amb, normal]: [&wgpu::TextureView; 3],
         guide: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) -> wgpu::BindGroup {
         let (guide_depth, guide_hdr) = guide.unwrap_or((depth, hdr));
@@ -2233,6 +2341,7 @@ impl PostTargets {
                 wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(amb) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(guide_hdr) },
                 wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&post.sampler) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(normal) },
             ],
         })
     }
@@ -2248,7 +2357,7 @@ impl PostTargets {
         guide: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) {
         self.ssao_bind = Self::ssao_bind(device, post, depth, guide.map_or(depth, |g| g.0));
-        self.ssr_bind = Self::ssr_bind(device, post, depth, &self.hdr_view, &self.amb_view, guide);
+        self.ssr_bind = Self::ssr_bind(device, post, depth, [&self.hdr_view, &self.amb_view, &self.normal_view], guide);
     }
 
     /// Encode résolution, occlusion, profondeur de champ, bloom, assemblage, FXAA et netteté
@@ -2268,7 +2377,10 @@ impl PostTargets {
         let dirt = fx.lens_dirt.clamp(0.0, 1.0);
         // le bloom éclaire la saleté de l'objectif : il est calculé pour elle même s'il est coupé
         let bloom_on = (settings.bloom > 0.0 || dirt > 0.0) && !self.bloom.is_empty();
+        // halo du jeu : sans seuil, à la force du ciel
+        let game_bloom = settings.sky_bloom.filter(|_| fx.game_grading).map(|s| (s * settings.bloom.max(0.0)).min(1.0));
         let thr = settings.bloom_threshold.max(0.0);
+        let (game_sharp, game_levels) = game_bloom_weights(settings.frame.map_or(self.height as f32, |f| f[3]), self.bloom.len());
         // genou de l'extraction : le même dans l'assemblage
         let knee = (thr * 0.5).max(0.05);
         let (gain, scatter) = bloom_shape(settings.bloom);
@@ -2296,7 +2408,7 @@ impl PostTargets {
                 settings.ao.clamp(0.0, 1.0) * sky_ao.strength,
                 (settings.ao_size / AO_SIZE_MAX * sky_ao.size).clamp(0.001, AO_SIZE_MAX),
                 // la remontée rend une moyenne pondérée des niveaux (somme des poids = 1)
-                if bloom_on { gain } else { 0.0 },
+                if bloom_on && game_bloom.is_none() { gain } else { 0.0 },
                 thr,
             ],
             size: [self.width as f32, self.height as f32, self.ao_size.0 as f32, self.ao_size.1 as f32],
@@ -2334,11 +2446,11 @@ impl PostTargets {
             flare: [flag(flare_on), fx.flare_zoom, self.flare_size.0 as f32, self.flare_size.1 as f32],
             flare_color: {
                 let k = fx.sun_flare.clamp(0.0, 1.0) * FLARE_GAIN;
-                [settings.sun_color[0] * k, settings.sun_color[1] * k, settings.sun_color[2] * k, 0.0]
+                [settings.sun_color[0] * k, settings.sun_color[1] * k, settings.sun_color[2] * k, if bloom_on { game_bloom.unwrap_or(0.0) * (1.0 - game_sharp) } else { 0.0 }]
             },
             sun: {
                 let d = Vec3::from(settings.sun_dir).normalize_or(Vec3::Y);
-                [d.x, d.y, d.z, 0.0]
+                [d.x, d.y, d.z, flag(game_bloom.is_some())]
             },
             dirt_sky: dirt_sky_corners(settings, view_proj, eye, frame, [self.width as f32, self.height as f32]),
             prev_vp: settings.prev_vp.unwrap_or(view_proj).to_cols_array_2d(),
@@ -2376,7 +2488,7 @@ impl PostTargets {
             };
             let mut p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("msaa_resolve"),
-                color_attachments: &[target(&self.hdr_view), target(&self.amb_view)],
+                color_attachments: &[target(&self.hdr_view), target(&self.amb_view), target(&self.normal_view)],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -2437,6 +2549,7 @@ impl PostTargets {
         if bloom_on {
             // seuil et genou de l'extraction (octets 8 à 16 du tampon du premier niveau)
             queue.write_buffer(prefilter_buf, 8, bytemuck::cast_slice(&[thr, knee]));
+            queue.write_buffer(prefilter_buf, 24, bytemuck::cast_slice(&[flag(game_bloom.is_some())]));
             {
                 let mut p = pass(enc, &self.bloom[0].0, black, "bloom_prefilter");
                 p.set_pipeline(&post.prefilter);
@@ -2449,11 +2562,18 @@ impl PostTargets {
                 p.set_bind_group(0, bind, &[]);
                 p.draw(0..3, 0..1);
             }
-            let s = scatter as f64;
             for (i, bind) in self.up_binds.iter().enumerate().rev() {
                 let mut p = pass(enc, &self.bloom[i].0, wgpu::LoadOp::Load, "bloom_up");
                 p.set_pipeline(&post.up);
-                p.set_blend_constant(wgpu::Color { r: s, g: s, b: s, a: s });
+                // halo du jeu : part des niveaux plus petits dans ce qui reste
+                let s = if game_bloom.is_some() {
+                    let below: f32 = game_levels[i + 1..].iter().sum();
+                    (below / (below + game_levels[i]).max(1e-6)) as f64
+                } else {
+                    scatter as f64
+                };
+                // alpha (lumière de la saleté de l'objectif) : toujours la diffusion large du studio
+                p.set_blend_constant(wgpu::Color { r: s, g: s, b: s, a: scatter as f64 });
                 p.set_bind_group(0, bind, &[]);
                 p.draw(0..3, 0..1);
             }
@@ -2553,6 +2673,20 @@ pub fn sharpen(rgba: &mut [u8], width: u32, height: u32, amount: f32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_bloom_keeps_its_size() {
+        // même hauteur que la mesure : quatre niveaux égaux, rien d'autre
+        let (sharp, w) = game_bloom_weights(GAME_BLOOM_HEIGHT, 6);
+        assert_eq!((sharp, w), (0.0, vec![0.25, 0.25, 0.25, 0.25, 0.0, 0.0]));
+        // image moitié moins haute : un niveau de moins, et la plus fine réduction devient l'image
+        let (sharp, w) = game_bloom_weights(GAME_BLOOM_HEIGHT / 2.0, 6);
+        assert!((sharp - 0.25).abs() < 1e-5 && w[3].abs() < 1e-5);
+        for h in [200.0, 1080.0, 4320.0, 40000.0] {
+            let (sharp, w) = game_bloom_weights(h, 6);
+            assert!((sharp + w.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{h}");
+        }
+    }
 
     #[test]
     fn sharpen_keeps_flat_and_boosts_edges() {

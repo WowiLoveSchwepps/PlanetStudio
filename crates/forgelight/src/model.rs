@@ -26,6 +26,11 @@ pub struct Vertex {
     pub color: [f32; 4],
 }
 
+/// Matériaux rigides opaques dessinés par le shader `bump` du jeu (`Bump.efb`).
+fn is_bump_rigid(definition: &str) -> bool {
+    ["BumpRigid", "BumpRigidInstanced", "BumpRigidNoOcclusion"].iter().any(|d| definition.eq_ignore_ascii_case(d))
+}
+
 /// Emplacements de texture des matériaux de personnage : hash du paramètre dans le DMAT, identique
 /// au `semanticHash` des alias de texture des `.adr`.
 pub mod slot {
@@ -41,6 +46,10 @@ pub mod slot {
     /// répétitions des motifs de [`DETAIL`] sur le 2e jeu d'UV (paramètre flottant : 40 sur les
     /// tenues et les véhicules, 6 sur un petit objet de décor)
     pub const DETAIL_REPEAT: u32 = -560_293_637i32 as u32;
+    /// mêmes motifs pour le shader `bump` (salles des bases, mobilier) : cubemap répétée en UV0
+    pub const BUMP_DETAIL: u32 = -1_856_785_929i32 as u32;
+    /// dose du relief de [`BUMP_DETAIL`] (paramètre flottant : 0,6 dans les salles)
+    pub const BUMP_DETAIL_DOSE: u32 = 0x5bd2_77a0;
     /// `Overlay2` : couleur superposée (`*_OC.dds`, `grey.dds` = sans effet), lue sur le 3e jeu
     /// d'UV et masquée par le canal B de la carte de relief (shader `Structure` du jeu) ; son
     /// alpha règle la rugosité
@@ -193,6 +202,7 @@ impl Mesh {
             .flatten()
             .chain(self.terrain_detail.iter().map(|d| &d.0))
             .chain([slot::DETAIL_SELECT, slot::DETAIL, slot::OVERLAY, slot::TINT_MASK].into_iter().filter_map(|s| self.slot_texture(s)))
+            .chain(self.slot_texture(slot::BUMP_DETAIL).filter(|_| self.bump_detail().is_some()))
             .chain(self.water_textures())
             .chain(self.aur_lookup())
             .chain(self.structure_textures())
@@ -253,6 +263,15 @@ impl Mesh {
             let t = t.to_ascii_lowercase();
             t != "grey.dds" && !t.contains("slate_blue") && !t.contains("_bark_")
         })
+    }
+
+    /// Relief de détail d'un matériau rigide du shader `bump` du jeu (salles des bases, mobilier) :
+    /// sa cubemap de motifs et sa dose. `None` pour les autres matériaux, ou sans relief de détail.
+    pub fn bump_detail(&self) -> Option<(&str, f32)> {
+        let cube = self.slot_texture(slot::BUMP_DETAIL).filter(|_| is_bump_rigid(&self.material_definition))?;
+        let (_, dose) = self.params.iter().find(|(k, _)| *k == slot::BUMP_DETAIL_DOSE)?;
+        let dose = dose.first().copied().filter(|k| (0.0..=16.0).contains(k))?;
+        Some((cube, dose))
     }
 
     /// Paramètre numérique du matériau (voir [`Self::params`]).
@@ -663,6 +682,7 @@ impl Model {
             let def_aur = def_name.to_ascii_lowercase().starts_with("auraxium");
             let def_fog = def_name.eq_ignore_ascii_case("GroundFog");
             let def_structure = def_name.to_ascii_lowercase().starts_with("structure");
+            let def_bump = is_bump_rigid(&def_name);
             meshes.push(Mesh {
                 vertices,
                 indices: raw.indices.clone(),
@@ -694,7 +714,7 @@ impl Model {
                     .and_then(|m| m.params.iter().find(|p| p.name_hash == slot::WATER_TINT && p.data.len() == 16))
                     .map(|p| std::array::from_fn(|k| f32::from_le_bytes(p.data[k * 4..k * 4 + 4].try_into().unwrap()))),
                 tread,
-                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure).map_or(Vec::new(), |m| {
+                params: mat.filter(|_| forcefield || def_holo || def_glow || def_water || def_aur || def_fog || def_structure || def_bump).map_or(Vec::new(), |m| {
                     m.params
                         .iter()
                         .filter(|p| (matches!(p.ty, 2 | 3) || def_structure) && matches!(p.data.len(), 4 | 8 | 12 | 16))
@@ -774,6 +794,40 @@ mod tests {
 
     fn vert(p: [f32; 3], n: [f32; 3]) -> Vertex {
         Vertex { position: p, normal: n, uv: [0.0; 2], joints: [0; 4], weights: [1.0, 0.0, 0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0], uv1: [0.0; 2], uv2: [0.0; 2], color: [0.0; 4] }
+    }
+
+    /// Relief de détail des salles : cubemap et dose lues à leurs emplacements, textures à charger
+    /// comprises, et pour les matériaux rigides du shader `bump` seulement.
+    #[test]
+    fn bump_detail_reads_rooms_only() {
+        let mesh = |definition: &str| Mesh {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+            material_definition: definition.into(),
+            layout: String::new(),
+            textures: Vec::new(),
+            texture_slots: vec![(slot::BUMP_DETAIL, "Shared_Building_Interior_DN.dds".into())],
+            diffuse: None,
+            normal_map: None,
+            specular: None,
+            camo: None,
+            decal: None,
+            terrain_detail: Vec::new(),
+            terrain_edges: 0,
+            terrain_blend: None,
+            terrain_ecos: Vec::new(),
+            terrain_layers: None,
+            color: None,
+            detail_repeat: 17.0,
+            water_tint: None,
+            tread: 0.0,
+            params: vec![(slot::BUMP_DETAIL_DOSE, vec![0.6])],
+        };
+        let room = mesh("BumpRigid");
+        assert_eq!(room.bump_detail(), Some(("Shared_Building_Interior_DN.dds", 0.6)));
+        assert!(room.render_textures().any(|t| t == "Shared_Building_Interior_DN.dds"));
+        assert_eq!(mesh("Vehicle").bump_detail(), None);
+        assert_eq!(Mesh { params: Vec::new(), ..room }.bump_detail(), None);
     }
 
     #[test]

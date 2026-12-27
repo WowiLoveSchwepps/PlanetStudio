@@ -7,7 +7,7 @@ use eframe::wgpu;
 use eframe::wgpu::util::DeviceExt;
 use crate::camo::Camo;
 use crate::decal::Decal;
-use crate::post::{Post, PostSettings, PostTargets, HDR_FORMAT};
+use crate::post::{Post, PostSettings, PostTargets, HDR_FORMAT, NORMAL_FORMAT};
 use forgelight::{dds, slot};
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -177,6 +177,38 @@ fn scenery_lit(base: vec3<f32>, mg: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: ve
     return mix(c, vec3<f32>(s), (0.04 + 0.96 * f) * mg.y);
 }
 
+// Lampe sur une matière du décor : loi des shaders `pointLight` et `spotLight` du jeu en haute qualité
+// d'éclairage, plus riche que celle du soleil ([`scenery_lit`]). Le reflet du métal a un lobe GGX, que
+// le vernis élargit ; le vernis cache ce qui est dessous selon son Fresnel, et son propre reflet, de
+// Beckmann, faiblit aux angles rasants (masquage de Smith). `ndl` : cosinus vers la lampe.
+fn scenery_lamp(base: vec3<f32>, mg: vec4<f32>, n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, ndl: f32) -> vec3<f32> {
+    let lv = l + v;
+    let len2 = max(dot(lv, lv), 1e-3);
+    let h = lv * inverseSqrt(len2);
+    let nh = clamp(dot(n, h), 1e-3, 1.0);
+    let f = pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0);
+    let coat = 0.04 + 0.96 * f;
+    // rugosité au carré, sans la rugosité minimale (`rough_floor`)
+    let r2 = clamp((sqrt(mg.z) - 0.015625) / 0.984375, 0.0, 1.0);
+    let am = rough_floor(mix(r2, 1.0, mg.y * (0.0625 + 0.9375 * pow(r2, 1.5))));
+    let am2 = am * am;
+    let q = nh * nh * (am2 - 1.0) + 1.0;
+    let metal = mix(base, vec3<f32>(1.0), f) * (am2 / (q * q) / len2);
+    let under = mix(base, metal, mg.x) * (1.0 - coat);
+    let k1 = r2 * 0.984375 + 1.015625;
+    let k = k1 * k1 * 0.125;
+    let nv = max(dot(n, v), 0.0);
+    let g1 = nv / (nv * (1.0 - k) + k) * ndl / (ndl * (1.0 - k) + k);
+    let inh = 1.0 / (nh * nh);
+    let glaze = exp((1.0 - inh) / mg.z) * inh * inh / mg.z * g1 * coat * mg.y / len2;
+    return (under + vec3<f32>(glaze)) * ndl;
+}
+
+// largeur du lobe d'un reflet du jeu d'après la rugosité au carré : jamais un miroir parfait
+fn rough_floor(r2: f32) -> f32 {
+    return r2 * 0.984375 + 0.015625;
+}
+
 // `mg` : matière du décor (voir `scenery_lit`), w = 0 pour les personnages et l'eau
 fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3<f32>, shin: f32, occ: f32, base: vec3<f32>, mg: vec4<f32>) -> vec3<f32> {
     var acc = vec3<f32>(0.0);
@@ -217,7 +249,7 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
         let ndl = max(dot(n, l), 0.0);
         if (att * ndl <= 0.0) { continue; }
         if (mg.w > 0.5) {
-            acc = acc + b.rgb * att * scenery_lit(base, mg, n, v, l, ndl, ndl);
+            acc = acc + b.rgb * att * scenery_lamp(base, mg, n, v, l, ndl);
             continue;
         }
         let h = normalize(l + v);
@@ -590,6 +622,15 @@ fn scene_out(c: vec4<f32>) -> SceneOut {
 var<private> shade_amb: vec3<f32>;
 // sa rugosité si elle reçoit des reflets d'écran (décor), sinon 1
 var<private> shade_rough: f32;
+// sa normale, relief des textures compris, que suivent ces reflets
+var<private> shade_n: vec3<f32>;
+
+// sortie des modèles : en plus de `SceneOut`, la normale ramenée de [−1, 1] à [0, 1]
+struct MeshOut {
+    @location(0) color: vec4<f32>,
+    @location(1) ambient: vec4<f32>,
+    @location(2) normal: vec4<f32>,
+};
 
 struct ActorU {
     tint: vec4<f32>,
@@ -701,6 +742,10 @@ const EMISSIVE_GAIN: f32 = 4.0;
 // la même chose pour le décor, qui suit la loi du jeu : 20 / 12, où 20 est calé sur les néons des
 // mêmes captures que `PLACED_LIGHT`, et 12 l'intensité du soleil de midi (1 dans le studio)
 const SCENERY_EMISSIVE: f32 = 1.6666667;
+// plafond de cette lumière, sur son canal le plus fort (`g_emissiveCorrectionLimit`, ajouté au jeu
+// après 2019) : une lampe jaune très vive reste jaune au lieu de virer au blanc. Sa valeur, fixée
+// par le programme du jeu, est calée sur les lampes des ponts d'Esamir et d'Indar : 24 / 12
+const SCENERY_EMISSIVE_MAX: f32 = 2.0;
 
 fn luma(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
@@ -1445,7 +1490,7 @@ fn shade(i: VOut) -> vec4<f32> {
     var detail_xy = vec2<f32>(0.0);
     // (l'eau range ses propres réglages dans `extra`)
     let water = mat.flags.w > 1.5;
-    if (mat.extra.x > 0.5 && !water) {
+    if (mat.extra.x > 0.5 && mat.extra.x < 1.5 && !water) {
         let sel = textureSampleBias(t_dsel, s_tex, i.uv, bias);
         let d = sel.rgb * 2.0 - 1.0;
         let a = abs(d);
@@ -1543,6 +1588,17 @@ fn shade(i: VOut) -> vec4<f32> {
         st_base_k = 1.0 - t;
     }
 
+    // salles et mobilier (shader `bump` du jeu) : même relief de détail que les structures, en UV0. Il
+    // penche la normale (× dose × 0,5) et rend la surface plus rugueuse : √(rugosité² + (R² × dose / 4)²)
+    let bump_detail = mat.extra.x > 1.5 && !water;
+    if (bump_detail) {
+        let sel = raw_value(textureSampleBias(t_dsel, s_main, i.uv, bias), mat.detail.y).rgb;
+        let db = structure_detail(sel * 2.0 - 1.0, i.uv * mat.extra2.x, bias);
+        st_n = db.xy * mat.detail.z * 0.5 * vec2<f32>(select(-1.0, 1.0, i.tangent.w >= 0.0), 1.0);
+        let r = db.z * db.z * mat.detail.z * 0.25;
+        ts.a = min(sqrt(ts.a * ts.a + r * r), 1.0);
+    }
+
     // normale géométrique, retournée pour les faces vues de dos
     let n0 = normalize(i.normal);
     var ng = n0;
@@ -1561,7 +1617,7 @@ fn shade(i: VOut) -> vec4<f32> {
         var z = sqrt(max(1.0 - x * x - y * y, 0.0));
         // structures : le relief du détail s'ajoute à la normale de base, dont Z reste le sien
         // (neige : carte aplatie comme le fait le jeu)
-        if (st_kind > 0.5) {
+        if (st_kind > 0.5 || bump_detail) {
             let sx = (tn.a * (1.0 - st_snow)) * 2.0 - 1.0;
             let sy = (tn.g * (1.0 - st_snow)) * 2.0 - 1.0;
             x = sx * st_base_k + st_n.x;
@@ -1880,7 +1936,8 @@ fn shade(i: VOut) -> vec4<f32> {
         sun_diff = ((clamp(nl0 + s * s, 0.0, 1.0) / (wrap * wrap) + through) * sun_c * sun_d);
     }
     let ndh = max(dot(n, h), 0.0);
-    let a = rough * rough;
+    let scenery = actor.flags.y > 0.5 && !water && !glowing && (!leaf || terrain || flora);
+    let a = select(rough * rough, rough_floor(rough * rough), scenery);
     let a2 = min(a * a + kernel, 1.0);
     // rugosité élargie, pour les reflets d'ambiance
     let rough_r = sqrt(sqrt(a2));
@@ -1892,9 +1949,9 @@ fn shade(i: VOut) -> vec4<f32> {
     let kd = base * (1.0 - metal * 0.85);
     // matière du décor : règle du jeu (les personnages, sans capture pour en juger, et l'eau
     // gardent la leur)
-    let scenery = actor.flags.y > 0.5 && !water && !glowing && (!leaf || terrain || flora);
     let mg = vec4<f32>(metal, occ, a2, select(0.0, 1.0, scenery));
     shade_rough = select(1.0, rough_r, scenery);
+    shade_n = n;
     let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ, base, mg);
     // eau de qualité haute avec le ciel de la carte : elle reflète ce ciel net (le panorama
     // d'ambiance n'a que 256×128 pixels) ; un rayon renvoyé vers le bas par une vague est
@@ -1960,6 +2017,7 @@ fn shade(i: VOut) -> vec4<f32> {
         let ek = (emis - 0.1875) * 5.3333333;
         let e8 = select(emis, 0.1875 - ek * ek, emis < 0.1875);
         e_light = emis_base * exp2(8.0 * e8 - 4.0) * SCENERY_EMISSIVE;
+        e_light = e_light * min(1.0, SCENERY_EMISSIVE_MAX / max(max(e_light.r, max(e_light.g, e_light.b)), 1e-4));
     }
     c = c + e_light * g.flags.y + glow_light * g.flags.y;
     let rim = pow(1.0 - max(dot(n, v), 0.0), 3.0);
@@ -1989,9 +2047,9 @@ fn shade(i: VOut) -> vec4<f32> {
 }
 
 @fragment
-fn fs_main(i: VOut) -> SceneOut {
+fn fs_main(i: VOut) -> MeshOut {
     let c = shade(i);
-    return SceneOut(c, vec4<f32>(shade_amb, shade_rough));
+    return MeshOut(c, vec4<f32>(shade_amb, shade_rough), vec4<f32>(shade_n * 0.5 + 0.5, 1.0));
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -2684,7 +2742,7 @@ struct HoloU {
     b: vec4<f32>,
     // `HoloNoiseSpeed`, `HoloPow`, `HoloEdge`, `HoloScanIntensity`
     c: vec4<f32>,
-    // `HoloScanSpacing`, `HoloScanSpeed`, part de nuit (`sky::night_part`), inutilisé
+    // `HoloScanSpacing`, `HoloScanSpeed`, opacité (`Sky::mesh_opacity`), inutilisé
     d: vec4<f32>,
 };
 @group(1) @binding(0) var<uniform> h: HoloU;
@@ -2745,15 +2803,17 @@ fn fs_holo(i: HOut) -> @location(0) vec4<f32> {
         let v = normalize(i.wpos - g.cam_pos.xyz);
         a *= clamp(pow(max(abs(dot(v, normalize(i.nrm)) * h.c.y), 1e-6), h.c.z), 0.0, 1.0);
     }
-    // brouillard du jeu : couleur vers la sienne, opacité réduite d'autant
-    let f = fog_terms(normalize(i.wpos - g.cam_pos.xyz), 1.0e6);
-    return vec4<f32>(mix(rgb, f.rgb, f.a) * g.quality.y, a * (1.0 - f.a));
+    // brume : opacité réduite d'autant, à la distance du maillage ; les nuages passent devant
+    let ray = i.wpos - g.cam_pos.xyz;
+    let d = normalize(ray);
+    a *= 1.0 - fog_terms(d, length(ray)).a;
+    if (u.eye.w > 0.5) { a *= 1.0 - clouds(d).a; }
+    return vec4<f32>(rgb * g.quality.y, a);
 }
 "#;
 
 fn holo_shader_source() -> String {
-    let common = SHADER.split("struct ActorU").next().unwrap_or(SHADER);
-    format!("{common}\n{HOLO_SHADER}")
+    format!("{}\n{HOLO_SHADER}", sky_shader_source())
 }
 
 /// Source des particules : les déclarations communes de [`SHADER`] (globales, brouillard, ombres,
@@ -3265,6 +3325,8 @@ struct GpuMesh {
     detail_cube: Option<String>,
     /// répétitions des motifs du détail sur UV1
     detail_repeat: f32,
+    /// dose du relief de détail des salles et du mobilier (`forgelight::Mesh::bump_detail`)
+    detail_dose: Option<f32>,
     overlay: Option<String>,
     /// flore du sol : masque de teinte `_TM` (minuscules)
     tint_mask: Option<String>,
@@ -3814,6 +3876,8 @@ pub struct Target {
     msaa: Option<wgpu::TextureView>,
     /// lumière d'ambiance de la scène, multiéchantillonnée (sinon `post.amb_view`)
     msaa_amb: Option<wgpu::TextureView>,
+    /// normales du décor, multiéchantillonnées (sinon `post.normal_view`)
+    msaa_normal: Option<wgpu::TextureView>,
     depth: wgpu::TextureView,
     /// images intermédiaires du post-traitement (HDR résolue, occlusion, bloom)
     post: PostTargets,
@@ -3891,6 +3955,10 @@ impl Target {
             mk(HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, "msaa_ambiance")
                 .create_view(&Default::default())
         });
+        let msaa_normal = (samples > 1).then(|| {
+            mk(NORMAL_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING, "msaa_normales")
+                .create_view(&Default::default())
+        });
         // la profondeur est relue par l'occlusion ambiante
         let depth = mk(
             DEPTH_FORMAT,
@@ -3899,7 +3967,8 @@ impl Target {
             "depth",
         );
         let depth_view = depth.create_view(&Default::default());
-        let post = PostTargets::new(device, post, width, height, &depth_view, msaa.as_ref(), msaa_amb.as_ref());
+        let ms = msaa.as_ref().zip(msaa_amb.as_ref()).zip(msaa_normal.as_ref()).map(|((c, a), n)| [c, a, n]);
+        let post = PostTargets::new(device, post, width, height, &depth_view, ms);
         let resolve = mk(
             COLOR_FORMAT,
             1,
@@ -3912,6 +3981,7 @@ impl Target {
             samples,
             msaa,
             msaa_amb,
+            msaa_normal,
             depth: depth_view,
             post,
             resolve_view: resolve.create_view(&Default::default()),
@@ -4217,8 +4287,9 @@ impl Renderer {
         if self.device.features().contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES) {
             let hdr = adapter.get_texture_format_features(HDR_FORMAT).flags;
             let depth = adapter.get_texture_format_features(DEPTH_FORMAT).flags;
+            let normal = adapter.get_texture_format_features(NORMAL_FORMAT).flags;
             for n in [2, 8] {
-                if hdr.sample_count_supported(n) && depth.sample_count_supported(n) {
+                if [hdr, depth, normal].iter().all(|f| f.sample_count_supported(n)) {
                     counts.push(n);
                 }
             }
@@ -4777,7 +4848,7 @@ impl Renderer {
         });
         let holo_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("aurore"),
-            bind_group_layouts: &[&globals_layout, &holo_bind_layout],
+            bind_group_layouts: &[&sky_bind_layout, &holo_bind_layout, &globals_layout],
             push_constant_ranges: &[],
         });
         let holo_pipeline = Self::holo_pipeline(&device, &holo_shader, &holo_layout, DEFAULT_SAMPLES);
@@ -5053,13 +5124,26 @@ impl Renderer {
     /// Pipelines de la scène pour un niveau d'anticrénelage (maillages, lignes, sol).
     /// Cibles des passes de la scène : l'image HDR et sa lumière d'ambiance (`SceneOut` des
     /// shaders), mélangées de la même façon. `ambient` : le shader écrit la seconde sortie ; sinon
-    /// elle reste telle quelle (ciel, sur une ambiance nulle ; lumières additives).
-    pub(crate) fn scene_targets(blend: wgpu::BlendState, ambient: bool) -> [Option<wgpu::ColorTargetState>; 2] {
+    /// elle reste telle quelle (ciel, sur une ambiance nulle ; lumières additives). La troisième
+    /// cible, la normale, n'est écrite que par les modèles opaques (voir [`Self::mesh_targets`]).
+    pub(crate) fn scene_targets(blend: wgpu::BlendState, ambient: bool) -> [Option<wgpu::ColorTargetState>; 3] {
         let mask = if ambient { wgpu::ColorWrites::ALL } else { wgpu::ColorWrites::empty() };
         [
             Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(blend), write_mask: wgpu::ColorWrites::ALL }),
             Some(wgpu::ColorTargetState { format: HDR_FORMAT, blend: Some(blend), write_mask: mask }),
+            Some(wgpu::ColorTargetState { format: NORMAL_FORMAT, blend: None, write_mask: wgpu::ColorWrites::empty() }),
         ]
+    }
+
+    /// Cibles d'un matériau de modèle : opaque et éclairé, il donne aussi sa normale ; lumineux, il
+    /// n'a pas d'ambiance (alpha nul, rien n'est estompé).
+    fn mesh_targets(translucent: bool, lit: bool) -> [Option<wgpu::ColorTargetState>; 3] {
+        let blend = if translucent { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE };
+        let mut targets = Self::scene_targets(blend, lit);
+        if let Some(normal) = targets[2].as_mut().filter(|_| lit && !translucent) {
+            normal.write_mask = wgpu::ColorWrites::ALL;
+        }
+        targets
     }
 
     fn scene_pipelines(
@@ -5137,11 +5221,7 @@ impl Renderer {
                 module: shader,
                 entry_point: Some(fs),
                 compilation_options: Default::default(),
-                // (les matériaux lumineux n'ont pas d'ambiance : alpha nul, rien n'est estompé)
-                targets: &Self::scene_targets(
-                    if translucent { wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING } else { wgpu::BlendState::REPLACE },
-                    fs != "fs_self_lit",
-                ),
+                targets: &Self::mesh_targets(translucent, fs != "fs_self_lit"),
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -5397,6 +5477,7 @@ impl Renderer {
         let luts = grading.and_then(|g| g.luts.as_ref());
         self.post.set_luts(&self.queue, luts.map(|(a, b, _)| (a.as_slice(), b.as_slice())));
         self.post_settings.white_point = grading.map_or(crate::post::DEFAULT_WHITE_POINT, |g| g.white_point);
+        self.post_settings.sky_bloom = grading.and_then(|g| g.bloom);
         self.post_settings.luts = luts.is_some();
         self.post_settings.sky_ao = sky.and_then(|s| s.ao);
         self.post_settings.lut_mix = luts.map_or(0.0, |l| l.2);
@@ -6100,6 +6181,13 @@ impl Renderer {
             params[15] = 2.0;
             params[16..36].copy_from_slice(k.as_flattened());
         }
+        // salles et mobilier : leur propre règle de détail, dose dans `detail.z` ; `detail.y` dit si
+        // le choix `_DM` a été chargé en sRGB
+        if let (Some(k), true) = (mesh.detail_dose, cube.is_some()) {
+            params[5] = flag(mesh.detail_select.as_deref().is_some_and(|n| !is_linear_texture(n)));
+            params[6] = k;
+            params[8] = 2.0;
+        }
         // structures du jeu : genre dans `detail.w` (2 : `Structure`, 3 : `StructureBlend`),
         // détail présent dans `detail.z`, réglages dans `eco_size` ; le détail répété et la
         // couleur superposée génériques sont coupés. Textures : `TilingOverlay` à la place du
@@ -6349,6 +6437,7 @@ impl Renderer {
                             .map(|s| m.slot_texture(s).map_or(String::new(), |t| format!("|{}", t.to_ascii_lowercase())))
                             .concat()
                         + &format!("|r{}", m.detail_repeat)
+                        + &m.bump_detail().map_or(String::new(), |(cube, k)| format!("|b{k}{}", cube.to_ascii_lowercase()))
                         + &if m.tread != 0.0 { format!("|tr{}", m.tread) } else { String::new() }
                         + &structure_params(m).map_or(String::new(), |st| format!("|st{st:?}"))
                         + &m.water_textures().map(|t| format!("|{}", t.to_ascii_lowercase())).collect::<String>(),
@@ -6365,8 +6454,9 @@ impl Renderer {
                     blend_layers: m.terrain_layers.as_ref().map(|l| l.clone().map(|t| t.to_ascii_lowercase())),
                     blend_ecos: m.terrain_ecos.clone(),
                     detail_select: m.slot_texture(slot::DETAIL_SELECT).map(|t| t.to_ascii_lowercase()),
-                    detail_cube: m.slot_texture(slot::DETAIL).map(|t| t.to_ascii_lowercase()),
+                    detail_cube: m.bump_detail().map(|b| b.0).or(m.slot_texture(slot::DETAIL).map(String::as_str)).map(str::to_ascii_lowercase),
                     detail_repeat: m.detail_repeat,
+                    detail_dose: m.bump_detail().map(|b| b.1),
                     // gris moyen : sans effet
                     overlay: m.slot_texture(slot::OVERLAY).filter(|t| !t.eq_ignore_ascii_case("grey.dds")).map(|t| t.to_ascii_lowercase()),
                     tint_mask: m.slot_texture(slot::TINT_MASK).map(|t| t.to_ascii_lowercase()),
@@ -7366,6 +7456,11 @@ impl Renderer {
                         resolve_target: None,
                         ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                     }),
+                    Some(wgpu::RenderPassColorAttachment {
+                        view: target.msaa_normal.as_ref().unwrap_or(&target.post.normal_view),
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     // profondeur inversée : 0 au loin (voir `camera::ViewParams::proj`)
@@ -7394,7 +7489,6 @@ impl Renderer {
                 // aurore
                 if !self.sky_meshes.is_empty() {
                     pass.set_pipeline(&self.holo_pipeline);
-                    pass.set_bind_group(0, &self.globals_bind, &[]);
                     for m in &self.sky_meshes {
                         pass.set_bind_group(1, &m.bind, &[]);
                         pass.set_vertex_buffer(0, m.vbuf.slice(..));
@@ -7502,6 +7596,11 @@ impl Renderer {
                         }),
                         Some(wgpu::RenderPassColorAttachment {
                             view: target.msaa_amb.as_ref().unwrap_or(&target.post.amb_view),
+                            resolve_target: None,
+                            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: target.msaa_normal.as_ref().unwrap_or(&target.post.normal_view),
                             resolve_target: None,
                             ops: wgpu::Operations { load: wgpu::LoadOp::Load, store },
                         }),
