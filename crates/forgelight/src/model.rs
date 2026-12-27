@@ -79,6 +79,8 @@ pub mod slot {
     pub const WATER_BUMP1: u32 = 1_092_061_151;
     /// `BumpMap2` : tourbillons (`water_twirl90.dds`), second relief animé
     pub const WATER_BUMP2: u32 = 1_949_429_259;
+    /// `BumpMap3` : troisième relief de l'eau récente (`Water2019`, `Water2022` : `water_clouds.dds`)
+    pub const WATER_BUMP3: u32 = 1_652_574_888;
     /// `Foam` : couleur de la mousse (`water_foam_algae_C.dds` : bulles des algues d'Hossin)
     pub const WATER_FOAM: u32 = 1_617_206_093;
     /// `FoamNormal` : relief des bulles (`water_foam_N.dds`)
@@ -251,7 +253,7 @@ impl Mesh {
     /// remplissages (`grey.dds`, couleurs unies).
     pub fn water_textures(&self) -> impl Iterator<Item = &String> {
         let water = self.material_definition.to_ascii_lowercase().contains("water");
-        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
+        [slot::WATER_BUMP1, slot::WATER_BUMP2, slot::WATER_BUMP3, slot::WATER_FOAM, slot::WATER_FOAM_NORMAL, slot::WATER_OVERLAY, slot::WATER_CAUSTICS, slot::WATER_CAUSTICS_NM]
             .into_iter()
             .filter(move |_| water)
             .filter_map(|s| self.water_slot(s))

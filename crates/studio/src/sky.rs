@@ -1036,6 +1036,10 @@ const LIVE_ESAMIR_DOME_EV: [f32; 2] = [2.0, 1.75];
 /// matin : sur les mêmes captures, les ombres sont plus claires que ce ciel ne les éclaire.
 const LIVE_ESAMIR_AMBIENT_EV: f32 = 1.0;
 
+/// Soleil du matin sur Esamir, par rapport à [`LIVE_DAY_SUN`] : meilleure valeur sur neuf captures
+/// (essayé : 1, 0,85 et 0,7), alors que cinq captures du soir gardent 1.
+const LIVE_ESAMIR_MORNING_SUN: f32 = 0.85;
+
 /// Part du réglage du matin sur Esamir : entière sur les heures mesurées (et dès 8 h, où le dôme
 /// de midi commence), nulle dès 17 h ; entre les deux, un fondu que rien ne mesure.
 fn esamir_morning(hour: f32) -> f32 {
@@ -1161,7 +1165,8 @@ pub fn load(game: &GameData, zone: &str, hour: f32) -> Result<Sky> {
         image,
         fog: fog_at(&xml, hour).map(|f| fog_override(zone, f)),
         sun: sun_at(&xml, hour),
-        sun_gain: sun_gain(live_esamir || is_live_day(zone), sun_at(&xml, hour).as_ref()),
+        sun_gain: sun_gain(live_esamir || is_live_day(zone), sun_at(&xml, hour).as_ref())
+            * (1.0 + (LIVE_ESAMIR_MORNING_SUN - 1.0) * morning),
         fog_sky: fog_sky(zone, sun_at(&xml, hour).as_ref()),
         shadow_strength: shadow_strength(&xml, zone, hour),
         satellites,

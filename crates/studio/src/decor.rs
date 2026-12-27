@@ -269,6 +269,14 @@ pub fn is_flora(actor: &str) -> bool {
     a.contains("flora") || a.contains("_grass")
 }
 
+/// Vrai si l'emprise au sol d'un modèle posé (boîte `lo`..`hi` × `m`) touche le cercle autour de `center`.
+fn reaches(m: &Mat4, lo: Vec3, hi: Vec3, center: [f32; 2], radius: f32) -> bool {
+    let corners = (0..8).map(|k| m.transform_point3(Vec3::new(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z })));
+    let (a, b) = corners.fold((Vec3::MAX, Vec3::MIN), |(a, b), c| (a.min(c), b.max(c)));
+    let (dx, dz) = (center[0] - center[0].clamp(a.x, b.x), center[1] - center[1].clamp(a.z, b.z));
+    dx * dx + dz * dz <= radius * radius
+}
+
 /// Objets de la carte que le jeu ne montre pas : les bâtons lumineux des marais d'Hossin
 /// (`Hossin_Props_Lightstick_Orange/Blue/Red`). Leur maillage, une tige blanche de 1,80 m au bout
 /// en losange (`white.dds`, sans couleur), ne sert qu'à porter l'effet `EFX_Hossin_Lightstick_*` :
@@ -417,6 +425,22 @@ pub fn load(
         for i in &o.instances {
             let (dx, dz) = (i.position.x - settings.center[0], i.position.z - settings.center[1]);
             if dx * dx + dz * dz <= r2 {
+                placed.push((o.actor.clone(), to_studio * i.matrix(), !i.no_shadow, None));
+            }
+        }
+    }
+    // nappes d'eau : une seule plaque peut couvrir toute la carte (Esamir), son centre loin d'ici
+    for o in zone.objects.iter().filter(|o| o.actor.to_ascii_lowercase().contains("water") && !is_hidden_in_game(&o.actor)) {
+        let out = |i: &&forgelight::zone::Instance| {
+            let (dx, dz) = (i.position.x - settings.center[0], i.position.z - settings.center[1]);
+            dx * dx + dz * dz > r2
+        };
+        if !o.instances.iter().any(|i| out(&i)) {
+            continue;
+        }
+        let Ok(m) = map.load_model(&o.actor) else { continue };
+        for i in o.instances.iter().filter(out) {
+            if reaches(&i.matrix(), m.bounds_min, m.bounds_max, settings.center, settings.radius) {
                 placed.push((o.actor.clone(), to_studio * i.matrix(), !i.no_shadow, None));
             }
         }
@@ -1508,6 +1532,21 @@ mod tests {
         assert_eq!(at(0, 0), [30, 20, 10, 255]);
         assert_eq!(at(0, TINT_SIDE - 1), [60, 50, 40, 255]);
         assert_eq!(at(TINT_SIDE - 1, 0)[3], 0);
+    }
+
+    /// Une grande plaque compte dès que son bord touche le cercle, même si son centre est loin ;
+    /// une petite, au même endroit, non.
+    #[test]
+    fn wide_sheets_reach_the_circle() {
+        let m = Mat4::from_translation(Vec3::new(-140.0, -6.0, -35.0));
+        let reach = |half: f32| reaches(&m, Vec3::new(-half, 0.0, -half), Vec3::new(half, 0.0, half), [2387.0, 645.0], 1000.0);
+        assert!(reach(4000.0));
+        assert!(reach(1600.0));
+        assert!(!reach(1400.0));
+        // coin du cercle : à portée sur chaque axe, mais pas en diagonale
+        let one = Mat4::IDENTITY;
+        assert!(!reaches(&one, Vec3::splat(-1.0), Vec3::splat(1.0), [10.0, 10.0], 12.0));
+        assert!(reaches(&one, Vec3::splat(-1.0), Vec3::splat(1.0), [10.0, 10.0], 13.0));
     }
 
     /// Relief d'un vrai décor comparé à la hauteur exacte du terrain du jeu (dossier du jeu

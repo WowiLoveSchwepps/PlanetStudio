@@ -3339,6 +3339,9 @@ struct GpuMesh {
     water_caustics: Option<String>,
     water_caustics_nm: Option<String>,
     water_k: [f32; 12],
+    /// eau récente : troisième relief (minuscules) et réglages (voir `recent_water_params`)
+    water_bump3: Option<String>,
+    recent_water: Option<[f32; 36]>,
     /// armure Auraxium : table de couleur (minuscules) et réglages (voir `aur_params`)
     aur_lookup: Option<String>,
     aur_k: Option<[f32; 20]>,
@@ -3473,6 +3476,7 @@ impl GpuMesh {
             &self.water_overlay,
             &self.water_caustics,
             &self.water_caustics_nm,
+            &self.water_bump3,
             &self.aur_lookup,
         ]
         .into_iter()
@@ -3530,7 +3534,9 @@ impl GpuMesh {
 fn is_hidden(m: &forgelight::Mesh) -> bool {
     matches!(m.material_definition.as_str(), "Invisible" | "OcclusionModel")
         || (m.material_definition == "Designer"
-            && m.diffuse.as_deref().is_none_or(|t| t.to_ascii_lowercase().contains("slate_blue")))
+            && (m.diffuse.as_deref().is_none_or(|t| t.to_ascii_lowercase().contains("slate_blue"))
+                // (aide restée dans la nappe d'eau géante d'Esamir, avec les textures de l'eau)
+                || m.slot_texture(slot::WATER_BUMP3).is_some()))
 }
 
 /// Shader du jeu que suit une surface translucide de la passe des champs de force (`mat.extra2.w` dans
@@ -3773,6 +3779,57 @@ fn water_params(m: &forgelight::Mesh) -> [f32; 12] {
         kind,
         0.0,
     ]
+}
+
+/// Eau récente du jeu : matériaux `Water2019` (`water.efb`) et `Water2022` (`Water2022.efb`), qui ont
+/// remplacé `Water2013` sur les cartes d'aujourd'hui. Les rivières (`StreamWater2019`) ont un autre
+/// shader.
+fn is_recent_water(material_definition: &str) -> bool {
+    matches!(material_definition.to_ascii_lowercase().as_str(), "water2019" | "water2022")
+}
+
+/// Couleur de l'eau récente (`TintSemantic`, donnée en sRGB), en linéaire comme la lit son shader.
+fn recent_water_tint(m: &forgelight::Mesh) -> Option<[f32; 3]> {
+    if !is_recent_water(&m.material_definition) {
+        return None;
+    }
+    let t = m.param("TintSemantic").filter(|v| v.len() >= 3).map_or([0.35, 0.3, 0.1], |v| [v[0], v[1], v[2]]);
+    Some(t.map(|c| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    }))
+}
+
+/// Réglages de l'eau récente, aux défauts de l'effet quand le matériau ne les donne pas : pour chacun
+/// des trois reliefs, `TexScale`, `TexScrollX`, `TexScrollZ`, `Bumpiness` ; `Density`, `Reflection`,
+/// `Refraction`, biais d'opacité ; `ScatterLight`, `ScatterWashBias`, `FoamEnabled`, (reliefs chargés
+/// en sRGB) ; part de la couleur gardée (jour fort, jour faible, nuit claire, nuit noire) ; la même
+/// pour l'écume ; `FoamUVScale`, `FoamFallOff`, `FoamDepthBias`, `FoamWaterTiling` ; défilement de
+/// l'écume, 0, 0.
+fn recent_water_params(m: &forgelight::Mesh) -> Option<[f32; 36]> {
+    if !is_recent_water(&m.material_definition) {
+        return None;
+    }
+    let p = |name: &str, def: f32| m.param(name).and_then(|v| v.first().copied()).unwrap_or(def);
+    // booléens : l'entier 1, relu ici comme un nombre à virgule minuscule
+    let b = |name: &str, def: bool| m.param(name).and_then(|v| v.first().copied()).map_or(def, |v| v.to_bits() != 0) as u8 as f32;
+    let mut k = [0.0; 36];
+    for (i, k) in k.chunks_exact_mut(4).take(3).enumerate() {
+        let n = i + 1;
+        k[0] = p(&format!("TexScale{n}"), 0.05);
+        k[1] = p(&format!("TexScrollX{n}"), 0.0);
+        k[2] = p(&format!("TexScrollZ{n}"), 0.0);
+        k[3] = p(&format!("Bumpiness{n}"), 1.0);
+    }
+    k[12..16].copy_from_slice(&[p("Density", 0.125), p("Reflection", 0.75), p("Refraction", 3.0), p("DepthOpacityBias", 0.0)]);
+    k[16..19].copy_from_slice(&[b("ScatterLight", true), p("ScatterWashBias", 0.0), b("FoamEnabled", false)]);
+    for (i, (n, def)) in [("MaxDay", 1.0), ("MinDay", 0.45), ("MaxNight", 0.1), ("MinNight", 0.08)].into_iter().enumerate() {
+        k[20 + i] = p(&format!("{n}Color"), def);
+        k[24 + i] = p(&format!("{n}FoamC"), def);
+    }
+    k[28..32].copy_from_slice(&[p("FoamUVScale", 30.0), p("FoamFallOff", 60.0), p("FoamDepthBias", 0.05), p("FoamWaterTiling", 1.0)]);
+    k[32..34].copy_from_slice(&[p("FoamScrollU1", 0.1), p("FoamScrollV1", 0.1)]);
+    Some(k)
 }
 
 /// Couleur de l'eau (linéaire) d'après le paramètre `Tint` du matériau : olive sombre sur les
@@ -6145,6 +6202,24 @@ impl Renderer {
             if let Some(c) = mesh.water_caustics_nm.as_deref().and_then(flat) {
                 sel = c;
             }
+            // eau récente : son troisième relief à la place de celui des bulles. Une texture chargée
+            // en sRGB (selon son nom) est signalée (bits 1, 2, 4), le shader la relit en valeurs
+            // brutes ; sans texture, relief plat.
+            if let Some(k) = &mesh.recent_water {
+                let bump3 = mesh.water_bump3.as_deref().and_then(flat);
+                c = bump3.unwrap_or(&self.default_normal);
+                params[7] = 1.0;
+                params[16..52].copy_from_slice(k);
+                let mut srgb = 0.0;
+                for (i, (name, view)) in [(&mesh.water_bump1, bump1), (&mesh.water_bump2, bump2), (&mesh.water_bump3, bump3)].into_iter().enumerate() {
+                    match view {
+                        Some(_) => srgb += flag(name.as_deref().is_some_and(|n| !is_linear_texture(n))) * (1 << i) as f32,
+                        None => params[16 + i * 4 + 3] = 0.0,
+                    }
+                }
+                params[16 + 19] = srgb;
+                params[16 + 18] *= flag(foam);
+            }
         }
         // champ de force du jeu : `detail` porte sa couleur, `eco_layer` ses réglages
         if let Some(ff) = &mesh.ff {
@@ -6466,10 +6541,12 @@ impl Renderer {
                     water_bump2: water_slot(m, slot::WATER_BUMP2),
                     water_foam_n: water_slot(m, slot::WATER_FOAM_NORMAL),
                     water_overlay: water_slot(m, slot::WATER_OVERLAY),
-                    water_tint: water_color(m.water_tint),
+                    water_tint: recent_water_tint(m).unwrap_or_else(|| water_color(m.water_tint)),
                     water_caustics: water_slot(m, slot::WATER_CAUSTICS),
                     water_caustics_nm: water_slot(m, slot::WATER_CAUSTICS_NM),
                     water_k: water_params(m),
+                    water_bump3: water_slot(m, slot::WATER_BUMP3),
+                    recent_water: recent_water_params(m),
                     aur_lookup: m.aur_lookup().map(|t| t.to_ascii_lowercase()),
                     aur_k: aur_params(m),
                     structure: structure_params(m),
@@ -8162,6 +8239,15 @@ mod tests {
         // (sans `DepthImpact` dans le matériau : 0,2 du shader)
         assert_eq!(f.k[0], [0.2, 0.025, 0.025, 2.0]);
         assert_eq!(f.k[1], [4.0, 0.65, 1.0, 0.0]);
+    }
+
+    /// L'eau de 2019 (rivières comprises) garde ses propres règles.
+    #[test]
+    fn recent_water_materials() {
+        assert!(is_recent_water("Water2019") && is_recent_water("Water2022"));
+        for m in ["Water", "StreamWater", "SwampWater", "StreamWater2019"] {
+            assert!(!is_recent_water(m), "{m}");
+        }
     }
 
     /// Armure Hardlight du TR : ses plaques suivent le shader `Hologram`, avec la trame d'hexagones
