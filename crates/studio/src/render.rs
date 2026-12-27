@@ -203,15 +203,20 @@ fn rough_floor(r2: f32) -> f32 {
 // lampes et projecteurs du décor (lumières placées de la carte) : diffus et reflet, atténués
 // jusqu'au bout de leur portée, dans le cône des projecteurs. Pas d'ombre : une lampe éclaire
 // aussi à travers un mur proche, mais leurs portées sont courtes (10 m en médiane).
-// `mg` : matière du décor (voir `scenery_lit`), w = 0 pour les personnages et l'eau
-fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3<f32>, shin: f32, occ: f32, base: vec3<f32>, mg: vec4<f32>) -> vec3<f32> {
+// `mg` : matière du décor (voir `scenery_lit`), w = 0 pour les personnages et l'eau ;
+// `thin` : plante, part de lumière qui déborde sur les bords (x) et qui la traverse à contre-jour (y),
+// comme au soleil (voir `fs_main`) ; 0 pour le reste. Ce qui traverse est aussi rendu dans
+// `lamps_through` : l'occlusion ambiante ne le retire pas
+fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3<f32>, shin: f32, occ: f32, base: vec3<f32>, mg: vec4<f32>, thin: vec2<f32>) -> vec3<f32> {
     var acc = vec3<f32>(0.0);
+    lamps_through = vec3<f32>(0.0);
+    let s2 = thin.x * thin.x;
     let cnt = u32(g.light_n.x);
     for (var k = 0u; k < cnt; k = k + 1u) {
         let a = g.lights[k * 3u];
         let d = a.xyz - p;
         let dist = length(d);
-        // portée négative : loi du jeu ; au-delà de −4096 : lampe de la carte (sans rebond)
+        // portée négative : loi du jeu ; au-delà de −4096 : lampe du décor (sans rebond)
         let placed = a.w < -4096.0;
         let range = select(abs(a.w), -a.w - 4096.0, placed);
         if (dist >= range) { continue; }
@@ -221,12 +226,11 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
         var att = 1.0 - dist / range;
         att = att * att;
         if (a.w < 0.0) {
-            // lumière d'effet : atténuation des shaders `pointLight` et `spotLight` du jeu (1/d²
+            // éclair d'un tir : atténuation des shaders `pointLight` et `spotLight` de 2019 (1/d²
             // ramené à 0 au bout de la portée, × portée), et rebond sans direction la nuit
             let ir = 1.0 / max(range, 1.1);
             let fill = select(att * g.light_n.y, 0.0, placed);
-            // (lampe de la carte : loi du jeu actuel, (1 − d / portée)². En 2019, ses shaders
-            // suivaient celle des effets ci-dessous, pour laquelle ceux-ci sont réglés)
+            // (lampe du décor : loi du jeu actuel, (1 − d / portée)²)
             let near = min(max((1.0 / max(dist * dist, 1e-4) - ir * ir) / (1.0 - ir * ir), 0.0) / ir, 9999.0);
             att = select(near, att, placed);
             var reach = 1.0;
@@ -240,16 +244,22 @@ fn decor_lamps(p: vec3<f32>, n: vec3<f32>, v: vec3<f32>, kd: vec3<f32>, f0: vec3
         } else if (b.w > -1.5) {
             att = att * smoothstep(s.w, b.w, dot(-l, s.xyz));
         }
-        let ndl = max(dot(n, l), 0.0);
-        if (att * ndl <= 0.0) { continue; }
+        let nl0 = dot(n, l);
+        let ndl = max(nl0, 0.0);
+        let diff = clamp(nl0 + s2, 0.0, 1.0) / ((1.0 + s2) * (1.0 + s2));
+        let back = clamp(-nl0, 0.0, 1.0) * thin.y;
+        if (att * (diff + back) <= 0.0) { continue; }
+        let through = b.rgb * (att * back) * select(kd, base * (1.0 - mg.x), mg.w > 0.5);
+        lamps_through = lamps_through + through;
+        acc = acc + through;
         if (mg.w > 0.5) {
-            acc = acc + b.rgb * att * scenery_lit(base, mg, n, v, l, ndl, ndl);
+            acc = acc + b.rgb * att * scenery_lit(base, mg, n, v, l, ndl, diff);
             continue;
         }
         let h = normalize(l + v);
         let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - max(dot(h, v), 0.0), 5.0);
         let spec = fres * ((shin + 2.0) / 8.0) * pow(max(dot(n, h), 0.0), shin) * occ;
-        acc = acc + b.rgb * att * ndl * (kd + spec);
+        acc = acc + b.rgb * att * (kd * diff + spec * ndl);
     }
     return acc;
 }
@@ -303,8 +313,7 @@ fn fog_parts(dir: vec3<f32>, dist0: f32) -> FogParts {
     // densité
     let dist = min(dist0, g.fog2.x);
     let od = g.fog.y * dist * fog_mean(dir, dist);
-    // le soleil de la brume a son propre gain (`air_gain` dans sky.rs) ; part de la lumière du ciel :
-    // voir `fog_sky`
+    // gain du soleil et part de la lumière du ciel : voir `SUN_LIGHT` et `FOG_SKY` dans sky.rs
     let gain = max(abs(g.fog.x), 1.0);
     return FogParts(phase * g.sun.rgb * gain * lum, probe * lum * g.fog_color.w, max(1.0 - exp(-od), 0.0), od, dist);
 }
@@ -615,6 +624,8 @@ var<private> shade_amb: vec3<f32>;
 var<private> shade_rough: f32;
 // sa normale, relief des textures compris, que suivent ces reflets
 var<private> shade_n: vec3<f32>;
+// lumière des lampes du décor qui traverse une plante à contre-jour (voir `decor_lamps`)
+var<private> lamps_through: vec3<f32>;
 
 // sortie des modèles : en plus de `SceneOut`, la normale ramenée de [−1, 1] à [0, 1]
 struct MeshOut {
@@ -674,7 +685,8 @@ struct MaterialU {
     // spéculaire min, max, brillance min, max de chaque écosystème (`specMinMax`)
     eco_spec: array<vec4<f32>, 20>,
     // chenilles (`TankTread`) : x défilement de u (UV0) par mètre parcouru par l'acteur ;
-    // y et z : 1 si le relief, le `_S` a été chargé en sRGB (à relire en valeurs brutes)
+    // y et z : 1 si le relief, le `_S` a été chargé en sRGB (à relire en valeurs brutes) ;
+    // w : 1 si le bleu du relief porte la lumière propre (feuillages)
     motion: vec4<f32>,
 };
 @group(2) @binding(5) var<uniform> mat: MaterialU;
@@ -1880,8 +1892,8 @@ fn shade(i: VOut) -> vec4<f32> {
     // `gbuffer2`) : R métal et G « glaze », le reflet des matières non métalliques, tous deux au
     // carré ; B émissif ; A rugosité (l'effet décrit A comme le lissé inversé ; le jeu en fait,
     // au carré, la largeur de son lobe de Beckmann, comme ici rugosité² celle du GGX)
-    // les feuillages n'ont ni métal ni émissif (leur _S ne suit pas cette convention : sans
-    // cela, le feuillage scintille)
+    // les feuillages n'ont pas de métal, et leur émissif est ailleurs (leur _S ne suit pas cette
+    // convention : sans cela, le feuillage scintille)
     // le terrain non plus (pas de `_S` : sol mat)
     let leaf = mat.flags.z > 0.5 || terrain || water;
     var metal = select(ts.r * ts.r, 0.0, leaf);
@@ -1893,7 +1905,10 @@ fn shade(i: VOut) -> vec4<f32> {
     let rough0 = select(select(clamp(ts.a, 0.08, 1.0), rough_leaf, leaf), clamp(1.0 - flora_s.y, 0.08, 1.0), flora);
     // tissu ou armure mouillés : film d'eau brillant
     var rough = mix(rough0, max(rough0 * 0.45, 0.12), wet);
-    var emis = select(ts.b, 0.0, leaf);
+    // (feuillage : le jeu range sa dose dans le bleu du relief, celui du `_S` dit combien la feuille
+    // laisse passer la lumière ; seuls les bulbes et quelques fleurs en ont une)
+    let bulbs = mat.motion.w > 0.5;
+    var emis = select(select(ts.b, 0.0, leaf), clamp(tn.b, 0.0, 1.0), bulbs);
     // (le terrain : son spéculaire au carré, comme l'éclairage du jeu le lit dans le `gbuffer2`)
     // (l'eau des marais reflète moins : eau trouble, film d'algues)
     // (glaze : `occ` règle tout le reflet, comme le glaze du jeu)
@@ -1943,6 +1958,8 @@ fn shade(i: VOut) -> vec4<f32> {
     let nl_sun = clamp(dot(n, l), 0.0, 1.0);
     var wrap_sun = nl_sun;
     var back = 0.0;
+    // les mêmes règles pour les lampes du décor (voir `decor_lamps`)
+    var thin = vec2<f32>(0.0);
     // part de la lumière directe que l'occlusion ambiante peut retirer (voir `OPAQUE_AO`)
     var ao_share = vec3<f32>(OPAQUE_AO);
     if (mat.flags.z > 1.5 || flora) {
@@ -1950,7 +1967,8 @@ fn shade(i: VOut) -> vec4<f32> {
         let nl0 = dot(n, l);
         let wrap = 1.0 + s * s;
         let dark = min(1.0 / max(max(base.r, max(base.g, base.b)), 1e-3) - 1.0, 2.0);
-        let through = clamp(-nl0, 0.0, 1.0) * max(dot(n, v), 0.0) * s * dark * select(1.0, mat.eco_size[0].z, flora);
+        thin = vec2<f32>(s, max(dot(n, v), 0.0) * s * dark * select(1.0, mat.eco_size[0].z, flora));
+        let through = clamp(-nl0, 0.0, 1.0) * thin.y;
         wrap_sun = clamp(nl0 + s * s, 0.0, 1.0) / (wrap * wrap);
         back = through;
         ao_share = mix(ao_share, max(vec3<f32>(1.0) - base, vec3<f32>(0.0)), s);
@@ -1973,7 +1991,7 @@ fn shade(i: VOut) -> vec4<f32> {
     let mg = vec4<f32>(metal, occ, a2, select(0.0, 1.0, scenery));
     shade_rough = select(1.0, rough_r, scenery);
     shade_n = n;
-    let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ, base, mg);
+    let lamps = decor_lamps(i.wpos, n, v, kd, f0, shin, occ, base, mg, thin);
     // eau de qualité haute avec le ciel de la carte : elle reflète ce ciel net (le panorama
     // d'ambiance n'a que 256×128 pixels) ; un rayon renvoyé vers le bas par une vague est
     // ramené juste au-dessus de l'horizon
@@ -2000,13 +2018,13 @@ fn shade(i: VOut) -> vec4<f32> {
             let front = scenery_lit(base, mg, n, v, l, nl_sun, wrap_sun);
             let sun = sun_c * sun_d * g.sun.rgb * g.sun.w;
             c = amb + (front + base * back * (1.0 - metal)) * sun;
-            hidden = (front * sun + lamps) * ao_share;
+            hidden = (front * sun + lamps - lamps_through) * ao_share;
         } else {
             c = kd * (irr + sun_diff * g.sun.rgb * g.sun.w) + spec + spec_env;
             amb = kd * irr + spec_env;
             // feuillage des arbres
             if (leaf && actor.flags.y > 0.5) {
-                hidden = (kd * wrap_sun * sun_c * sun_d * g.sun.rgb * g.sun.w + lamps) * ao_share;
+                hidden = (kd * wrap_sun * sun_c * sun_d * g.sun.rgb * g.sun.w + lamps - lamps_through) * ao_share;
             }
         }
     } else {
@@ -2044,7 +2062,7 @@ fn shade(i: VOut) -> vec4<f32> {
     // décor : loi du jeu (`globalLight`), couleur × 2^(8 B − 4), avec un pied qui éteint les
     // petites valeurs de B, et sans rehausser la teinte. La couleur est celle de la surface finie :
     // sous la crasse et les motifs superposés, un métal peint d'une dose moyenne ne luit presque pas
-    if (scenery) {
+    if (scenery || bulbs) {
         let ek = (emis - 0.1875) * 5.3333333;
         let e8 = select(emis, 0.1875 - ek * ek, emis < 0.1875);
         e_light = base * exp2(8.0 * e8 - 4.0) * g.light_n.z;
@@ -2435,8 +2453,8 @@ fn clouds(v: vec3<f32>) -> vec4<f32> {
     let share = clamp(u.eye.w - 1.0, 0.0, 1.0) * clear * clear;
     let gain = mix(1.0, max(abs(g.fog.x), 1.0), share);
     let sun = g.sun.rgb * gain * gcol * clamp((l.y + 0.035) / 0.07, 0.0, 1.0);
-    // (unités du studio : celles de l'image du jeu × point blanc / 12)
-    let wp = 12.0 * g.skyp.y;
+    // `g_whitePoint` du jeu (`Clouds::white_gain`), à défaut le point blanc du fichier
+    let wp = select(12.0 * g.skyp.y, g.cloud_sa.w, g.cloud_sa.w > 0.0);
     // `lit` dépasse 1 dans les cumulus épais : le mélange du jeu (non borné) sort alors de
     // l'intervalle. Avec l'astre coupé (couleur nulle), il devenait négatif et retirait du vert
     // au ciel : taches violet sombre passagères la nuit d'Esamir. Borné à 0.
@@ -3229,11 +3247,11 @@ pub struct DecorLight {
     pub color: Vec3,
     /// projecteur : direction du faisceau et cosinus des demi-angles intérieur et extérieur
     pub spot: Option<(Vec3, f32, f32)>,
-    /// lumière d'un effet : atténuée comme dans le jeu, à ses valeurs (renforcées la nuit, voir
-    /// [`EFFECT_LIGHT_NIGHT`]) ; contient l'exposant du faisceau d'un projecteur. `None` : lueur
+    /// lumière aux valeurs du jeu ; contient l'exposant du faisceau d'un projecteur. `None` : lueur
     /// d'objet, à l'échelle du studio ([`LIGHT_STRENGTH`]).
     pub game_law: Option<f32>,
-    /// lampe de la carte ([`PLACED_LIGHT`]) : ni renfort de nuit ni rebond
+    /// lampe du décor, posée sur la carte ou jouée par un effet : loi du jeu actuel
+    /// ([`PLACED_LIGHT`]). Sinon, éclair d'un tir : celle de 2019, avec un rebond la nuit
     pub placed: bool,
 }
 
@@ -3252,18 +3270,21 @@ const PLACED_LIGHT: f32 = 30.0;
 /// rapproche le plus de ces deux captures.
 const PLACED_LIGHT_OLD: f32 = 2.0 / 3.0;
 
-/// Renfort des lumières d'effets la nuit et part de rebond sans direction, comme pour les lampes de
-/// PlanetSideLocal : les valeurs du jeu laissent les intérieurs presque noirs. Le jour, valeurs du jeu.
-const EFFECT_LIGHT_NIGHT: f32 = 5.0;
+/// Part de rebond sans direction des éclairs de tirs, la nuit.
 const EFFECT_LIGHT_FILL: f32 = 0.5;
 
 impl DecorLight {
+    /// Part de leur force que gardent les lampes du décor selon ses textures ([`PLACED_LIGHT_OLD`]).
+    pub fn textures_force(recent: bool) -> f32 {
+        if recent { 1.0 } else { PLACED_LIGHT_OLD }
+    }
+
     /// Lumière de la carte ramenée au repère du studio (`origin` : origine du studio dans le jeu).
     /// `recent` : les bâtiments ont les textures du jeu actuel.
     pub fn from_zone(l: &forgelight::zone::Light, origin: Vec3, recent: bool) -> Self {
         // couleur prise telle quelle, sans décodage sRGB, comme celle du soleil : mesuré sur une
         // capture (la lampe « Orange » 255, 210, 149 y donne un sol gris neutre, pas orangé)
-        let force = l.inner_range.max(0.0) * if recent { 1.0 } else { PLACED_LIGHT_OLD };
+        let force = l.inner_range.max(0.0) * Self::textures_force(recent);
         let color = Vec3::from(l.color.map(|c| c as f32 / 255.0)) * force;
         let spot = l.spot.then(|| {
             let inner = (l.cone[0].abs() * 0.5).min(1.55);
@@ -4341,7 +4362,7 @@ pub struct Renderer {
     dome_exposure: f32,
     /// assombrissement de l'air la nuit (`sky::Sky::night_air`), appliqué aux rayons du soleil
     night_air: f32,
-    /// part de nuit de l'heure, pour les lumières d'effets (`sky::Sky::lamp_night`)
+    /// part de nuit de l'heure, pour les éclairs des tirs (`sky::Sky::lamp_night`)
     lamp_night: f32,
     /// force des lampes du décor à l'heure du ciel (`sky::lamp_gains`), `None` sans ciel de carte
     lamp_gains: Option<[f32; 2]>,
@@ -6404,7 +6425,8 @@ impl Renderer {
         // de leur nom (l'eau, le terrain, la lave et les matières lumineuses y rangent autre chose)
         let plain = !mesh.water && !mesh.terrain && !mesh.lava && mesh.ff.is_none() && mesh.glow_bands.is_none();
         let srgb = |n: &Option<String>| flag(plain && n.as_deref().is_some_and(|n| flat(n).is_some() && !is_linear_texture(n)));
-        params.extend([mesh.tread, srgb(&mesh.normal), srgb(&mesh.specular), 0.0]);
+        // (sans relief chargé, le bleu de sa valeur par défaut allumerait la plante)
+        params.extend([mesh.tread, srgb(&mesh.normal), srgb(&mesh.specular), flag(mesh.leaf && n_given)]);
         let buf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("material"),
             contents: bytemuck::cast_slice(&params),
@@ -6756,11 +6778,10 @@ impl Renderer {
     /// caméra, les plus proches d'abord (au plus [`MAX_LIGHTS`]). Une lumière compte d'après la
     /// distance de la caméra au bord de sa portée ; près de la limite de la liste, elle s'atténue
     /// en fondu ([`LIGHT_FADE`]) pour entrer et sortir sans saut quand la caméra bouge.
-    /// `glows` : objets à lueur de l'image (voir [`Self::glow_objects`]), qui éclairent aussi autour
+    /// `glows` : objets à lueur ajoutés à la scène (voir [`Self::glow_objects`]), qui éclairent aussi autour
     /// d'eux (bulbes des marais), avec l'intensité des zones émissives.
     fn light_uniform(&self, eye: Vec3, view_proj: Mat4, glows: &[(usize, Vec3, f32)]) -> (usize, [[f32; 4]; MAX_LIGHTS * 3]) {
         let mut out = [[0.0; 4]; MAX_LIGHTS * 3];
-        let k = LIGHT_STRENGTH * self.decor_lights_strength.max(0.0);
         let k_glow = LIGHT_STRENGTH * self.emissive.max(0.0);
         // décor relevé ou abaissé (« sol à ») : les lumières suivent
         let lift = Vec3::new(0.0, self.decor_base_ground - self.decor_ground, 0.0);
@@ -6771,19 +6792,11 @@ impl Renderer {
         let visible = |c: Vec3, r: f32| planes.iter().all(|p| p.truncate().dot(c) + p.w > -r);
         // lumières dans le repère du studio, couleur × force
         let mut all: Vec<DecorLight> = Vec::new();
-        if self.decor_lights_on && self.decor_active() && k > 0.0 {
+        if self.decor_lights_on && self.decor_active() && self.decor_lights_strength > 0.0 {
             let more = if self.effects_on { &self.fx_lights } else { &self.stick_lights };
-            // lumières d'effets : radiances du jeu, ramenées à l'échelle du studio
-            let k_game = self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE
-                * (1.0 + (EFFECT_LIGHT_NIGHT - 1.0) * self.lamp_night);
-            all.extend(self.decor_lights.iter().chain(more).map(|l| {
-                let k = match (l.placed, l.game_law) {
-                    (true, _) => PLACED_LIGHT * self.lamp_gains.map_or(1.0, |k| k[0]) * self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE,
-                    (_, Some(_)) => k_game,
-                    _ => k,
-                };
-                DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }
-            }));
+            // radiances du jeu, ramenées à l'échelle du studio
+            let k = PLACED_LIGHT * self.lamp_gains.map_or(1.0, |k| k[0]) * self.decor_lights_strength.max(0.0) / crate::sky::SUN_REFERENCE;
+            all.extend(self.decor_lights.iter().chain(more).map(|l| DecorLight { pos: l.pos + lift, color: l.color * k, ..*l }));
         }
         // éclairs des tirs : dans le repère du studio, avec ou sans décor (pas de renfort de nuit :
         // ils brûleraient ce qui est près du canon)
@@ -7455,14 +7468,15 @@ impl Renderer {
             let k = self.cloud_gain[0];
             g.cloud_sw = [c.weights[0] * k, c.weights[1] * k, c.weights[2] * k, c.shadow_alpha];
             g.cloud_st = [c.tiling[0], c.anim[0], c.scroll[0], c.scroll[1]];
-            g.cloud_sa = [c.anim[1], c.anim[2], CUMULUS_HEIGHT, 0.0];
+            g.cloud_sa = [c.anim[1], c.anim[2], CUMULUS_HEIGHT, c.white_gain.unwrap_or(0.0)];
         }
         let glow_objs = self.glow_objects(items);
         let fx_active = self.effects_active();
-        // les lueurs simplifiées du décor et leur lumière laissent la place aux effets du jeu
-        let n_decor = if fx_active && self.emissive > 0.0 { self.decor_glows.len() } else { 0 };
-        let glow_objs = &glow_objs[n_decor..];
-        let (n_lights, lights) = self.light_uniform(eye, view_proj, glow_objs);
+        // les lueurs simplifiées du décor laissent la place aux effets du jeu ; leur lumière ne sert
+        // qu'aux objets ajoutés à la scène : sur la carte, les bâtons lumineux éclairent déjà
+        let n_decor = if self.decor_active() && self.emissive > 0.0 { self.decor_glows.len() } else { 0 };
+        let (n_lights, lights) = self.light_uniform(eye, view_proj, &glow_objs[n_decor..]);
+        let glow_objs = &glow_objs[if fx_active { n_decor } else { 0 }..];
         g.light_n[0] = n_lights as f32;
         g.light_n[1] = EFFECT_LIGHT_FILL * self.lamp_night;
         g.light_n[2] = self.lamp_gains.map_or(SCENERY_EMISSIVE_NO_SKY, |k| SCENERY_EMISSIVE * k[1]) / crate::sky::SUN_REFERENCE;

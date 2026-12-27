@@ -285,40 +285,37 @@ pub fn is_hidden_in_game(actor: &str) -> bool {
     actor.to_ascii_lowercase().starts_with("hossin_props_lightstick_")
 }
 
-/// Couleur (sRGB 0..255) de la lumière d'un bâton lumineux d'Hossin, d'après sa variante. Son
-/// effet `EFX_Hossin_Lightstick_*` (`toolName="Light"`) n'est pas dans les archives : la couleur
-/// suit le nom, l'intensité et la portée ([`LIGHTSTICK_LIGHT`]) sont choisies pour le studio.
-pub fn lightstick_color(actor: &str) -> Option<[u8; 3]> {
+/// Lumière d'un bâton lumineux d'Hossin, d'après sa variante : couleur, intensité et portée (m) de
+/// `ENV_Hossin_lightstick_*` dans les définitions d'effets du jeu. Sert quand les effets du décor
+/// sont coupés ; sinon, c'est l'effet lui-même qui l'allume.
+fn lightstick_values(actor: &str) -> Option<([f32; 3], f32, f32)> {
     let a = actor.to_ascii_lowercase();
     let v = a.strip_prefix("hossin_props_lightstick_")?;
     Some(if v.starts_with("orange") {
-        [255, 130, 35]
+        ([0.992, 0.671, 0.0], 0.22, 20.0)
     } else if v.starts_with("blue") {
-        [60, 150, 255]
+        ([0.110, 0.8, 1.0], 0.25, 25.0)
     } else if v.starts_with("red") {
-        [255, 45, 30]
+        ([1.0, 0.392, 0.408], 0.15, 20.0)
     } else {
         return None;
     })
 }
 
-/// Lampe d'un bâton lumineux : intensité (échelle de [`crate::render::DecorLight`] : 1 = lampe
-/// d'arche), portée (m) et hauteur au-dessus du pied (m, le losange au bout de la tige).
-const LIGHTSTICK_LIGHT: (f32, f32, f32) = (0.5, 8.0, 1.7);
+/// Hauteur de cette lumière au-dessus du pied (m, le losange au bout de la tige).
+const LIGHTSTICK_HEIGHT: f32 = 1.7;
 
 /// Lampe colorée d'un bâton lumineux posé sur la carte, dans le repère du studio.
 fn lightstick_light(actor: &str, inst: &forgelight::zone::Instance, origin: Vec3) -> Option<crate::render::DecorLight> {
-    let c = lightstick_color(actor)?;
-    let (intensity, range, height) = LIGHTSTICK_LIGHT;
-    let tip = inst.matrix().transform_point3(Vec3::new(0.0, height, 0.0));
-    let scale = inst.scale.max_element().max(0.1);
+    let (color, intensity, range) = lightstick_values(actor)?;
+    let tip = inst.matrix().transform_point3(Vec3::new(0.0, LIGHTSTICK_HEIGHT, 0.0));
     Some(crate::render::DecorLight {
         pos: tip - origin,
-        range: range * scale,
-        color: Vec3::from(c.map(|v| crate::sky::srgb_to_linear(v as f32))) * intensity,
+        range,
+        color: Vec3::from(color) * intensity,
         spot: None,
-        game_law: None,
-        placed: false,
+        game_law: Some(1.0),
+        placed: true,
     })
 }
 
@@ -477,6 +474,10 @@ pub fn load(
     let mut effects = crate::fx::load(map, &zone, &settings);
     // (le ciel, donc son vent, ne suit pas toujours le jeu de la carte : voir `sky`)
     effects.wind = crate::sky::particle_wind(game, &settings.zone);
+    let force = crate::render::DecorLight::textures_force(game.recent().is_some());
+    for l in effects.lights.iter_mut().chain(&mut stick_lights) {
+        l.color *= force;
+    }
     for (n, m) in std::mem::take(&mut effects.models) {
         if !models.iter().any(|(k, _)| *k == n) {
             models.push((n, m));
@@ -1828,9 +1829,9 @@ mod tests {
 
     #[test]
     fn lightstick_lamp() {
-        assert_eq!(lightstick_color("Hossin_Props_Lightstick_Blue.adr"), Some([60, 150, 255]));
-        assert_eq!(lightstick_color("hossin_props_lightstick_red.adr"), Some([255, 45, 30]));
-        assert_eq!(lightstick_color("Hossin_Props_SwampBulbs02.adr"), None);
+        assert_eq!(lightstick_values("Hossin_Props_Lightstick_Blue.adr").unwrap().2, 25.0);
+        assert_eq!(lightstick_values("hossin_props_lightstick_red.adr").unwrap().1, 0.15);
+        assert!(lightstick_values("Hossin_Props_SwampBulbs02.adr").is_none());
         let inst = forgelight::zone::Instance {
             position: Vec3::new(100.0, 7.0, -50.0),
             rotation: Vec3::ZERO,
@@ -1840,9 +1841,9 @@ mod tests {
             lod_mul: 1.0,
         };
         let l = lightstick_light("Hossin_Props_Lightstick_Orange.adr", &inst, Vec3::new(100.0, 5.0, -50.0)).unwrap();
-        // au bout de la tige (1,7 m × 2), portée à l'échelle
+        // au bout de la tige (1,7 m × 2), portée du jeu
         assert!((l.pos - Vec3::new(0.0, 2.0 + 3.4, 0.0)).length() < 1e-4);
-        assert_eq!(l.range, 16.0);
-        assert!(l.spot.is_none() && l.color.x > l.color.z);
+        assert_eq!(l.range, 20.0);
+        assert!(l.placed && l.spot.is_none() && l.color.x > l.color.z);
     }
 }

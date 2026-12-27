@@ -415,8 +415,9 @@ const BUTTERFLIES: [Layer; 1] = [Layer {
 /// « Bubbles », `LitMode` 0 : ils luisent sans être éclairés) qui naissent sur un disque autour de
 /// la plante, tournent autour de l'axe vertical en montant lentement, et passent du blanc à
 /// l'orangé avant de s'éteindre. Le jeu en garde une dizaine en vie par plante (`Count`).
-/// Le studio y ajoute une petite lampe orangée ([`GlowLight`]) pour que les bulbes éclairent
-/// autour d'eux.
+/// Sur la carte, ce sont les bâtons lumineux posés parmi eux, invisibles, qui éclairent autour
+/// (voir `decor::is_hidden_in_game`). Le studio donne une petite lampe orangée ([`GlowLight`]) aux
+/// seuls bulbes ajoutés à une scène, qui n'ont pas de bâton.
 /// Comme les particules d'ambiance, tout est calculé sur le GPU d'après le temps de la timeline.
 #[derive(Clone, Copy, Debug)]
 pub struct Glow {
@@ -443,7 +444,7 @@ pub struct Glow {
     pub glow: f32,
     /// distance au-delà de laquelle l'effet n'est plus dessiné (`VisibleDistance`, m)
     pub distance: f32,
-    /// lampe qui éclaire autour de l'objet (le jeu n'en a pas : ajoutée pour le studio)
+    /// lampe qui éclaire autour d'un objet ajouté à la scène (le jeu n'en a pas)
     pub light: Option<GlowLight>,
     /// part de la vie où la particule est allumée (1 : tout le temps) ; le reste, elle est éteinte
     /// jusqu'à la boucle suivante (balises : allumées 0,5 s toutes les 1,5 s)

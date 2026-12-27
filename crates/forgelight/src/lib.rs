@@ -120,7 +120,7 @@ impl GameData {
 
     /// Ouvre à côté de ce jeu celui installé en `root`, plus récent (`None` : retour à l'ancien seul).
     /// Il donne ses cartes ([`Self::recent`]), les textures des bâtiments ([`takes_recent_texture`]),
-    /// le ciel d'Esamir ([`takes_recent_sky`]) et tout fichier absent d'ici. Rien n'y est écrit.
+    /// le ciel d'Esamir ([`takes_recent_sky`] ; celui d'Hossin est lu par le studio) et tout fichier absent d'ici. Rien n'y est écrit.
     pub fn set_recent(&mut self, root: Option<&Path>) -> Result<()> {
         self.recent = None;
         if let Some(r) = root {
