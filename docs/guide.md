@@ -773,11 +773,11 @@ VR, the tutorial and `quickload`.
 
 ## First launch and updates
 
-On first launch, PlanetStudio asks for the folder of the 2019 version of PlanetSide 2 (**Browse…**
-button). It never searches your disk for the game on its own. The path is saved in
+On first launch, PlanetStudio asks for a PlanetSide 2 folder (**Browse…** button): the current
+game or the 2019 version (see [Game files](../README.md#game-files)). It never searches your disk for the game on its own. The path is saved in
 `%APPDATA%/PlanetStudio/config.json` and can be changed from **File > Change game folder…**.
-If the current PlanetSide 2 is installed too, its folder can be set in the same window (**Current
-game**, optional): the maps are then today's, with their buildings, terrain and textures. Characters
+To use the current game alone, set its folder in both fields of the window. To combine it with the 2019
+version, set it under **Current game** only: the maps are then today's, with their buildings, terrain and textures. Characters
 and animations stay those of 2019. The
 studio reads that folder and never writes to it.
 PlanetStudio then indexes the file names once (about 158,000 names for 170,000 files) and caches them
