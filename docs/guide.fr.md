@@ -469,7 +469,8 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   rééchantillonnée, sa durée ne change pas) ; débit : CBR, VBR 1 passe, VBR 2 passes, CRF, avec
   débit cible et débit maximal (H.264) ; plage : timeline entière, entrée / sortie (repères posés
   sous l'aperçu, glissables, enregistrés dans le projet et visibles sur la timeline) ou
-  personnalisée.
+  personnalisée. Si un fichier du même nom existe, une fenêtre propose d'ajouter un numéro, de
+  changer de nom ou de l'écraser.
 - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
   nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
   prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.

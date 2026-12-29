@@ -277,6 +277,8 @@ pub(super) struct ExportState {
     /// étape du fil d'écriture vue à la dernière mise à jour, et l'instant où elle a commencé
     stage: usize,
     stage_at: Option<Instant>,
+    /// images écrites à la dernière mise à jour, et l'instant où ce nombre a changé
+    done_at: Option<(usize, Instant)>,
     /// durée mesurée de la première passe
     pass1_secs: Option<f32>,
     format: Option<VideoFormat>,
@@ -294,6 +296,34 @@ pub(super) struct ExportState {
     /// exports mis en file d'attente, et la file en cours d'export
     queue: Vec<QueueItem>,
     queue_run: Option<QueueRun>,
+    /// question posée quand le fichier à exporter existe déjà
+    conflict: Option<Conflict>,
+}
+
+/// Un fichier du même nom existe : ce qu'on voulait faire, et le nom que l'utilisateur tape.
+struct Conflict {
+    /// mise en file d'attente (sinon : export tout de suite)
+    queue: bool,
+    /// nom déjà pris
+    name: String,
+    /// nom numéroté proposé
+    numbered: String,
+    /// nom saisi à la place
+    new_name: String,
+}
+
+/// Nom d'une vidéo sans extension ni caractères interdits.
+fn video_name(v: &VideoSettings) -> String {
+    let default = if v.format == VideoFormat::Sequence { "image" } else { "film" };
+    export::clean_name(&v.name, &[v.format.ext()], default)
+}
+
+/// Fichier écrit pour une vidéo nommée `name` (le premier, pour une séquence d'images).
+fn video_file(v: &VideoSettings, name: &str) -> String {
+    match v.format {
+        VideoFormat::Sequence => format!("{name}_00000.{}", v.seq_format.ext()),
+        f => format!("{name}.{}", f.ext()),
+    }
 }
 
 /// Ce qui fait l'image d'un export, mémorisé à son ajout dans la file d'attente : scène
@@ -322,6 +352,8 @@ struct QueueItem {
     video: VideoSettings,
     dir: String,
     status: QueueStatus,
+    /// l'utilisateur a accepté d'écraser le fichier existant
+    overwrite: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -505,6 +537,17 @@ fn fmt_dur(secs: f32) -> String {
     } else {
         format!("{s} s")
     }
+}
+
+/// Temps restant d'une étape commencée depuis `secs` secondes, dont la dernière des `done` images
+/// est arrivée il y a `since` secondes. Le décompte continue entre deux images (au plus la durée
+/// d'une image : une étape bloquée ne descend pas à zéro). `None` : trop tôt pour estimer.
+fn time_left(secs: f32, since: f32, done: usize, total: usize) -> Option<f32> {
+    if done < 2 || secs < 1.0 {
+        return None;
+    }
+    let per_frame = (secs - since).max(0.0) / done as f32;
+    Some((per_frame * total.saturating_sub(done) as f32 - since.min(per_frame)).max(0.0))
 }
 
 /// Temps restant estimé d'un export.
@@ -786,6 +829,7 @@ impl StudioApp {
             self.queue_modal(ctx);
         }
         if !self.export.open {
+            self.export.conflict = None;
             return;
         }
         self.export.poll_ffmpeg_download();
@@ -861,6 +905,7 @@ impl StudioApp {
                 ui.separator();
                 self.footer_ui(ui);
             });
+        self.conflict_modal(ctx);
         if !open {
             self.export.open = false;
             self.export.preview = Preview::default();
@@ -1611,7 +1656,7 @@ impl StudioApp {
                     .min_size(Vec2::new(190.0, 32.0));
                 if ui.add_enabled(errors.is_empty(), btn).clicked() {
                     if video {
-                        self.start_export();
+                        self.request_export(false);
                     } else {
                         self.take_photo();
                         self.export.message = self.status.clone();
@@ -1623,7 +1668,7 @@ impl StudioApp {
                     let tip = "Garde ce plan (caméra, animation, éclairage) avec ces réglages d'export : \
                                modifiez ensuite le projet et ajoutez-en d'autres, puis exportez toute la file";
                     if ui.add_enabled(errors.is_empty(), add).on_hover_text(tip).clicked() {
-                        self.queue_add();
+                        self.request_export(true);
                     }
                     let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting).count();
                     if waiting > 0 {
@@ -1666,22 +1711,13 @@ impl StudioApp {
             ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(what));
         }
         let text = match self.eta() {
-            Eta::Total(rest) => {
-                trf!(
-                    "⏱ Temps restant : {}  ·  écoulé {}  ·  {} au total",
-                    "⏱ Time left: {}  ·  elapsed {}  ·  {} in total",
-                    fmt_dur(rest),
-                    fmt_dur(elapsed),
-                    fmt_dur(elapsed + rest)
-                )
-            }
+            Eta::Total(rest) => trf!("⏱ Temps restant : {}", "⏱ Time left: {}", fmt_dur(rest)),
             Eta::RenderOnly(rest) => trf!(
-                "⏱ Rendu terminé dans {}, puis 2 passes d'encodage (durée estimée dès la 1re passe)  ·  écoulé {}",
-                "⏱ Rendering done in {}, then 2 encoding passes (estimated once the 1st pass starts)  ·  elapsed {}",
-                fmt_dur(rest),
-                fmt_dur(elapsed)
+                "⏱ Rendu terminé dans {}, puis 2 passes d'encodage (durée estimée dès la 1re passe)",
+                "⏱ Rendering done in {}, then 2 encoding passes (estimated once the 1st pass starts)",
+                fmt_dur(rest)
             ),
-            Eta::Unknown => trf!("⏱ Estimation en cours…  ·  écoulé {}", "⏱ Estimating…  ·  elapsed {}", fmt_dur(elapsed)),
+            Eta::Unknown => tr!("⏱ Estimation du temps restant…", "⏱ Estimating the time left…").into(),
         };
         ui.label(egui::RichText::new(text).strong());
         ui.ctx().request_repaint_after(Duration::from_millis(100));
@@ -1716,6 +1752,10 @@ impl StudioApp {
     /// Suit les changements d'étape du fil d'écriture (durée de chaque passe).
     fn track_stage(&mut self) {
         let Some(ex) = &self.export.exporter else { return };
+        let done = ex.progress.done.load(Ordering::Relaxed);
+        if self.export.done_at.is_none_or(|(n, _)| n != done) {
+            self.export.done_at = Some((done, Instant::now()));
+        }
         let stage = ex.progress.stage.load(Ordering::Relaxed);
         if stage == self.export.stage {
             return;
@@ -1739,7 +1779,8 @@ impl StudioApp {
         let Some(ex) = &self.export.exporter else { return Eta::Unknown };
         let done = ex.progress.done.load(Ordering::Relaxed).min(total);
         // reste d'une étape commencée depuis `secs` et arrivée à `done` images
-        let rest = |secs: f32, done: usize| (done >= 2 && secs >= 1.0).then(|| secs / done as f32 * (total - done) as f32);
+        let since = self.export.done_at.filter(|(n, _)| *n == done).map_or(0.0, |(_, t)| t.elapsed().as_secs_f32());
+        let rest = |secs: f32, done: usize| time_left(secs, since, done, total);
         if !self.export.two_pass {
             // rendu et écriture vont de pair : la vitesse de bout de chaîne fait foi
             return rest(elapsed, done).map_or(Eta::Unknown, Eta::Total);
@@ -1806,8 +1847,119 @@ impl StudioApp {
         self.force_render = true;
     }
 
+    /// Vrai si une vidéo nommée `name` remplacerait un fichier du dossier de sortie.
+    fn video_exists(&self, name: &str) -> bool {
+        PathBuf::from(self.config.export.dir.trim()).join(video_file(&self.config.export.video, name)).exists()
+    }
+
+    /// Vrai si un export en attente dans la file porte déjà ce nom, au même endroit.
+    fn queue_has(&self, name: &str) -> bool {
+        let (dir, format) = (self.config.export.dir.trim(), self.config.export.video.format);
+        self.export.queue.iter().any(|q| q.dir == dir && q.video.format == format && video_name(&q.video).eq_ignore_ascii_case(name))
+    }
+
+    /// Bouton « Exporter » (ou « File d'attente ») : si le fichier existe déjà, on demande d'abord.
+    fn request_export(&mut self, queue: bool) {
+        let name = video_name(&self.config.export.video);
+        // déjà dans la file : `queue_add` lui donnera un autre nom
+        if self.video_exists(&name) && !(queue && self.queue_has(&name)) {
+            let numbered = export::numbered_name(&name, |n| self.video_exists(n) || self.queue_has(n));
+            self.export.conflict = Some(Conflict { queue, new_name: name.clone(), name, numbered });
+        } else {
+            self.run_export(queue, None, false);
+        }
+    }
+
+    /// Lance l'export, ou le met en file ; `name` : nom pour cette fois, sans changer le réglage.
+    fn run_export(&mut self, queue: bool, name: Option<String>, overwrite: bool) {
+        let kept = self.config.export.video.name.clone();
+        if let Some(n) = name {
+            self.config.export.video.name = n;
+        }
+        if queue {
+            self.queue_add(overwrite);
+        } else {
+            self.start_export();
+        }
+        if self.config.export.video.name != kept {
+            self.config.export.video.name = kept;
+            self.config.save();
+        }
+    }
+
+    /// Fenêtre « un fichier de ce nom existe déjà » : numéroter, changer de nom ou écraser.
+    fn conflict_modal(&mut self, ctx: &egui::Context) {
+        enum Choice {
+            Number,
+            Rename,
+            Overwrite,
+            Cancel,
+        }
+        let Some(mut c) = self.export.conflict.take() else { return };
+        let v = &self.config.export.video;
+        let typed = export::clean_name(&c.new_name, &[v.format.ext()], "");
+        let typed_taken = !typed.is_empty() && (self.video_exists(&typed) || self.queue_has(&typed));
+        let (old_file, numbered_file) = (video_file(v, &c.name), video_file(v, &c.numbered));
+        let sequence = v.format == VideoFormat::Sequence;
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::new("export_conflict")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading(tr!("Ce fichier existe déjà", "This file already exists"));
+            ui.add(egui::Label::new(egui::RichText::new(PathBuf::from(self.config.export.dir.trim()).join(&old_file).display().to_string()).monospace()).wrap());
+            ui.separator();
+            ui.label(tr!("Garder les deux, avec un numéro après le nom :", "Keep both, with a number after the name:"));
+            let b = egui::Button::new(egui::RichText::new(trf!("➕ Enregistrer sous {numbered_file}", "➕ Save as {numbered_file}")).strong().color(Color32::WHITE))
+                .fill(ui.visuals().selection.bg_fill)
+                .min_size(Vec2::new(0.0, 30.0));
+            if ui.add(b).clicked() {
+                choice = Some(Choice::Number);
+            }
+            ui.add_space(8.0);
+            ui.label(tr!("Ou choisir un autre nom :", "Or choose another name:"));
+            ui.horizontal(|ui| {
+                let r = ui.add(egui::TextEdit::singleline(&mut c.new_name).desired_width(280.0));
+                let ok = !typed.is_empty() && !typed_taken;
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if ui.add_enabled(ok, egui::Button::new(tr!("Utiliser ce nom", "Use this name"))).clicked() || (enter && ok) {
+                    choice = Some(Choice::Rename);
+                }
+            });
+            if typed_taken {
+                ui.label(egui::RichText::new(tr!("Ce nom est déjà pris.", "This name is already taken.")).small().color(Color32::from_rgb(230, 150, 90)));
+            }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let text = if sequence { tr!("🗑 Écraser les images existantes", "🗑 Overwrite the existing images") } else { tr!("🗑 Écraser le fichier existant", "🗑 Overwrite the existing file") };
+                if ui
+                    .button(egui::RichText::new(text).color(Color32::from_rgb(240, 110, 90)))
+                    .on_hover_text(tr!("L'ancien fichier est perdu", "The old file is lost"))
+                    .clicked()
+                {
+                    choice = Some(Choice::Overwrite);
+                }
+                if ui.button(tr!("Annuler", "Cancel")).clicked() {
+                    choice = Some(Choice::Cancel);
+                }
+            });
+        });
+        if choice.is_none() && modal.should_close() {
+            choice = Some(Choice::Cancel);
+        }
+        match choice {
+            None => self.export.conflict = Some(c),
+            Some(Choice::Cancel) => {}
+            Some(Choice::Number) => self.run_export(c.queue, Some(c.numbered), false),
+            Some(Choice::Rename) => {
+                self.config.export.video.name = typed;
+                self.run_export(c.queue, None, false);
+            }
+            Some(Choice::Overwrite) => self.run_export(c.queue, None, true),
+        }
+    }
+
     /// Met l'export réglé en file d'attente, avec l'état actuel du projet.
-    fn queue_add(&mut self) {
+    fn queue_add(&mut self, overwrite: bool) {
         if let Some(e) = self.video_errors().first() {
             self.export.message = e.clone();
             self.export.error = true;
@@ -1815,15 +1967,12 @@ impl StudioApp {
         }
         let mut video = self.config.export.video.clone();
         let dir = self.config.export.dir.trim().to_string();
-        let default = if video.format == VideoFormat::Sequence { "image" } else { "film" };
-        let ext = video.format.ext();
-        let clean = |v: &VideoSettings| export::clean_name(&v.name, &[ext], default);
         // deux exports de la file n'écrivent jamais le même fichier : film, film_2, film_3...
-        let base = clean(&video);
-        let taken = |n: &str| self.export.queue.iter().any(|q| q.dir == dir && q.video.format == video.format && clean(&q.video) == n);
+        // (ni un fichier déjà là, sauf accord)
+        let base = video_name(&video);
         let mut name = base.clone();
         let mut k = 2;
-        while taken(&name) {
+        while self.queue_has(&name) || (name != base && self.video_exists(&name)) {
             name = format!("{base}_{k}");
             k += 1;
         }
@@ -1843,7 +1992,7 @@ impl StudioApp {
         let details = trf!("{what}  ·  {w} × {h}  ·  {} i/s  ·  images {a} à {b} ({count})", "{what}  ·  {w} × {h}  ·  {} fps  ·  frames {a} to {b} ({count})", rate.label());
         video.name = name;
         let state = self.capture_state();
-        self.export.queue.push(QueueItem { file, details, state, video, dir, status: QueueStatus::Waiting });
+        self.export.queue.push(QueueItem { file, details, state, video, dir, status: QueueStatus::Waiting, overwrite });
         let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting).count();
         self.export.message = trf!("Ajouté à la file d'attente ({waiting} en attente). Vous pouvez modifier le projet et en ajouter d'autres.", "Added to the queue ({waiting} waiting). You can change the project and add more.");
         self.export.error = false;
@@ -1880,6 +2029,14 @@ impl StudioApp {
                 run.current = Some(i);
             }
             let q = &mut self.export.queue[i];
+            // fichier apparu depuis l'ajout à la file : numéroté, personne n'est là pour répondre
+            let (name, folder) = (video_name(&q.video), PathBuf::from(&q.dir));
+            let exists = |n: &str| folder.join(video_file(&q.video, n)).exists();
+            if !q.overwrite && exists(&name) {
+                let name = export::numbered_name(&name, exists);
+                q.file = video_file(&q.video, &name);
+                q.video.name = name;
+            }
             q.status = QueueStatus::Running;
             let (state, video, dir) = (q.state.clone(), q.video.clone(), q.dir.clone());
             self.apply_state(&state);
@@ -2132,6 +2289,7 @@ impl StudioApp {
         self.export.pixels = w as f64 * h as f64;
         self.export.stage = 0;
         self.export.pass1_secs = None;
+        self.export.done_at = None;
         self.export.started = Some(Instant::now());
         self.export.stage_at = self.export.started;
         self.export.count = count;
@@ -2312,5 +2470,26 @@ impl StudioApp {
             Ok(p) => trf!("📸 Photo {w}×{h} enregistrée : {}", "📸 {w}×{h} photo saved: {}", p.display()),
             Err(e) => trf!("Erreur de photo : {e:#}", "Error taking photo: {e:#}"),
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// À vitesse régulière, le temps restant descend sans jamais remonter, même entre deux images.
+    #[test]
+    fn time_left_only_goes_down() {
+        let per_frame = 0.8;
+        let mut last = f32::MAX;
+        for tick in 20..=2280 {
+            let now = tick as f32 * 0.1;
+            let done = ((now / per_frame + 1e-3) as usize).min(286);
+            let left = time_left(now, now - done as f32 * per_frame, done, 286).unwrap();
+            assert!(left <= last + 0.01, "à {now} s : {left} après {last}");
+            last = left;
+        }
+        assert!(last < 1.5, "{last}");
+        assert_eq!(time_left(0.5, 0.0, 3, 286), None);
     }
 }

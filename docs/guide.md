@@ -451,7 +451,8 @@ to the next.
   25, 29.97, 30, 50, 59.94, 60, 119.88, 120 (the animation is resampled, its length does not
   change); bitrate: CBR, 1-pass VBR, 2-pass VBR, CRF, with target and maximum bitrate (H.264);
   range: whole timeline, in / out (markers set under the preview, draggable, saved in the
-  project and visible on the timeline) or custom.
+  project and visible on the timeline) or custom. If a file with the same name exists, a window
+  asks whether to add a number, choose another name or overwrite it.
 - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
   file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
   format (×2 by default), post-processing and render quality in the window.
