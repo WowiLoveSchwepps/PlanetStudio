@@ -5996,10 +5996,10 @@ impl StudioApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.drag_started() {
-            self.tl_mark_drag = resp.interact_pointer_pos().and_then(near_mark);
+            self.tl_mark_drag = grab_pos(&resp).and_then(near_mark);
         }
         if resp.drag_started() && self.tl_mark_drag.is_none() {
-            if let Some(pos) = resp.interact_pointer_pos() {
+            if let Some(pos) = grab_pos(&resp) {
                 self.key_drag = near_key(pos).map(|k| (k, k));
                 self.cam_drag = if self.key_drag.is_none() { near_cam_key(pos).map(|k| (k, k)) } else { None };
                 self.sun_drag = if self.key_drag.is_none() && self.cam_drag.is_none() {
@@ -6201,7 +6201,7 @@ impl StudioApp {
         }
 
         if bresp.drag_started() {
-            if let Some(pos) = bresp.interact_pointer_pos() {
+            if let Some(pos) = grab_pos(&bresp) {
                 let f = bf(pos.x);
                 self.tl_bar_drag = Some(match hit(pos) {
                     Some(TlBarDrag::Left) => (TlBarDrag::Left, f - v0),
@@ -6587,6 +6587,12 @@ impl StudioApp {
             self.paste_pose(shift);
         }
     }
+}
+
+/// Endroit où le bouton a été enfoncé, pour savoir ce qu'un glisser a saisi. egui n'annonce le
+/// glisser qu'après 6 px de mouvement : la souris a alors déjà quitté les petites poignées.
+fn grab_pos(resp: &egui::Response) -> Option<Pos2> {
+    resp.ctx.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos())
 }
 
 fn truncate(s: &str, n: usize) -> String {
@@ -7442,5 +7448,46 @@ fn clip_tree_ui(
         if r.double_clicked() {
             *double = Some(leaf.idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod grab_tests {
+    use super::*;
+
+    /// Un glisser rapide doit saisir ce qui était sous le clic, pas ce qui est sous la souris
+    /// quand egui annonce le glisser.
+    #[test]
+    fn grab_pos_is_where_the_button_went_down() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, EVec2::new(400.0, 200.0));
+        let press = Pos2::new(100.0, 50.0);
+        let moved = Pos2::new(120.0, 50.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(press)],
+            vec![button(press, true)],
+            vec![egui::Event::PointerMoved(moved)],
+            vec![button(moved, false)],
+        ];
+        let mut started = Vec::new();
+        for (n, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(n as f64 * 0.016), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.allocate_rect(screen, Sense::click_and_drag());
+                    if resp.drag_started() {
+                        started.push((resp.interact_pointer_pos(), grab_pos(&resp)));
+                    }
+                });
+            });
+        }
+        assert_eq!(started, [(Some(moved), Some(press))]);
     }
 }
