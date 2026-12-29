@@ -6,7 +6,9 @@
 //! Format attendu d'une Release (voir `.github/workflows/release.yml`) :
 //! - tag `vX.Y.Z` ;
 //! - `PlanetStudio-windows-x64.zip`, qui contient `planet-studio.exe` ;
-//! - `PlanetStudio-windows-x64.zip.sha256` : empreinte SHA-256 de l'archive.
+//! - `PlanetStudio-windows-x64.zip.sha256` : empreinte SHA-256 de l'archive ;
+//! - texte : la partie de `CHANGELOG.md` sur cette version, puis celle de `CHANGELOG.fr.md` dans un
+//!   bloc repliable (voir [`Notes`]).
 
 use crate::ffmpeg::{self, DownloadProgress};
 use anyhow::{bail, Context, Result};
@@ -30,13 +32,51 @@ const EXE_NAME: &str = "planet-studio.exe";
 pub struct Release {
     /// version sans le « v » (ex. `0.2.0`)
     pub version: String,
-    /// notes de version (texte de la Release)
-    pub notes: String,
+    pub notes: Notes,
     /// page de la Release sur GitHub
     pub page: String,
     zip_url: String,
-    zip_size: u64,
+    /// taille de l'archive à télécharger (octets)
+    pub zip_size: u64,
     sha_url: String,
+}
+
+/// Notes de version dans les deux langues de l'interface.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Notes {
+    english: Vec<Section>,
+    /// vide pour les versions publiées sans traduction
+    french: Vec<Section>,
+}
+
+impl Notes {
+    /// Notes dans la langue de l'interface ; en anglais s'il n'y a pas de traduction.
+    pub fn current(&self) -> &[Section] {
+        if crate::i18n::en() || self.french.is_empty() {
+            &self.english
+        } else {
+            &self.french
+        }
+    }
+}
+
+/// Rubrique des notes de version.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub kind: SectionKind,
+    pub items: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum SectionKind {
+    /// `### Features`, `### Nouveautés`
+    Features,
+    /// `### Bug fixes`, `### Corrections`
+    Fixes,
+    /// liste sans titre (versions publiées avant `CHANGELOG.md`)
+    Untitled,
+    /// autre titre, affiché tel quel
+    Other(String),
 }
 
 #[derive(Clone, Debug)]
@@ -44,11 +84,14 @@ pub enum State {
     Idle,
     Checking { manual: bool },
     UpToDate { manual: bool },
-    Available(Release),
+    /// `manual` : demandée par l'utilisateur, donc montrée même s'il avait refusé cette version
+    Available { release: Release, manual: bool },
     Downloading(Release),
     /// nouvelle version en place : effective au prochain démarrage
-    Installed(String),
-    Failed { message: String, manual: bool },
+    Installed(Release),
+    /// recherche ratée (les erreurs du démarrage restent silencieuses)
+    CheckFailed { message: String, manual: bool },
+    InstallFailed { release: Release, message: String },
 }
 
 /// Vérification et installation en arrière-plan ; l'interface lit [`Updater::state`].
@@ -86,9 +129,9 @@ impl Updater {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let next = match latest_release() {
-                Ok(Some(r)) => State::Available(r),
+                Ok(Some(release)) => State::Available { release, manual },
                 Ok(None) => State::UpToDate { manual },
-                Err(e) => State::Failed { message: format!("{e:#}"), manual },
+                Err(e) => State::CheckFailed { message: format!("{e:#}"), manual },
             };
             *state.lock().unwrap() = next;
             ctx.request_repaint();
@@ -109,8 +152,10 @@ impl Updater {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let next = match download_and_install(&rel, &progress) {
-                Ok(()) => State::Installed(rel.version.clone()),
-                Err(e) => State::Failed { message: format!("{e:#}"), manual: true },
+                Ok(()) => State::Installed(rel),
+                // annulée : retour au choix
+                Err(_) if progress.cancel.load(Ordering::Relaxed) => State::Available { release: rel, manual: true },
+                Err(e) => State::InstallFailed { release: rel, message: format!("{e:#}") },
             };
             *state.lock().unwrap() = next;
             ctx.request_repaint();
@@ -222,12 +267,64 @@ fn parse_release(json: &str, current: &str) -> Result<Option<Release>> {
     };
     Ok(Some(Release {
         version: gh.tag_name.trim_start_matches(['v', 'V']).to_string(),
-        notes: gh.body.unwrap_or_default().trim().to_string(),
+        notes: split_notes(&gh.body.unwrap_or_default()),
         page: gh.html_url,
         zip_url: zip.browser_download_url.clone(),
         zip_size: zip.size,
         sha_url: sha.browser_download_url.clone(),
     }))
+}
+
+/// Titre du bloc repliable où le workflow de publication range les notes en français.
+const FRENCH_BLOCK: &str = "<summary>Français</summary>";
+
+/// Sépare les deux langues du texte d'une Release : l'anglais, et le français dans son bloc
+/// `<details>`.
+fn split_notes(body: &str) -> Notes {
+    let Some((before, rest)) = body.split_once(FRENCH_BLOCK) else {
+        return Notes { english: parse_notes(body), french: Vec::new() };
+    };
+    let (french, after) = rest.split_once("</details>").unwrap_or((rest, ""));
+    let before = before.trim_end().trim_end_matches("<details>");
+    Notes { english: parse_notes(&format!("{before}\n{after}")), french: parse_notes(french) }
+}
+
+/// Découpe les notes d'une langue : `### Titre` ouvre une rubrique, `- ` un élément. Le lien
+/// « Full changelog » est retiré (la fenêtre a le sien), comme le gras et le code du Markdown.
+fn parse_notes(body: &str) -> Vec<Section> {
+    let mut sections: Vec<Section> = Vec::new();
+    for raw in body.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with("Full changelog") || line.starts_with("Historique complet") {
+            continue;
+        }
+        if line.starts_with('#') {
+            let title = line.trim_start_matches('#').trim();
+            let kind = match title.to_lowercase().as_str() {
+                "features" | "nouveautés" => SectionKind::Features,
+                "bug fixes" | "corrections" => SectionKind::Fixes,
+                _ => SectionKind::Other(title.to_string()),
+            };
+            sections.push(Section { kind, items: Vec::new() });
+            continue;
+        }
+        let bullet = line.strip_prefix("- ").or_else(|| line.strip_prefix("* "));
+        let text = bullet.unwrap_or(line).trim().replace("**", "").replace('`', "");
+        if sections.is_empty() {
+            sections.push(Section { kind: SectionKind::Untitled, items: Vec::new() });
+        }
+        let items = &mut sections.last_mut().unwrap().items;
+        match items.last_mut() {
+            // suite d'un élément écrit sur plusieurs lignes
+            Some(last) if bullet.is_none() && raw.starts_with([' ', '\t']) => {
+                last.push(' ');
+                last.push_str(&text);
+            }
+            _ => items.push(text),
+        }
+    }
+    sections.retain(|s| !s.items.is_empty());
+    sections
 }
 
 // ------------------------------------------------------------------ installation
@@ -377,9 +474,74 @@ mod tests {
         assert_eq!(r.version, "0.2.0");
         assert_eq!(r.zip_size, 1234);
         assert_eq!(r.sha_url, "https://e/sha");
+        assert_eq!(r.notes.english, [Section { kind: SectionKind::Untitled, items: vec!["Nouveautés".into()] }]);
         assert!(parse_release(json, "0.2.0").unwrap().is_none());
         let no_assets = r#"{"tag_name": "v9.0.0", "html_url": "u", "assets": []}"#;
         assert!(parse_release(no_assets, "0.1.0").is_err());
+    }
+
+    #[test]
+    fn notes() {
+        let body = "### Features\r\n\r\n- Camera: **eased** speed\r\n- Export: a window asks\r\n  before `replacing`\r\n\r\n\
+                    ### Bug fixes\r\n\r\n* Terrain: open shafts\r\n\r\n### Known issues\r\n- One\r\n### Empty\r\n\r\n\
+                    Full changelog: https://github.com/x/y/compare/v1...v2";
+        let section = |kind, items: &[&str]| Section { kind, items: items.iter().map(|s| s.to_string()).collect() };
+        assert_eq!(
+            parse_notes(body),
+            [
+                section(SectionKind::Features, &["Camera: eased speed", "Export: a window asks before replacing"]),
+                section(SectionKind::Fixes, &["Terrain: open shafts"]),
+                section(SectionKind::Other("Known issues".into()), &["One"]),
+            ]
+        );
+        // Release sans rubriques, comme celles d'avant CHANGELOG.md
+        assert_eq!(parse_notes("- A\n- B\n\nFull changelog: u"), [section(SectionKind::Untitled, &["A", "B"])]);
+        assert!(parse_notes("").is_empty());
+    }
+
+    #[test]
+    fn notes_in_two_languages() {
+        let section = |kind, item: &str| Section { kind, items: vec![item.into()] };
+        let body = format!(
+            "### Features\r\n\r\n- New\r\n\r\n<details>\r\n{FRENCH_BLOCK}\r\n\r\n### Nouveautés\r\n\r\n- Neuf\r\n\r\n\
+             ### Corrections\r\n\r\n- Réparé\r\n\r\n</details>\r\n\r\nFull changelog: u"
+        );
+        let notes = split_notes(&body);
+        assert_eq!(notes.english, [section(SectionKind::Features, "New")]);
+        assert_eq!(notes.french, [section(SectionKind::Features, "Neuf"), section(SectionKind::Fixes, "Réparé")]);
+        // les tests tournent en français
+        assert_eq!(notes.current(), notes.french);
+        // version publiée sans traduction : l'anglais
+        let notes = split_notes("- New");
+        assert_eq!(notes.current(), [section(SectionKind::Untitled, "New")]);
+        // le workflow de publication écrit le bloc que l'application cherche (`n : retour à la ligne
+        // de PowerShell)
+        assert!(include_str!("../../../.github/workflows/release.yml").contains(&format!("<details>`n{FRENCH_BLOCK}`n`n$french")));
+    }
+
+    /// `CHANGELOG.md` et `CHANGELOG.fr.md` ont les mêmes versions, les mêmes rubriques (que la
+    /// fenêtre reconnaît) et autant de lignes dans chacune.
+    #[test]
+    fn changelogs_match() {
+        let outline = |text: &str| -> Vec<(String, Vec<(SectionKind, usize)>)> {
+            let text = text.replace("\r\n", "\n");
+            text.split("\n## ")
+                .skip(1)
+                .map(|version| {
+                    let (name, body) = version.split_once('\n').unwrap_or((version, ""));
+                    let name = if name.trim() == "Non publié" { "Unreleased" } else { name.trim() };
+                    (name.to_string(), parse_notes(body).into_iter().map(|s| (s.kind, s.items.len())).collect())
+                })
+                .collect()
+        };
+        let english = outline(include_str!("../../../CHANGELOG.md"));
+        assert_eq!(english, outline(include_str!("../../../CHANGELOG.fr.md")));
+        assert!(!english.is_empty());
+        for (version, sections) in &english {
+            for (kind, _) in sections {
+                assert!(matches!(kind, SectionKind::Features | SectionKind::Fixes), "{version} : {kind:?}");
+            }
+        }
     }
 
     #[test]

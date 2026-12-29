@@ -105,8 +105,8 @@ touched.
 ## Updates
 
 On startup, PlanetStudio checks whether a newer version exists. Nothing is installed without your
-consent: a banner offers **Update**, **Later** or **Skip this version**. The check can be turned off in
-**Help > Check on startup**.
+consent: a window lists the new features and bug fixes, then lets you **Update** or **Stay** on your
+version. The check can be turned off in **Help > Check on startup**.
 
 [More details](docs/guide.md#first-launch)
 

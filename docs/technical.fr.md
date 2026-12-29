@@ -1066,6 +1066,10 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
 
 ## Publier une version
 
-Publier une version : mettre la version de `Cargo.toml` à jour, puis pousser un tag (`git tag v0.2.0`,
-`git push origin v0.2.0`). Le workflow `.github/workflows/release.yml` compile, publie l'archive et
-son empreinte.
+Publier une version : mettre la version de `Cargo.toml` à jour, renommer le titre « Unreleased » de
+`CHANGELOG.md` et « Non publié » de `CHANGELOG.fr.md` avec cette version (`## 0.2.0`), puis pousser un
+tag (`git tag v0.2.0`, `git push origin v0.2.0`). Le workflow `.github/workflows/release.yml` compile,
+publie l'archive et son empreinte. La partie de `CHANGELOG.md` sur cette version, avec ses
+`### Features` et `### Bug fixes`, devient le texte de la Release, suivie de la partie en français dans
+un bloc repliable. La fenêtre de mise à jour affiche celle de sa langue, ou l'anglais s'il n'y a pas de
+traduction. Sans partie dans `CHANGELOG.md`, le workflow liste les titres des commits.

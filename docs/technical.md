@@ -1039,6 +1039,10 @@ crates/studio       the editor (eframe/egui + wgpu)
 
 ## Publishing a version
 
-Publishing a version: bump the version in `Cargo.toml`, then push a tag (`git tag v0.2.0`,
-`git push origin v0.2.0`). The `.github/workflows/release.yml` workflow builds the program and
-publishes the archive and its checksum.
+Publishing a version: bump the version in `Cargo.toml`, rename the "Unreleased" heading of
+`CHANGELOG.md` and "Non publié" of `CHANGELOG.fr.md` to that version (`## 0.2.0`), then push a tag
+(`git tag v0.2.0`, `git push origin v0.2.0`). The `.github/workflows/release.yml` workflow builds the
+program and publishes the archive and its checksum. The version's section of `CHANGELOG.md`, with its
+`### Features` and `### Bug fixes`, becomes the text of the Release, followed by the French section in
+a folded block. The app's update window shows the one in its own language, or English when there is no
+translation. Without a section in `CHANGELOG.md`, the workflow lists the commit subjects.

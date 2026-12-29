@@ -476,8 +476,10 @@ pub struct StudioApp {
     game_setup: bool,
     /// mises à jour depuis les GitHub Releases
     updater: crate::update::Updater,
-    /// bandeau « nouvelle version » masqué pour cette session (« Plus tard »)
+    /// fenêtre de mise à jour refermée pour cette session (« Rester sur la … »)
     update_hidden: bool,
+    /// case « Ne plus me proposer cette version », tant que la fenêtre n'est pas refermée
+    update_skip: Option<bool>,
     /// relancer PlanetStudio à la fermeture (nouvelle version installée)
     restart_after_exit: bool,
 
@@ -890,6 +892,7 @@ impl StudioApp {
             game_setup: false,
             updater: crate::update::Updater::new(),
             update_hidden: false,
+            update_skip: None,
             restart_after_exit: false,
             search: String::new(),
             category: Category::Characters,
@@ -6519,7 +6522,7 @@ impl StudioApp {
     /// moment. Maj = plus vite. La vitesse est lissée (accélération et freinage en douceur).
     /// Pilote la caméra de prise en vue « Prise ».
     fn fly(&mut self, ctx: &egui::Context, dt: f32) {
-        let typing = ctx.wants_keyboard_input() || self.help.capturing();
+        let typing = ctx.wants_keyboard_input() || self.help.capturing() || self.update_window_open();
         let (focused, cmd, shift, rmb) = ctx.input(|i| {
             for ev in &i.events {
                 if let egui::Event::Key { key, physical_key, pressed, .. } = ev {
@@ -6580,8 +6583,9 @@ impl StudioApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        // file d'attente en cours : le projet affiché est celui de l'export, on n'y touche pas
-        if ctx.wants_keyboard_input() || self.help.capturing() || self.export.queue_running() {
+        // file d'attente en cours : le projet affiché est celui de l'export, on n'y touche pas ;
+        // fenêtre de mise à jour : elle s'ouvre toute seule, une touche ne doit rien changer derrière
+        if ctx.wants_keyboard_input() || self.help.capturing() || self.export.queue_running() || self.update_window_open() {
             return;
         }
         // clic droit tenu = mode vol : les lettres servent au déplacement, pas aux raccourcis
@@ -7510,6 +7514,7 @@ impl eframe::App for StudioApp {
         self.file_dialog_ui(ctx);
         self.help_window(ctx);
         self.game_setup_ui(ctx);
+        self.update_window(ctx);
         self.export_step(ctx);
         // après toutes les listes : l'asset survolé à cette image est connu
         self.update_asset_preview(ctx);
