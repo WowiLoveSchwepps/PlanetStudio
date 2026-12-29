@@ -789,9 +789,11 @@ Windows (French for a French Windows, English otherwise); change it any time fro
 
 On startup, PlanetStudio asks GitHub whether a newer version exists in the
 [Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases). Nothing is installed without
-your consent: a banner offers **Update**, **Later** or **Skip this version**. The update downloads the
-archive, checks its SHA-256 checksum, replaces the executable, and takes effect on restart. The check
-can be turned off in **Help > Check on startup**. A version built from source never updates itself.
+your consent: a window lists the new features and bug fixes, with two choices, **Update** or **Stay**
+on your version. The window comes back on next startup, unless you tick **Don't offer this version
+again**; **Help > Check for updates** reopens it any time. The update downloads the archive, checks its
+SHA-256 checksum, replaces the executable, and takes effect on restart. The check can be turned off in
+**Help > Check on startup**. A version built from source never updates itself.
 
 <a id="shortcuts"></a>
 

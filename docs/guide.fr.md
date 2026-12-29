@@ -816,8 +816,10 @@ elle se change dans le menu **🌐 Langue / Language** (choix retenu dans `confi
 
 Au démarrage, PlanetStudio demande à GitHub s'il existe une version plus récente dans les
 [Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases). Rien ne s'installe sans ton
-accord : un bandeau propose **Mettre à jour**, **Plus tard** ou **Ignorer cette version**. La mise à
-jour télécharge l'archive, vérifie son empreinte SHA-256, remplace l'exécutable, puis s'applique au
+accord : une fenêtre présente les nouveautés et les corrections, avec deux choix, **Mettre à jour** ou
+**Rester** sur ta version. Elle revient au prochain démarrage, sauf si tu coches **Ne plus me proposer
+cette version** ; **Aide > Rechercher des mises à jour** la rouvre à tout moment. La mise à jour
+télécharge l'archive, vérifie son empreinte SHA-256, remplace l'exécutable, puis s'applique au
 redémarrage. La vérification se désactive dans **Aide > Vérifier au démarrage**. Une version compilée
 depuis les sources ne se met jamais à jour toute seule.
 

@@ -27,24 +27,43 @@ jobs:
           $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"(.+)"').Matches[0].Groups[1].Value
           if ($tag -ne $ver) { Write-Error "Tag v$tag does not match the Cargo.toml version ($ver)"; exit 1 }
 
-      # Changelog = commit subjects since the previous tag (without merges, "Version x.y.z" and
-      # "Release workflow: ..." commits, and duplicates). Used for the Release notes (shown by
-      # the updater) and the Discord announcement.
+      # Changelog = this version's section of CHANGELOG.md ("## x.y.z", with "### Features" and
+      # "### Bug fixes"). Used for the Release notes (shown by the app's update window) and the
+      # Discord announcement. Without that section: commit subjects since the previous tag (without
+      # merges, "Version x.y.z" and "Release workflow: ..." commits, and duplicates).
+      # The Release notes also get the French section (CHANGELOG.fr.md), in a folded block that the
+      # app looks for: keep "<summary>Français</summary>" as it is (FRENCH_BLOCK in update.rs).
       - name: Changelog
         shell: pwsh
         run: |
           [Console]::OutputEncoding = [Text.UTF8Encoding]::new()
           $tag = "${{ github.ref_name }}"
           $prev = git describe --tags --abbrev=0 --match "v*" "$tag^" 2>$null
-          if ($LASTEXITCODE -ne 0) { $prev = $null }
-          $range = if ($prev) { "$prev..$tag" } else { $tag }
-          $seen = [Collections.Generic.HashSet[string]]::new()
-          $changes = @(git log $range --no-merges --format=%s |
-            Where-Object { $_ -notmatch '^(Version \d|Release workflow:)' -and $seen.Add($_) } |
-            ForEach-Object { "- $_" })
-          if (-not $changes) { $changes = @("- Minor fixes and improvements") }
+          # no earlier tag: not an error (the step would otherwise end with git's exit code)
+          if ($LASTEXITCODE -ne 0) { $prev = $null; $global:LASTEXITCODE = 0 }
+          $ver = $tag.TrimStart('v')
+          function Read-Section($file) {
+            $inside = $false
+            $lines = @(foreach ($line in Get-Content -Encoding utf8 $file) {
+              if ($line -match '^## ') { $inside = $line -match "^## $([regex]::Escape($ver))\s*$" } elseif ($inside) { $line }
+            })
+            $text = ($lines -join "`n").Trim()
+            if (-not $text) { Write-Host "::warning::No '## $ver' section in $file" }
+            $text
+          }
+          $french = Read-Section CHANGELOG.fr.md
+          $changes = @(Read-Section CHANGELOG.md)
+          if (-not $changes[0]) {
+            $range = if ($prev) { "$prev..$tag" } else { $tag }
+            $seen = [Collections.Generic.HashSet[string]]::new()
+            $changes = @(git log $range --no-merges --format=%s |
+              Where-Object { $_ -notmatch '^(Version \d|Release workflow:)' -and $seen.Add($_) } |
+              ForEach-Object { "- $_" })
+            if (-not $changes) { $changes = @("- Minor fixes and improvements") }
+          }
           $changes -join "`n" | Set-Content -Encoding utf8NoBOM -NoNewline "$env:RUNNER_TEMP/changes.md"
           $notes = $changes -join "`n"
+          if ($french) { $notes += "`n`n<details>`n<summary>Français</summary>`n`n$french`n`n</details>" }
           if ($prev) { $notes += "`n`nFull changelog: ${{ github.server_url }}/${{ github.repository }}/compare/$prev...$tag" }
           $notes | Set-Content -Encoding utf8NoBOM -NoNewline "$env:RUNNER_TEMP/notes.md"
           Write-Host $notes
@@ -96,6 +115,7 @@ jobs:
           $tag = "${{ github.ref_name }}"
           $url = "${{ github.server_url }}/${{ github.repository }}/releases/tag/$tag"
           $changes = Get-Content -Raw -Encoding utf8 "$env:RUNNER_TEMP/changes.md"
+          $changes = $changes -replace '(?m)^### (.+)$', '**$1**'
           # Embed description: 4096 characters max; cut at the end of a line.
           if ($changes.Length -gt 3800) {
             $changes = $changes.Substring(0, $changes.LastIndexOf("`n", 3800)) + "`n- …"
@@ -106,7 +126,7 @@ jobs:
               title       = "PlanetStudio $tag is available"
               url         = $url
               color       = 5214184
-              description = "**What's new**`n$changes`n`n[Download]($url) · or use the built-in updater"
+              description = "$changes`n`n[Download]($url) · or use the built-in updater"
               timestamp   = (Get-Date).ToUniversalTime().ToString("o")
             })
           } | ConvertTo-Json -Depth 5

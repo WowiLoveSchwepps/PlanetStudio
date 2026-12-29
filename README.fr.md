@@ -107,8 +107,8 @@ habituelle n'est pas touchée.
 ## Mises à jour
 
 Au démarrage, PlanetStudio regarde s'il existe une version plus récente. Rien ne s'installe sans ton
-accord : un bandeau propose **Mettre à jour**, **Plus tard** ou **Ignorer cette version**. La
-vérification se désactive dans **Aide > Vérifier au démarrage**.
+accord : une fenêtre présente les nouveautés et les corrections, puis te laisse **Mettre à jour** ou
+**Rester** sur ta version. La vérification se désactive dans **Aide > Vérifier au démarrage**.
 
 [En détail](docs/guide.fr.md#premier-lancement)
 
