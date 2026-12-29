@@ -1667,7 +1667,13 @@ impl StudioApp {
         }
         let text = match self.eta() {
             Eta::Total(rest) => {
-                trf!("⏱ Estimation : {} au total  ·  écoulé {}", "⏱ Estimate: {} in total  ·  elapsed {}", fmt_dur(elapsed + rest), fmt_dur(elapsed))
+                trf!(
+                    "⏱ Temps restant : {}  ·  écoulé {}  ·  {} au total",
+                    "⏱ Time left: {}  ·  elapsed {}  ·  {} in total",
+                    fmt_dur(rest),
+                    fmt_dur(elapsed),
+                    fmt_dur(elapsed + rest)
+                )
             }
             Eta::RenderOnly(rest) => trf!(
                 "⏱ Rendu terminé dans {}, puis 2 passes d'encodage (durée estimée dès la 1re passe)  ·  écoulé {}",
