@@ -14,8 +14,10 @@
 //! - sommets (u32 + 12 octets chacun) : x, y (i16, 0 à 64 dans le quart), hauteur proche,
 //!   hauteur lointaine (i16, en 1/32 m) et la normale du sommet (3 × u8, 0,5 + n / 2, puis 0). Le shader `TerrainLodTile` du
 //!   jeu prend la première de près et glisse vers la seconde (relief lissé, raccord avec le
-//!   niveau suivant) avec la distance ; la première suit le maillage fin du `.cnk0` à 1-2 cm près,
-//!   la seconde s'en écarte de 0,2-0,3 m en moyenne et de plusieurs mètres par endroits ;
+//!   niveau suivant) avec la distance. La seconde d'un niveau est la première du suivant : celle
+//!   des sommets du `.cnk0` égale partout la hauteur proche du `.cnk1`, qui s'écarte du relief
+//!   fin de quelques centimètres le plus souvent, de plusieurs mètres au pied d'une falaise. Le
+//!   `.cnk1` et les suivants n'ont pas de trous (voir [`crate::flora::HOLE`]) ;
 //! - lots de rendu (u32 + 16 octets : premier indice, nombre d'indices, premier sommet, nombre
 //!   de sommets), un par quart (les suivants sont vides).
 //!
@@ -181,6 +183,40 @@ pub struct QuadMesh {
     pub indices: Vec<u32>,
 }
 
+impl QuadMesh {
+    /// Maillage dont chaque sommet prend la normale moyenne, vers le haut, de ses triangles.
+    pub fn new(positions: Vec<glam::Vec3>, uvs: Vec<glam::Vec2>, indices: Vec<u32>) -> Self {
+        let mut normals = vec![glam::Vec3::ZERO; positions.len()];
+        for t in indices.chunks_exact(3) {
+            let (p0, p1, p2) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
+            let mut f = (p1 - p0).cross(p2 - p0);
+            if f.y < 0.0 {
+                f = -f;
+            }
+            for &i in t {
+                normals[i as usize] += f;
+            }
+        }
+        let normals = normals.into_iter().map(|n| n.try_normalize().unwrap_or(glam::Vec3::Y)).collect();
+        QuadMesh { positions, normals, uvs, indices }
+    }
+
+    /// Hauteur du maillage au point (x, z) du monde, `None` à côté ou dans un trou.
+    pub fn height_at(&self, x: f32, z: f32) -> Option<f32> {
+        self.indices.chunks_exact(3).find_map(|t| {
+            let [p0, p1, p2] = [0, 1, 2].map(|k| self.positions[t[k] as usize]);
+            let d = (p1.z - p2.z) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.z - p2.z);
+            if d.abs() < 1e-9 {
+                return None;
+            }
+            let w0 = ((p1.z - p2.z) * (x - p2.x) + (p2.x - p1.x) * (z - p2.z)) / d;
+            let w1 = ((p2.z - p0.z) * (x - p2.x) + (p0.x - p2.x) * (z - p2.z)) / d;
+            let w2 = 1.0 - w0 - w1;
+            (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4).then_some(w0 * p0.y + w1 * p1.y + w2 * p2.y)
+        })
+    }
+}
+
 impl Chunk {
     /// Maillage monde du quart `q` du chunk nommé (a, b).
     pub fn quad_mesh(&self, a: i32, b: i32, q: usize) -> QuadMesh {
@@ -197,19 +233,7 @@ impl Chunk {
         let uvs = quad.vertices.iter().map(|v| glam::Vec2::new(v.y as f32 / n, v.x as f32 / n)).collect();
         let indices: Vec<u32> = quad.indices.iter().map(|&i| i as u32).filter(|&i| (i as usize) < positions.len()).collect();
         let indices: Vec<u32> = indices.chunks_exact(3).flatten().copied().collect();
-        let mut normals = vec![glam::Vec3::ZERO; positions.len()];
-        for t in indices.chunks_exact(3) {
-            let (p0, p1, p2) = (positions[t[0] as usize], positions[t[1] as usize], positions[t[2] as usize]);
-            let mut f = (p1 - p0).cross(p2 - p0);
-            if f.y < 0.0 {
-                f = -f;
-            }
-            for &i in t {
-                normals[i as usize] += f;
-            }
-        }
-        let normals = normals.into_iter().map(|n| n.try_normalize().unwrap_or(glam::Vec3::Y)).collect();
-        QuadMesh { positions, normals, uvs, indices }
+        QuadMesh::new(positions, uvs, indices)
     }
 
     /// Hauteur du terrain au point (x, z) du monde, s'il est dans ce chunk (a, b).
@@ -220,19 +244,8 @@ impl Chunk {
             if x < x0 || z < z0 || x > x0 + side || z > z0 + side {
                 continue;
             }
-            let m = self.quad_mesh(a, b, q);
-            for t in m.indices.chunks_exact(3) {
-                let [p0, p1, p2] = [0, 1, 2].map(|k| m.positions[t[k] as usize]);
-                let d = (p1.z - p2.z) * (p0.x - p2.x) + (p2.x - p1.x) * (p0.z - p2.z);
-                if d.abs() < 1e-9 {
-                    continue;
-                }
-                let w0 = ((p1.z - p2.z) * (x - p2.x) + (p2.x - p1.x) * (z - p2.z)) / d;
-                let w1 = ((p2.z - p0.z) * (x - p2.x) + (p0.x - p2.x) * (z - p2.z)) / d;
-                let w2 = 1.0 - w0 - w1;
-                if w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4 {
-                    return Some(w0 * p0.y + w1 * p1.y + w2 * p2.y);
-                }
+            if let Some(h) = self.quad_mesh(a, b, q).height_at(x, z) {
+                return Some(h);
             }
         }
         None

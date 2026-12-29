@@ -12,6 +12,11 @@
 //! Vient ensuite le maillage fin du terrain (un lot de triangles par tuile, voir
 //! [`parse_decompressed`]), sur lequel les plantes sont posées. Le reste n'est pas lu.
 //!
+//! Ce maillage est le seul percé : là où une base s'enfonce sous terre (entrées, puits), ses
+//! triangles manquent. La grille de hauteurs qui le précède est celle de PhysX (`i16` hauteur,
+//! puis la matière des deux triangles de la case) : la matière 127 y marque les mêmes cases
+//! ([`HOLE`]). Le `.cnk1`, que le jeu ne montre que de loin, est fermé partout.
+//!
 //! Une instance : position compactée (u32 : triangle et coordonnées barycentriques) et teinte
 //! (octets B, V, R, A, comme une couleur Direct3D). Voir [`FloraInstance`] et
 //! [`FloraTile::place`]. Repère vérifié par `flcli flore` contre le terrain du `.cnk1`.
@@ -56,8 +61,13 @@ pub struct FloraTile {
     pub y: i32,
     pub ecos: Vec<TileEco>,
     /// maillage fin du terrain de la tuile (un sommet par mètre au plus près) : sommets (x, z
-    /// dans la tuile de 0 à 64 m, hauteur en m) et triangles, que les plantes désignent
+    /// dans la tuile de 0 à 64 m, hauteur de près en m) et triangles, que les plantes désignent
     pub vertices: Vec<[f32; 3]>,
+    /// hauteur de loin de chaque sommet (m) : le relief lissé du `.cnk1`, vers lequel le jeu fond
+    /// le sommet avec la distance (voir [`FloraTile::blend_heights`])
+    pub far_heights: Vec<f32>,
+    /// cases de 1 m sans sol (x, z du coin minimal dans la tuile) : entrées et puits des bases
+    pub holes: Vec<[u8; 2]>,
     /// couleur de chaque sommet (octets B, V, R, A, octets 12 à 15 du sommet) : la couleur
     /// d'ensemble du terrain fin, que le shader de terrain du jeu incruste du détail
     pub colors: Vec<[u8; 4]>,
@@ -68,7 +78,20 @@ pub struct FloraTile {
     pub tail: Vec<u8>,
 }
 
+/// Matière (PhysX) des cases sans sol dans la grille de hauteurs.
+pub const HOLE: u8 = 127;
+
 impl FloraTile {
+    /// Fond la hauteur des sommets entre celle de loin (0) et celle de près (1), comme le jeu avec
+    /// la distance : `near` donne cette part au point (x, z) du monde. À appeler une seule fois,
+    /// les hauteurs de près étant remplacées.
+    pub fn blend_heights(&mut self, near: impl Fn(f32, f32) -> f32) {
+        let (x0, z0) = (self.y as f32 * 64.0, self.x as f32 * 64.0);
+        for (v, far) in self.vertices.iter_mut().zip(&self.far_heights) {
+            v[2] = far + (v[2] - far) * near(x0 + v[0], z0 + v[1]);
+        }
+    }
+
     /// Position monde (x, hauteur, z, en m du jeu) d'une plante de cette tuile, sur son
     /// triangle ; `None` si le triangle n'existe pas.
     pub fn place(&self, p: &FloraInstance) -> Option<[f32; 3]> {
@@ -170,15 +193,28 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
         let o = r.p;
         r.skip(len)?;
         let tail = d[o..o + len].to_vec();
-        tiles.push(FloraTile { x, y, ecos, vertices: Vec::new(), colors: Vec::new(), triangles: Vec::new(), blend_dds, tail });
+        tiles.push(FloraTile { x, y, ecos, vertices: Vec::new(), far_heights: Vec::new(), holes: Vec::new(), colors: Vec::new(), triangles: Vec::new(), blend_dds, tail });
     }
-    // maillage fin : sommets par côté (u32), grille de hauteurs (u32 + 4 octets chacune),
-    // indices (u32 + u16), sommets (u32 + 16 octets : x, z de 0 à 64, hauteur lointaine et
-    // proche en 1/32 m, puis 8 octets), lots (u32 + 16 octets : premier indice, nombre, premier
-    // sommet, nombre), un par tuile dans l'ordre des tuiles
-    r.u32()?;
+    // maillage fin : sommets par côté (u32, 65), grille de hauteurs (u32 + 4 octets par point, une
+    // tuile après l'autre, x puis z), indices (u32 + u16), sommets (u32 + 16 octets : x, z de 0 à
+    // 64, hauteur de près et de loin en 1/32 m, puis 8 octets), lots (u32 + 16 octets : premier
+    // indice, nombre, premier sommet, nombre), un par tuile dans l'ordre des tuiles. La première
+    // hauteur est celle de près : elle égale partout la grille, qui porte les personnages
+    let side = r.u32()? as usize;
     let nh = r.u32()? as usize;
+    let grid = r.p;
     r.skip(nh * 4)?;
+    if side > 1 && side <= 256 && nh == side * side * n {
+        for (k, t) in tiles.iter_mut().enumerate() {
+            let material = |i: usize, j: usize| d[grid + (k * side * side + i * side + j) * 4 + 2];
+            // (le dernier point de chaque côté répète la première case de la tuile voisine)
+            t.holes = (0..side - 1)
+                .flat_map(|i| (0..side - 1).map(move |j| (i, j)))
+                .filter(|&(i, j)| material(i, j) & 0x7f == HOLE)
+                .map(|(i, j)| [i as u8, j as u8])
+                .collect();
+        }
+    }
     let ni = r.u32()? as usize;
     ensure!(r.p + ni * 2 <= d.len(), "cnk0 : indices tronqués");
     let indices: Vec<u16> = d[r.p..r.p + ni * 2].chunks_exact(2).map(|c| u16::from_le_bytes([c[0], c[1]])).collect();
@@ -189,8 +225,12 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
         .chunks_exact(16)
         .map(|c| {
             let s = |o: usize| i16::from_le_bytes([c[o], c[o + 1]]) as f32;
-            [s(0), s(2), s(6) * crate::terrain::HEIGHT_SCALE]
+            [s(0), s(2), s(4) * crate::terrain::HEIGHT_SCALE]
         })
+        .collect();
+    let far: Vec<f32> = d[r.p..r.p + nv * 16]
+        .chunks_exact(16)
+        .map(|c| i16::from_le_bytes([c[6], c[7]]) as f32 * crate::terrain::HEIGHT_SCALE)
         .collect();
     let cols: Vec<[u8; 4]> = d[r.p..r.p + nv * 16].chunks_exact(16).map(|c| [c[12], c[13], c[14], c[15]]).collect();
     r.p += nv * 16;
@@ -204,8 +244,46 @@ pub fn parse_decompressed(d: &[u8]) -> Result<Vec<FloraTile>> {
             continue;
         }
         tiles[k].vertices = verts[vo..vo + vc].to_vec();
+        tiles[k].far_heights = far[vo..vo + vc].to_vec();
         tiles[k].colors = cols[vo..vo + vc].to_vec();
         tiles[k].triangles = indices[io..io + ic].chunks_exact(3).map(|t| [t[0] as u32, t[1] as u32, t[2] as u32]).collect();
     }
     Ok(tiles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Une tuile de 2 × 2 cases dont une sans sol : elle est lue dans la grille, et la hauteur de
+    /// près (celle de la grille) ne se confond pas avec celle de loin.
+    #[test]
+    fn holes_and_heights() {
+        let mut d: Vec<u8> = Vec::new();
+        let u32s = |d: &mut Vec<u8>, v: &[u32]| v.iter().for_each(|x| d.extend(x.to_le_bytes()));
+        // une tuile (3, -2), sans écosystème, ni image, ni dernier bloc
+        u32s(&mut d, &[1, 3, -2i32 as u32, 0, 0, 0, 0, 0, 0]);
+        // grille de 3 × 3 points : hauteur 10 m ; pas de sol dans la case x = 1, z = 0 (le dernier
+        // point du côté x = 2, qui appartient à la tuile voisine, ne compte pas)
+        u32s(&mut d, &[3, 9]);
+        for i in 0..9u8 {
+            d.extend(320i16.to_le_bytes());
+            d.extend(if i == 3 || i == 6 { [HOLE, HOLE] } else { [1, 1] });
+        }
+        u32s(&mut d, &[3]);
+        [0u16, 1, 2].iter().for_each(|i| d.extend(i.to_le_bytes()));
+        u32s(&mut d, &[3]);
+        for (x, z) in [(0i16, 0i16), (64, 0), (0, 64)] {
+            [x, z, 320, 192].iter().for_each(|v| d.extend(v.to_le_bytes()));
+            d.extend([0u8; 8]);
+        }
+        u32s(&mut d, &[1, 0, 3, 0, 3]);
+        let mut t = parse_decompressed(&d).unwrap().remove(0);
+        assert_eq!(t.holes, [[1, 0]]);
+        assert_eq!(t.vertices, [[0.0, 0.0, 10.0], [64.0, 0.0, 10.0], [0.0, 64.0, 10.0]]);
+        assert_eq!(t.far_heights, [6.0; 3]);
+        // x de la tuile suit le z du monde, y le x : seul le sommet x = -64 reste de près
+        t.blend_heights(|x, z| if x == -64.0 && z == 192.0 { 1.0 } else { 0.0 });
+        assert_eq!(t.vertices.iter().map(|v| v[2]).collect::<Vec<_>>(), [6.0, 10.0, 6.0]);
+    }
 }

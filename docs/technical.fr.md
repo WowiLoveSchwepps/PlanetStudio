@@ -84,6 +84,7 @@ planet-studio --capture <dossier_jeu> crown.png --decor Indar:1098,64,300 --eye 
 flcli carte <dossier_jeu> Indar indar.png     # vue d'ensemble, objets en points
 flcli zone <dossier_jeu> Indar Biolab         # acteurs placés et nombre d'instances
 flcli terrain <dossier_jeu> Indar 0 0         # chunks .cnk1 autour de (0, 0), contrôle du repère
+flcli trous <dossier_jeu> Amerish            # trous du terrain (entrées et puits des bases), par lieu
 flcli normales <dossier_jeu> Amerish 0 0      # convention des normales rangées dans les textures
 flcli melange <dossier_jeu> Indar 0 0         # cartes de mélange des écosystèmes (PNG), vérifiées par la flore
 flcli eco <dossier_jeu> Indar 15              # où pousse l’herbe verte (écosystème 15)
@@ -612,8 +613,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     sur chaque tuile de 64 m du quart. Faute de carte de mélange (voir `.cnk0`), le studio y prend, par quart, l'écosystème de sol et celui
     de roche les plus présents (les premiers de chaque liste comptent davantage) ;
   - une grille de hauteurs (4 × 65 × 65) ;
-  - des indices (u16), des sommets de 12 octets (x, y de 0 à 64 dans le quart, hauteur lointaine
-    et proche en 1/32 m, couleur) et un lot de rendu par quart.
+  - des indices (u16), des sommets de 12 octets (x, y de 0 à 64 dans le quart, hauteur proche
+    et lointaine en 1/32 m, normale) et un lot de rendu par quart.
 
   Un chunk de niveau n couvre 4 · 2^(n-1) tuiles de 64 m, avec un sommet tous les 2^n m. Le
   repère a été trouvé en essayant toutes les combinaisons (axes, ordre des quarts, sens) et en
@@ -625,7 +626,21 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
 
   Le studio découpe le terrain en cellules de 512 m. Chaque cellule vient entièrement du `.cnk1`
   (dans le rayon) ou du `.cnk3` (au-delà), sans recouvrement. Le `.cnk0` sert à la flore du
-  sol (voir plus bas).
+  sol (voir plus bas), et de terrain là où une base s'enfonce sous terre.
+
+  **Entrées et puits des bases.** Seul le maillage du `.cnk0` est percé. Sa grille de hauteurs est
+  celle de PhysX (`i16` hauteur, puis la matière des deux triangles de la case) : la matière 127 y
+  marque les cases sans sol, celles où les triangles manquent (`flcli trous` : une trentaine
+  de lieux ou plus sur Indar, Amerish, Esamir et Hossin, et 90 % du Sanctuaire). Le jeu ne montre le `.cnk1`, fermé partout, que de loin :
+  dessiné de près, il bouchait portes et puits. Les quarts percés et leurs voisins viennent donc
+  du `.cnk0` (un sommet par mètre) ; les autres gardent le `.cnk1`, six fois plus léger.
+  - Chaque sommet a deux hauteurs. La première est celle de près, égale à la grille ; la seconde
+    est celle du niveau suivant, vers laquelle le jeu fond le sommet avec la distance (écart nul
+    entre celle du `.cnk0` et la hauteur proche du `.cnk1`). Le studio fond de l'une à l'autre sur
+    les 32 m qui bordent un quart en `.cnk1` : les deux maillages se touchent sans marche.
+  - La jupe décrite plus bas ne pend pas autour d'un trou, qu'elle reboucherait.
+  - La flore du sol suit le relief dessiné : celui de près dans ces quarts, celui du `.cnk1` ailleurs.
+
   Pour que les quarts de 128 m ne se voient pas :
   - chaque quart a sa propre texture, lue sans boucler (`ClampToEdge`) : en répétition, le
     filtrage mêlait le bord opposé de la texture et traçait une fine ligne sombre sur chaque bord ;
@@ -648,15 +663,15 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     un index, une image DDS (mélange des écosystèmes, voir plus bas) et un dernier bloc (la liste
     des écosystèmes, dans un autre ordre, non utilisée) ;
   - un maillage fin du terrain : sommets par côté, grille de hauteurs (4 octets par point),
-    indices (u16), sommets de 16 octets (x, z de 0 à 64 dans la tuile, hauteur lointaine et
-    proche en 1/32 m, normale sur 4 octets, teinte du sol en octets B, V, R, A) et un lot de
+    indices (u16), sommets de 16 octets (x, z de 0 à 64 dans la tuile, hauteur proche et
+    lointaine en 1/32 m, normale sur 4 octets, teinte du sol en octets B, V, R, A) et un lot de
     rendu par tuile (jusqu'à 5 120 triangles).
   - Une plante = position compactée (u32) + teinte (octets B, V, R, A, comme une couleur
     Direct3D). Bits 0 à 13 : le triangle de la tuile ; bits 14 à 22 et 23 à 31 : coordonnées
     barycentriques sur 512 (leurs histogrammes décroissent en ligne droite et sont corrélés à
-    −0,5 : u + v ≤ 1). `flcli flore` vérifie le repère contre le `.cnk1` : écart médian 0,00 m
-    sur Hossin (3,3 m à 90 % avec les axes échangés) ; les nénuphars, limités à 0 à 4 m
-    d'altitude, y tombent tous sauf 14 sur 1,76 million.
+    −0,5 : u + v ≤ 1). `flcli flore` vérifie le repère, avec les hauteurs lointaines, contre
+    le `.cnk1` : écart médian 0,00 m sur Hossin (3,3 m à 90 % avec les axes échangés) ; les
+    nénuphars, limités à 0 à 4 m d'altitude, y tombent tous sauf 14 sur 1,76 million.
   - Le `.zone` donne, par écosystème, ses couches (densité, échelle min/max, pente, altitude,
     alpha min, nom de la plante, teintes) et, dans sa section flore, le modèle (`.dme`) et la
     texture de chaque plante. Le jeu tire le cap et l'échelle de chaque plante ; le studio les

@@ -94,6 +94,7 @@ planet-studio --capture <game_folder> crown.png --decor Indar:1098,64,300 --eye 
 flcli carte <game_folder> Indar indar.png     # overview, objects as dots
 flcli zone <game_folder> Indar Biolab         # placed actors and instance counts
 flcli terrain <game_folder> Indar 0 0         # .cnk1 chunks around (0, 0), coordinate frame check
+flcli trous <game_folder> Amerish            # holes in the terrain (base entrances and shafts), by place
 flcli normales <game_folder> Amerish 0 0      # convention of the normals stored in the textures
 flcli melange <game_folder> Indar 0 0         # ecosystem blend maps (PNG), checked against the flora
 flcli eco <game_folder> Indar 15              # where green grass grows (ecosystem 15)
@@ -604,8 +605,8 @@ crates/studio       the editor (eframe/egui + wgpu)
     quarter. Without a blend map (see `.cnk0`), the studio takes from them, per quarter, the most
     common ground and rock ecosystems (the first ones of each list count more);
   - a height grid (4 × 65 × 65);
-  - indices (u16), 12-byte vertices (x, y from 0 to 64 in the quarter, far and near height in
-    1/32 m, color) and one draw batch per quarter.
+  - indices (u16), 12-byte vertices (x, y from 0 to 64 in the quarter, near and far height in
+    1/32 m, normal) and one draw batch per quarter.
 
   A level n chunk covers 4 · 2^(n-1) tiles of 64 m, with one vertex every 2^n m. The frame was
   found by trying every combination (axes, quarter order, direction) and keeping the one where
@@ -617,7 +618,21 @@ crates/studio       the editor (eframe/egui + wgpu)
 
   The studio cuts the terrain into 512 m cells. Each cell comes entirely from the `.cnk1` (within
   the radius) or from the `.cnk3` (beyond), without overlap. The `.cnk0` is used for the ground
-  flora (see below).
+  flora (see below), and as the terrain where a base goes underground.
+
+  **Base entrances and shafts.** Only the `.cnk0` mesh has holes. Its height grid is PhysX's (`i16`
+  height, then the material of the cell's two triangles): material 127 marks the cells without
+  ground, the ones whose triangles are missing (`flcli trous`: about 30 places or more
+  on Indar, Amerish, Esamir and Hossin, and 90% of Sanctuary). The game only shows the `.cnk1`, closed everywhere, from afar: drawn up close,
+  it blocked doors and shafts. Quarters with holes and their neighbors therefore come from the
+  `.cnk0` (one vertex per meter); the others keep the `.cnk1`, six times lighter.
+  - Each vertex has two heights. The first is the near one, equal to the grid; the second is the
+    next level's, toward which the game blends the vertex with distance (no gap at all between the
+    `.cnk0`'s and the near height of the `.cnk1`). The studio blends from one to the other over the
+    32 m next to a `.cnk1` quarter, so the two meshes meet without a step.
+  - The skirt described below does not hang around a hole: it would close it again.
+  - Ground flora follows the terrain as drawn: the near one in these quarters, the `.cnk1`'s elsewhere.
+
   So that the 128 m quarters do not show:
   - each quarter has its own texture, read without wrapping (`ClampToEdge`): when repeating,
     filtering mixed in the opposite edge of the texture and drew a thin dark line on each edge;
@@ -640,12 +655,12 @@ crates/studio       the editor (eframe/egui + wgpu)
     image (ecosystem blend, see below) and a last block (the list of ecosystems, in another order,
     not used);
   - a fine terrain mesh: vertices per side, height grid (4 bytes per point), indices (u16), 16-byte
-    vertices (x, z from 0 to 64 in the tile, far and near height in 1/32 m, normal on 4 bytes,
+    vertices (x, z from 0 to 64 in the tile, near and far height in 1/32 m, normal on 4 bytes,
     ground tint as B, G, R, A bytes) and one draw batch per tile (up to 5,120 triangles).
   - A plant = packed position (u32) + tint (B, G, R, A bytes, like a Direct3D color). Bits 0 to 13:
     the tile's triangle; bits 14 to 22 and 23 to 31: barycentric coordinates over 512 (their
     histograms decrease linearly and are correlated at −0.5: u + v ≤ 1). `flcli flore` checks the
-    frame against the `.cnk1`: median gap of 0.00 m on Hossin (3.3 m at the 90th percentile with
+    frame, with the far heights, against the `.cnk1`: median gap of 0.00 m on Hossin (3.3 m at the 90th percentile with
     swapped axes); water lilies, limited to 0 to 4 m of altitude, all land there except 14 out of
     1.76 million.
   - The `.zone` gives, per ecosystem, its layers (density, min/max scale, slope, altitude, min
