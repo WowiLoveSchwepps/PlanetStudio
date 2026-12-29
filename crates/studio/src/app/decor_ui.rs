@@ -57,6 +57,8 @@ pub(super) struct DecorState {
     pub flora: Option<crate::decor::GroundFlora>,
     /// relief du terrain affiché, pour poser les personnages au sol
     pub relief: Option<std::sync::Arc<crate::relief::Relief>>,
+    /// Biolabs du décor affiché que le clic droit peut enneiger (centre du dôme, jeu)
+    biolabs: Vec<[f32; 2]>,
     /// jeux du dernier décor demandé, puis modèles et textures que les décors en ont chargés
     source: Option<Source>,
     assets: HashSet<String>,
@@ -81,6 +83,7 @@ impl Default for DecorState {
             particles_prepared: None,
             flora: None,
             relief: None,
+            biolabs: Vec::new(),
             source: None,
             assets: HashSet::new(),
             textures: HashSet::new(),
@@ -142,6 +145,7 @@ impl StudioApp {
         self.decor.info.clear();
         self.decor.flora = None;
         self.decor.relief = None;
+        self.decor.biolabs.clear();
         self.renderer.clear_decor();
         self.force_render = true;
     }
@@ -158,6 +162,7 @@ impl StudioApp {
                 self.decor.textures.extend(data.textures.iter().map(|t| t.0.clone()));
                 self.decor.flora = data.ground_flora.take();
                 self.decor.relief = data.relief.take();
+                self.decor.biolabs = std::mem::take(&mut data.biolabs);
                 if std::mem::take(&mut self.decor.sun_on_load) && data.settings.sun_follows {
                     if let Some(sun) = data.sky.as_ref().and_then(|k| k.sun.clone()) {
                         self.apply_sky_sun(&sun);
@@ -187,6 +192,33 @@ impl StudioApp {
                 self.status = trf!("Impossible de charger le décor : {e}", "Could not load the scenery: {e}");
             }
         }
+    }
+
+    /// Partie « Biolab » du menu du clic droit, si le point cliqué (x, z du jeu) est dans l'un
+    /// d'eux ; rend vrai quand le menu doit se fermer.
+    pub(super) fn biolab_menu(&mut self, ui: &mut egui::Ui, at: [f32; 2]) -> bool {
+        let Some(biolab) = crate::decor::biolab_at(&self.decor.biolabs, at[0], at[1]) else { return false };
+        let Some(mut s) = self.decor.applied.clone() else { return false };
+        ui.separator();
+        let mut snowy = crate::decor::biolab_at(&s.auraximas, biolab[0], biolab[1]).is_some();
+        let clicked = ui
+            .checkbox(&mut snowy, tr!("❄ Biolab enneigé (Auraximas)", "❄ Snowy Biolab (Auraximas)"))
+            .on_hover_text(tr!(
+                "La décoration de fin d'année du jeu : dôme aux nervures en or, neige sur le sol, les arbres et les \
+                 rochers. Ce Biolab seulement ; enregistré avec le projet.",
+                "The game's end-of-year decoration: gold-ribbed dome, snow on the ground, trees and rocks. This Biolab \
+                 only; saved with the project."
+            ))
+            .changed();
+        if clicked {
+            s.auraximas.retain(|b| crate::decor::biolab_at(&[*b], biolab[0], biolab[1]).is_none());
+            if snowy {
+                s.auraximas.push(biolab);
+            }
+            self.decor.draft.auraximas = s.auraximas.clone();
+            self.request_decor(s);
+        }
+        clicked
     }
 
     /// Pose la flore du sol autour de ces caméras (positions du studio) quand elles se sont
@@ -639,6 +671,7 @@ impl StudioApp {
                         if ui.selectable_label(self.decor.draft.zone == *k, crate::decor::zone_label(l)).clicked() && self.decor.draft.zone != *k {
                             self.decor.draft.zone = k.to_string();
                             self.decor.draft.center = [0.0, 0.0];
+                            self.decor.draft.auraximas.clear();
                             self.decor.ground_auto = true;
                             self.decor.zoom = 1.0;
                             self.decor.view = None;

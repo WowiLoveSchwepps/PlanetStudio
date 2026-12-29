@@ -1,0 +1,54 @@
+# Matériaux des Biolabs dans le jeu actuel, sans la décoration d'Auraximas du jeu de 2019 (voir
+# src/auraximas.rs). Un modèle par section, un matériau par ligne :
+#   définition emplacement=texture réglage:type=valeurs...
+
+[common_structures_facilitybiolab_shield2]
+Structure 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 1543019100:3=0 1540519840:3=1 -560293637:3=60 -77353355:3=0 -863126723:3=0.1,0.1,0.1,0 -403506437:3=0.5,0.5,0.5,0 -682404967:3=0.5,0.5,0.5,0 1624782380:2=0 941198923:2=0 831064098:2=0 176596187:2=0 -125639093=Shared_Metals_DN 339833724=Shared_WornSurface02_OC 67211600=Common_Structures_FacilityBuildings_S -1260182040=Shared_SuperStructure_PaintGrime_OC 1716414136=Common_Structures_FacilityBuildings_DM 789998085=Common_Structures_FacilityBuildings_N -1295769314=Common_Structures_FacilityBuildings_C 1948295648:2=0 -2017721521:2=0
+Structure 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 1543019100:3=0 1540519840:3=1 -560293637:3=60 -77353355:3=0 -863126723:3=0.1,0.1,0.1,0 -403506437:3=0.5,0.5,0.5,0 -682404967:3=0.5,0.5,0.5,0 1624782380:2=0 941198923:2=0 831064098:2=0 176596187:2=0 -125639093=Shared_Armor_Metals_DN 339833724=Shared_SuperStructure_PaintGrime_OC 67211600=Common_Structures_FacilityBioLab_ForceField_S -1260182040=Shared_Stains_SuperStructures_OC 1716414136=medium_slate_blue 789998085=Common_Structures_FacilityBioLab_ForceField_N -1295769314=Common_Structures_FacilityBioLab_ForceField_C 1948295648:2=0 -2017721521:2=0
+Structure 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 1543019100:3=0 1540519840:3=1 -560293637:3=60 -77353355:3=0 -863126723:3=0.1,0.1,0.1,0 -403506437:3=0.5,0.5,0.5,0 -682404967:3=0.5,0.5,0.5,0 1624782380:2=0 941198923:2=0 831064098:2=0 176596187:2=0 -125639093=Shared_Armor_Metals_DN 339833724=Shared_MetalGrime_Slot6_OC 67211600=Common_Structures_FacilityBioLab_ForceField_S -1260182040=Shared_MetalGrime_Slot6_OC 1716414136=medium_slate_blue 789998085=Common_Structures_FacilityBioLab_ForceField_N -1295769314=White 1948295648:2=0 -2017721521:2=0
+
+[common_structures_facilitybiolab_platform]
+Structure -358453518:3=0 -1149038412:3=0 1716414136=light_coral 1540519840:3=2 -560293637:3=1 -125639093=Shared_MetalSurface_DN 831064098:2=0 -1260182040=Common_Structures_FacilityBuildings_OC 339833724=Shared_MetalSurface_Pannel_Slot1_OC 176596187:2=0 67211600=Common_Structures_FacilityBuildings_S 789998085=Common_Structures_FacilityBuildings_N -1295769314=Common_Structures_FacilityBuildings_C 1543019100:3=0 -2017721521:2=0
+BumpRigid -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBioLab_Dirt_S 1540519840:3=0 -560293637:3=20 1716414136=grey -1856785929=detail_cube 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_groundmound]
+BumpRigid -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBioLab_Dirt_S 1540519840:3=0 -560293637:3=20 1716414136=grey -1856785929=detail_cube 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_planterset01]
+BumpRigid -773254801=Common_Structures_FacilityBuildings_S 1540519840:3=1 -560293637:3=20 1716414136=Common_Structures_FacilityBuildings_DM -1856785929=Shared_Metals_DN 678189709=Common_Structures_FacilityBuildings_N 1735042216=Common_Structures_FacilityBuildings_C 1543019100:3=0 -2017721521:2=0
+BumpRigid -773254801=Common_Structures_FacilityBioLab_Dirt_S 1540519840:3=0 -560293637:3=20 1716414136=grey -1856785929=detail_cube 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_planter_01]
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBuildings_S 678189709=Common_Structures_FacilityBuildings_N 1735042216=Common_Structures_FacilityBuildings_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBioLab_Dirt_S 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+
+[common_props_biolab_planter_05]
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBuildings_S 678189709=Common_Structures_FacilityBuildings_N 1735042216=Common_Structures_FacilityBuildings_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBioLab_Dirt_S 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+
+[common_props_biolab_planter_rectangle_01]
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBuildings_S 678189709=Common_Structures_FacilityBuildings_N 1735042216=Common_Structures_FacilityBuildings_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+BumpRigid 1491511224:3=0.4,0,0,1 -358453518:3=0 -1149038412:3=0 -773254801=Common_Structures_FacilityBioLab_Dirt_S 678189709=Common_Structures_FacilityBioLab_Dirt_N 1735042216=Common_Structures_FacilityBioLab_Dirt_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+
+[common_props_biolab_flora_talltree_01]
+Foliage 1491511224:3=0,1,0,1 -77353355:3=0.2 -863126723:3=0.068971,0.068971,0.068971,1 -1733825162:3=0.01971,0.27,0.057254,1 722670166:3=0.539,0.494083,0,1 1040364622:3=0 -1542091639:3=1 -45281477:3=0 67211600=Common_Props_Biolab_Flora_TallTree_Leaves_S 789998085=Common_Props_Biolab_Flora_TallTree_Leaves_N -1295769314=Common_Props_Biolab_Flora_TallTree_Leaves_C 1543019100:3=0 -2017721521:2=0
+Trunk 1491511224:3=0.4,0,0,1 1716414136=purple 1540519840:3=1 -560293637:3=1 -125639093=Shared_Natural_DN -1261849043=Shared_Natural_Bark_Slot4_OC 67211600=Common_Props_Biolab_Flora_TallTree_Bark_S 789998085=Common_Props_Biolab_Flora_TallTree_Bark_N -1295769314=Common_Props_Biolab_Flora_TallTree_Bark_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_flora_ivy01]
+Foliage 1491511224:3=0,1,0,1 -77353355:3=0 -863126723:3=0.1,0.1,0.1,0 -1733825162:3=0.5,0.5,0.5,0 722670166:3=0.5,0.5,0.5,0 1508721027:2=0 1040364622:3=1 -1542091639:3=0.29 -45281477:3=0.28 67211600=Common_Props_Biolab_Ivy01_S 789998085=Common_Props_Biolab_Ivy01_N -1295769314=Common_Props_Biolab_Ivy01_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_mutatedtrees_01]
+StructureBlend 1491511224:3=0.4,0,0,1 -1662952723=Amerish_Props_Rock_Atlas_BM -1959170758:3=1 646995462:3=0.25 768451860:3=0.7 -1102862426:3=0.9 79276348:3=1.5 1563569088:3=5 -624428699:3=1,0.498039,0.494118,1 -56366075:3=1 824378915=grey -1793885618:3=3 -1942773901:2=0 -117089512=Common_Props_Biolab_MutatedTrees_Moss_S -930107671=Common_Props_Biolab_MutatedTrees_Moss_C -125639093=Shared_Natural_DN 1716414136=grey 1540519840:3=1 -560293637:3=20 339833724=grey 67211600=Common_Props_Biolab_MutatedTrees_Bark_S 789998085=Common_Props_Biolab_MutatedTrees_Bark_N -1295769314=Common_Props_Biolab_MutatedTrees_Bark_C 1543019100:3=0 -2017721521:2=0
+
+[common_props_biolab_mutatedtrees_02]
+StructureBlend 1491511224:3=0.4,0,0,1 -1662952723=Amerish_Props_Rock_Atlas_BM -1959170758:3=1 646995462:3=0.25 768451860:3=0.7 -1102862426:3=0.9 79276348:3=1.5 1563569088:3=5 -624428699:3=1,0.498039,0.494118,1 -56366075:3=1 824378915=grey -1793885618:3=3 -1942773901:2=0 -117089512=Common_Props_Biolab_MutatedTrees_Moss_S -930107671=Common_Props_Biolab_MutatedTrees_Moss_C -125639093=Shared_Natural_DN 1716414136=grey 1540519840:3=1 -560293637:3=20 339833724=grey 67211600=Common_Props_Biolab_MutatedTrees_Bark_S 789998085=Common_Props_Biolab_MutatedTrees_Bark_N -1295769314=Common_Props_Biolab_MutatedTrees_Bark_C 1543019100:3=0 -2017721521:2=0
+Foliage 1491511224:3=0,1,0,1 -77353355:3=0 -863126723:3=0.1,0.1,0.1,1 -1733825162:3=0.299522,0.376,0.121072,1 722670166:3=0.227451,0.223529,0.101961,1 1040364622:3=0 -1542091639:3=1 -45281477:3=0 67211600=grey 789998085=Common_Props_Biolab_MutatedTrees_Vines_N -1295769314=Common_Props_Biolab_MutatedTrees_Vines_C 1543019100:3=0 -2017721521:2=0
+
+[indar_props_rocks_biolabformation01]
+StructureBlend 1491511224:3=0.4,0,0,1 -1662952723=Amerish_Props_Rock_Atlas_BM -1959170758:3=1 646995462:3=0 768451860:3=1 -1102862426:3=0.7 79276348:3=2 1563569088:3=3 -624428699:3=1,0.498039,0.494118,1 -56366075:3=1 824378915=grey -1793885618:3=3 -1942773901:2=0 -117089512=Common_Structures_FacilityBioLab_Dirt_S -930107671=Common_Structures_FacilityBioLab_Dirt_C -125639093=Shared_Natural_DN 1716414136=olive 1540519840:3=1 -560293637:3=10 339833724=grey 67211600=Amerish_Props_Rock_Atlas_S 789998085=Amerish_Props_Rock_Atlas_N -1295769314=Amerish_Props_Rock_Atlas_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+
+[indar_props_rocks_biolabformation02]
+StructureBlend 1491511224:3=0.4,0,0,1 -1662952723=Amerish_Props_Rock_Atlas_BM -1959170758:3=1 646995462:3=0 768451860:3=1 -1102862426:3=0.7 79276348:3=2 1563569088:3=3 -624428699:3=1,0.498039,0.494118,1 -56366075:3=1 824378915=grey -1793885618:3=3 -1942773901:2=0 -117089512=Common_Structures_FacilityBioLab_Dirt_S -930107671=Common_Structures_FacilityBioLab_Dirt_C -125639093=Shared_Natural_DN 1716414136=olive 1540519840:3=1 -560293637:3=10 339833724=grey 67211600=Amerish_Props_Rock_Atlas_S 789998085=Amerish_Props_Rock_Atlas_N -1295769314=Amerish_Props_Rock_Atlas_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0
+
+[indar_props_rocks_biolabformation04]
+StructureBlend 1491511224:3=0.4,0,0,1 -1662952723=Amerish_Props_Rock_Atlas_BM -1959170758:3=1 646995462:3=0 768451860:3=1 -1102862426:3=0.004 79276348:3=1 1563569088:3=3 -624428699:3=1,0.498039,0.494118,1 -56366075:3=1 824378915=grey -1793885618:3=3 -1942773901:2=0 -117089512=Common_Structures_FacilityBioLab_Dirt_S -930107671=Common_Structures_FacilityBioLab_Dirt_C -125639093=Shared_Natural_DN 1716414136=olive 1540519840:3=2 -560293637:3=14 339833724=grey 67211600=Amerish_Props_Rock_Atlas_S 789998085=Amerish_Props_Rock_Atlas_N -1295769314=Amerish_Props_Rock_Atlas_C 1543019100:3=0 1948295648:2=0 -2017721521:2=0

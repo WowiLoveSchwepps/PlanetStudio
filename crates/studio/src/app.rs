@@ -4123,7 +4123,10 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
                 );
-                done = self.gunfire_menu(ui, menu.ray);
+                if let Ok(s) = &menu.impact {
+                    done |= self.biolab_menu(ui, [s.pos.x, s.pos.z]);
+                }
+                done |= self.gunfire_menu(ui, menu.ray);
                 done |= self.impact_menu(ui, &menu.impact);
             });
         });

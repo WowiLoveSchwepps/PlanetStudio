@@ -284,7 +284,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
     `Vehicle.efb` (`AuraxiumVehicle` et `AuraxiumVehicleRigid` : Galaxy, Lightning, quad…) prend le
     canal B du relief ramené de 0,5..1 à 0..1, sans ses 10 % les plus bas. Le dôme des Biolabs
     (`FacilityBioLab_Shield2_LOD0.dme`, matériau 0, `AuraxiumRigid`) a pour table `gold.dds`, une
-    seule couleur or d'alpha 1 : ses nervures sont en métal doré, brillant, sans émissif.
+    seule couleur or d'alpha 1 : ses nervures sont en métal doré, brillant, sans émissif (décoration d'Auraximas).
 
 - **Chenilles des chars** (`TankTread.efb`, décompilé) : un matériau ordinaire (couleur, relief,
   `_S`) dont la coordonnée u (UV0) glisse de `dot(UVsPerMeter0..3 × g_MetersPerSecond, couleur du
@@ -385,13 +385,14 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   des textures de détail (`Shared_MetalSurface_*_C.dds`) ; la couleur, le relief et la brillance
   sont donc pris dans leur emplacement (mêmes hash que les personnages) avant de deviner par le
   nom. Les textures du décor sont limitées à 1 024 px (mips supérieurs ignorés).
-- **Décors du Biolab** (`forgelight/src/lib.rs`, `load_dme`) : plusieurs modèles ont gardé des
-  textures enneigées d'Esamir (variante d'alias « Default1 », sans doute un reste d'Auraxmas :
-  il existe un `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Hors d'Esamir, une couleur `Esamir_*` dont
-  le relief appartient à une autre famille est remplacée par la couleur assortie au relief
-  (`FacilityBioLab_Dirt_C`, `MutatedTrees_Bark_C`, et `TallTree_Leaves_C` pour les feuilles des
-  grands arbres `Flora_TallTree_01`, dont le modèle de 2019 cite les branches enneigées d'Esamir),
-  et une texture `Esamir_*` qui a une variante `_NoSnow` prend celle-ci (lierre). Les
+- **Décors du Biolab** (`forgelight/src/auraximas.rs`) : le jeu de 2019 date du 13 janvier 2020 et a
+  gardé la décoration d'Auraximas, sur toutes les cartes (il existe même un
+  `MutatedTrees_01_AURAXIMAS_Lod0.dma`) : neige d'Esamir et nervures en or sur le dôme, neige sur le
+  sol, les arbres, les rochers et les bacs. `data/biolab.txt` contient les matériaux des 14 modèles
+  dans le jeu actuel, dont les sommets sont les mêmes ; ils remplacent les décorés au chargement.
+  Seules les lianes de `MutatedTrees_02` restent cachées : le maillage de 2019 n'a pas leurs
+  coordonnées de texture. Un Biolab décoré (`DecorSettings::auraximas`, `--auraximas`) charge ses
+  modèles sous un nom en `#auraximas`. Les
   maillages `Invisible` ou `OcclusionModel` (volumes de collision, qui faisaient des plaques
   grises sous les arbres mutants) et `Designer` sans texture ou peints de la couleur de
   remplissage `medium_slate_blue.dds` (occluders des bâtiments de cour
