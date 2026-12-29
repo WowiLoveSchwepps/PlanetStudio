@@ -462,7 +462,7 @@ pub fn load(
             }
         }
     }
-    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings, !std::ptr::eq(map, game)));
+    let ground_flora = settings.flora.then(|| GroundFlora::new(&zone, &settings, !std::ptr::eq(map, game), terrain.fine.clone()));
     let mut actors: BTreeSet<&String> = placed.iter().map(|p| &p.0).collect();
     // modèles de la flore du sol : tous ceux de la carte, la caméra pouvant aller partout
     actors.extend(ground_flora.iter().flat_map(|g| &g.models));
@@ -646,6 +646,8 @@ pub struct GroundFlora {
     center: [f32; 2],
     /// hauteur du jeu ramenée à y = 0 dans les matrices (celle du chargement)
     ground: f32,
+    /// quarts où le sol dessiné est le maillage fin, sur lequel poser les plantes
+    fine: FineQuads,
     /// plantes des chunks lus, par chunk (a, b)
     chunks: std::collections::HashMap<(i32, i32), Arc<Vec<Plant>>>,
     /// points (x, z du jeu) autour desquels la flore affichée a été posée
@@ -653,7 +655,7 @@ pub struct GroundFlora {
 }
 
 impl GroundFlora {
-    pub fn new(zone: &Zone, settings: &DecorSettings, recent: bool) -> Self {
+    pub fn new(zone: &Zone, settings: &DecorSettings, recent: bool, fine: FineQuads) -> Self {
         let mut models: Vec<String> = Vec::new();
         let mut layers = std::collections::HashMap::new();
         for eco in &zone.ecos {
@@ -677,6 +679,7 @@ impl GroundFlora {
             layers,
             center: settings.center,
             ground: settings.ground.unwrap_or(0.0),
+            fine,
             chunks: Default::default(),
             centers: Vec::new(),
         }
@@ -761,7 +764,7 @@ impl GroundFlora {
     fn read_chunk(&self, game: &GameData, a: i32, b: i32) -> Vec<Plant> {
         let mut out = Vec::new();
         let name = format!("{}_{a}_{b}.cnk0", self.zone);
-        let tiles = match game.read(&name).and_then(|d| forgelight::flora::parse_cnk0(&d)) {
+        let mut tiles = match game.read(&name).and_then(|d| forgelight::flora::parse_cnk0(&d)) {
             Ok(t) => t,
             Err(e) => {
                 if !e.to_string().contains("introuvable") {
@@ -770,6 +773,7 @@ impl GroundFlora {
                 return out;
             }
         };
+        self.fine.settle(&mut tiles);
         for t in &tiles {
             for te in &t.ecos {
                 for (li, plants) in te.layers.iter().enumerate() {
@@ -820,8 +824,99 @@ const FAR_TEXTURE: u32 = 256;
 /// Distance jusqu'où le terrain garde ses textures en pleine résolution (m).
 const NEAR_FULL_TEXTURE: f32 = 400.0;
 
+/// Côté d'un quart de `.cnk1` (m) : 2 × 2 tuiles de 64 m.
+const QUAD: f32 = 128.0;
+
+/// Largeur (m) sur laquelle le terrain fin rejoint le `.cnk1` d'un quart voisin.
+const FINE_FADE: f32 = 32.0;
+
+/// Quarts proches dessinés avec le maillage fin du jeu (`.cnk0`, un sommet par mètre), le seul
+/// percé : ceux où une base s'enfonce sous terre (entrées, puits), et leurs voisins pour que le
+/// sol ne change pas de relief au pied de ses murs. Rang (x, z) en quarts de 128 m.
+///
+/// Les autres gardent le `.cnk1`, six fois plus léger. Il est fermé partout et lisse le relief :
+/// dans une tranchée ou contre une falaise il s'écarte du sol du jeu de plusieurs mètres.
+#[derive(Clone, Default)]
+pub struct FineQuads(HashSet<(i32, i32)>);
+
+impl FineQuads {
+    /// Cherche les trous dans les chunks proches (coins `a`, `b` en tuiles).
+    fn find(game: &GameData, zone: &str, chunks: &[(i32, i32)]) -> Self {
+        use forgelight::terrain::chunk_name;
+        // (quart, percé) des quarts dont les quatre tuiles ont leur maillage
+        let quads: std::collections::HashMap<(i32, i32), bool> = chunks
+            .par_iter()
+            .flat_map_iter(|&(a, b)| {
+                // (un chunk absent ou illisible est signalé au chargement du terrain)
+                let tiles = game.read(&chunk_name(zone, a, b, 0)).and_then(|d| forgelight::flora::parse_cnk0(&d)).unwrap_or_default();
+                let mut quads: std::collections::HashMap<(i32, i32), (u32, bool)> = Default::default();
+                // (une tuile sans aucun sol n'a pas de triangles)
+                for t in tiles.iter().filter(|t| !t.triangles.is_empty() || !t.holes.is_empty()) {
+                    let q = quads.entry((t.y.div_euclid(2), t.x.div_euclid(2))).or_default();
+                    q.0 += 1;
+                    q.1 |= !t.holes.is_empty();
+                }
+                quads.into_iter().filter(|q| q.1 .0 == 4).map(|(k, q)| (k, q.1))
+            })
+            .collect();
+        let near_hole = |&(i, j): &(i32, i32)| (-1..=1).any(|di| (-1..=1).any(|dj| quads.get(&(i + di, j + dj)) == Some(&true)));
+        FineQuads(quads.keys().copied().filter(near_hole).collect())
+    }
+
+    /// Part du relief de près (1) au point (x, z) du jeu : 0 hors des quarts fins et sur leur bord,
+    /// où la hauteur de loin des sommets est exactement celle du `.cnk1` voisin.
+    fn near_share(&self, x: f32, z: f32) -> f32 {
+        let (i, j) = ((x / QUAD).floor() as i32, (z / QUAD).floor() as i32);
+        if !self.0.contains(&(i, j)) {
+            return 0.0;
+        }
+        let mut d = FINE_FADE;
+        for (qi, qj) in (i - 1..=i + 1).flat_map(|qi| (j - 1..=j + 1).map(move |qj| (qi, qj))) {
+            if !self.0.contains(&(qi, qj)) {
+                let gap = |p: f32, q: i32| (q as f32 * QUAD - p).max(p - (q + 1) as f32 * QUAD).max(0.0);
+                d = d.min(gap(x, qi).hypot(gap(z, qj)));
+            }
+        }
+        let t = d / FINE_FADE;
+        t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Met les sommets des tuiles à la hauteur du sol dessiné par le studio : le relief de près
+    /// dans les quarts fins, celui du `.cnk1` ailleurs. Le sol et ses plantes s'accordent ainsi.
+    fn settle(&self, tiles: &mut [forgelight::flora::FloraTile]) {
+        for t in tiles {
+            t.blend_heights(|x, z| self.near_share(x, z));
+        }
+    }
+}
+
+/// Maillage fin du quart `q` du chunk (a, b), fait de ses quatre tuiles (déjà mises à hauteur par
+/// [`FineQuads::settle`]).
+fn fine_quad_mesh(tiles: &[forgelight::flora::FloraTile], a: i32, b: i32, q: usize) -> forgelight::terrain::QuadMesh {
+    let (x0, z0) = forgelight::terrain::quad_origin(a, b, 1, q);
+    let (mut positions, mut uvs, mut indices) = (Vec::new(), Vec::new(), Vec::new());
+    for t in tiles {
+        let (ox, oz) = (t.y as f32 * 64.0 - x0, t.x as f32 * 64.0 - z0);
+        if !(0.0..QUAD).contains(&ox) || !(0.0..QUAD).contains(&oz) {
+            continue;
+        }
+        let base = positions.len() as u32;
+        for v in &t.vertices {
+            let (x, z) = (ox + v[0], oz + v[1]);
+            positions.push(Vec3::new(x0 + x, v[2], z0 + z));
+            // (colonnes de la texture selon z, lignes selon x, comme `Chunk::quad_mesh`)
+            uvs.push(glam::Vec2::new(z / QUAD, x / QUAD));
+        }
+        let count = t.vertices.len() as u32;
+        indices.extend(t.triangles.iter().filter(|t| t.iter().all(|&i| i < count)).flatten().map(|i| base + i));
+    }
+    forgelight::terrain::QuadMesh::new(positions, uvs, indices)
+}
+
 pub struct TerrainQuad {
     pub name: String,
+    /// rang (x, z) d'un quart proche, en quarts de 128 m
+    pub cell: (i32, i32),
     pub model: Model,
     pub texture_name: String,
     pub texture: dds::Image,
@@ -840,6 +935,8 @@ pub struct TerrainParts {
     pub details: Vec<(String, dds::Image)>,
     /// hauteur du terrain au point choisi
     pub ground: Option<f32>,
+    /// quarts proches dessinés avec le maillage fin
+    pub fine: FineQuads,
 }
 
 /// Carte de normales d'un quart, rangée comme un `_N` (X dans A, Y dans G) mais en repère du
@@ -1091,9 +1188,9 @@ fn eco_layers(game: &GameData, ecos: &[&forgelight::zone::Eco]) -> Result<[dds::
 }
 
 /// Ajoute une jupe verticale de `depth` mètres sous les arêtes de bord du maillage (celles qui
-/// n'appartiennent qu'à un triangle). Mêmes normales et UV que le bord : invisible sous le sol,
-/// elle ne se voit qu'à travers une fissure, de la couleur du terrain.
-fn add_skirt(mesh: &mut forgelight::terrain::QuadMesh, depth: f32) {
+/// n'appartiennent qu'à un triangle) que `hangs` retient. Mêmes normales et UV que le bord :
+/// invisible sous le sol, elle ne se voit qu'à travers une fissure, de la couleur du terrain.
+fn add_skirt(mesh: &mut forgelight::terrain::QuadMesh, depth: f32, hangs: impl Fn(Vec3, Vec3) -> bool) {
     let mut edges: std::collections::HashMap<(u32, u32), u32> = Default::default();
     for t in mesh.indices.chunks_exact(3) {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -1102,6 +1199,7 @@ fn add_skirt(mesh: &mut forgelight::terrain::QuadMesh, depth: f32) {
     }
     let mut lowered: std::collections::HashMap<u32, u32> = Default::default();
     let mut border: Vec<(u32, u32)> = edges.into_iter().filter(|e| e.1 == 1).map(|e| e.0).collect();
+    border.retain(|&(a, b)| hangs(mesh.positions[a as usize], mesh.positions[b as usize]));
     border.sort_unstable();
     for (a, b) in border {
         let mut low = |i: u32| {
@@ -1145,10 +1243,6 @@ fn stitch_normals(quads: &mut [TerrainQuad]) {
 /// lointain sans détail, ou rien) : le shader y estompe le détail, qui passe sans marche d'un
 /// quart à l'autre.
 fn mark_detail_edges(quads: &mut [TerrainQuad]) {
-    let key = |q: &TerrainQuad| {
-        let lo = q.model.bounds_min;
-        ((lo.x / 128.0).round() as i32, (lo.z / 128.0).round() as i32)
-    };
     let details: std::collections::HashMap<(i32, i32), Vec<String>> = quads
         .iter()
         .filter(|q| q.near)
@@ -1157,11 +1251,11 @@ fn mark_detail_edges(quads: &mut [TerrainQuad]) {
             // (le mélange au pixel près passe tout seul d'un quart à l'autre)
             let d: Vec<String> =
                 if m.terrain_blend.is_some() { vec!["#mélange".into()] } else { m.terrain_detail.iter().map(|d| d.0.clone()).collect() };
-            (key(q), d)
+            (q.cell, d)
         })
         .collect();
     for q in quads.iter_mut().filter(|q| q.near) {
-        let (i, j) = key(q);
+        let (i, j) = q.cell;
         let own = &details[&(i, j)];
         let mut mask = 0u8;
         for (bit, n) in [(1u8, (i - 1, j)), (2, (i + 1, j)), (4, (i, j - 1)), (8, (i, j + 1))] {
@@ -1319,6 +1413,8 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
         }
     }
     let zone_name = &s.zone;
+    let near: Vec<(i32, i32)> = jobs.keys().filter(|k| k.0 == 1).map(|k| (k.1, k.2)).collect();
+    let fine = FineQuads::find(game, zone_name, &near);
     let results: Vec<(TerrainParts, Option<f32>)> = jobs
         .par_iter()
         .map(|(&(lod, a, b), quads)| {
@@ -1330,8 +1426,9 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
                     return (TerrainParts::default(), None);
                 }
             };
-            // carte de mélange des écosystèmes (tuiles du `.cnk0` de même nom), de près seulement
-            let tiles = if lod == 1 {
+            // carte de mélange des écosystèmes et maillage fin (tuiles du `.cnk0` de même nom), de
+            // près seulement
+            let mut tiles = if lod == 1 {
                 match game.read(&chunk_name(zone_name, a, b, 0)).and_then(|d| forgelight::flora::parse_cnk0(&d)) {
                     Ok(t) => t,
                     Err(e) => {
@@ -1342,16 +1439,37 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
             } else {
                 Vec::new()
             };
+            fine.settle(&mut tiles);
             let mut parts = TerrainParts::default();
+            let mut ground = None;
             for &q in quads.iter().filter(|&&q| q < chunk.quads.len()) {
                 let quad = &chunk.quads[q];
                 if quad.indices.is_empty() {
                     continue;
                 }
-                let mut mesh = chunk.quad_mesh(a, b, q);
+                let (qx, qz) = forgelight::terrain::quad_origin(a, b, lod, q);
+                let cell = ((qx / QUAD).round() as i32, (qz / QUAD).round() as i32);
                 // jupe sous les bords : bouche les fissures entre le terrain proche (un sommet
                 // tous les 2 m) et le lointain (8 m), dont les bords ne tombent pas l'un sur l'autre
-                add_skirt(&mut mesh, if lod == 1 { 12.0 } else { 40.0 });
+                let mesh = if lod == 1 && fine.0.contains(&cell) {
+                    let mut mesh = fine_quad_mesh(&tiles, a, b, q);
+                    if mesh.indices.is_empty() {
+                        continue;
+                    }
+                    ground = ground.or_else(|| mesh.height_at(cx, cz));
+                    // (pas autour des trous, qu'elle reboucherait, ni entre deux quarts fins, dont les
+                    // bords coïncident et qu'un même trou peut traverser)
+                    let sides = [(-1, 0), (1, 0), (0, -1), (0, 1)].map(|(i, j)| !fine.0.contains(&(cell.0 + i, cell.1 + j)));
+                    add_skirt(&mut mesh, 12.0, |p, q| {
+                        let on = |u: f32, v: f32, side: f32| (u - side).abs() < 1e-3 && (v - side).abs() < 1e-3;
+                        (sides[0] && on(p.x, q.x, qx)) || (sides[1] && on(p.x, q.x, qx + QUAD)) || (sides[2] && on(p.z, q.z, qz)) || (sides[3] && on(p.z, q.z, qz + QUAD))
+                    });
+                    mesh
+                } else {
+                    let mut mesh = chunk.quad_mesh(a, b, q);
+                    add_skirt(&mut mesh, if lod == 1 { 12.0 } else { 40.0 }, |_, _| true);
+                    mesh
+                };
                 let base = format!("terrain/{zone_name}_{a}_{b}_lod{lod}_q{q}");
                 let tex_name = format!("{base}_c.dds");
                 let mut tex = match dds::decode(&quad.color_dds) {
@@ -1363,7 +1481,6 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
                 };
                 // pleine résolution (512 px pour 128 m) près du point seulement : la mémoire reste
                 // raisonnable avec un grand rayon
-                let (qx, qz) = forgelight::terrain::quad_origin(a, b, lod, q);
                 let qs = 64.0 * forgelight::terrain::vertex_spacing(lod);
                 let (dx, dz) = ((qx - cx).max(0.0).max(cx - qx - qs), (qz - cz).max(0.0).max(cz - qz - qs));
                 let near_full = lod == 1 && (dx * dx + dz * dz).sqrt() < NEAR_FULL_TEXTURE;
@@ -1400,13 +1517,13 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
                         blend = Some((name, img));
                     }
                 }
-                parts.quads.push(TerrainQuad { name: base, model, texture_name: tex_name, texture: tex, normal, blend, near: lod == 1 });
+                parts.quads.push(TerrainQuad { name: base, cell, model, texture_name: tex_name, texture: tex, normal, blend, near: lod == 1 });
             }
-            let ground = if lod == 1 { chunk.height_at(a, b, cx, cz) } else { None };
+            let ground = ground.or_else(|| if lod == 1 { chunk.height_at(a, b, cx, cz) } else { None });
             (parts, ground)
         })
         .collect();
-    let mut out = TerrainParts::default();
+    let mut out = TerrainParts { fine, ..Default::default() };
     for (p, g) in results {
         out.quads.extend(p.quads);
         out.ground = out.ground.or(g);
@@ -1558,6 +1675,8 @@ mod tests {
             y,
             ecos: Vec::new(),
             vertices: vec![[0.0, 0.0, 5.0], [64.0, 0.0, 5.0], [0.0, 64.0, 5.0], [64.0, 64.0, 5.0]],
+            far_heights: vec![5.0; 4],
+            holes: Vec::new(),
             colors: vec![bgra; 4],
             triangles: vec![[0, 1, 2], [1, 3, 2]],
             blend_dds: Vec::new(),
@@ -1569,6 +1688,85 @@ mod tests {
         assert_eq!(at(0, 0), [30, 20, 10, 255]);
         assert_eq!(at(0, TINT_SIDE - 1), [60, 50, 40, 255]);
         assert_eq!(at(TINT_SIDE - 1, 0)[3], 0);
+    }
+
+    /// Le terrain fin rejoint celui des voisins sur ses bords et garde son relief ailleurs, même
+    /// contre un autre quart fin.
+    #[test]
+    fn fine_terrain_meets_its_neighbors() {
+        let fine = FineQuads([(0, 0), (1, 0)].into());
+        for (x, z) in [(-5.0, 64.0), (0.0, 64.0), (64.0, 0.0), (64.0, 128.0), (128.0, 128.0), (256.0, 10.0), (300.0, 64.0)] {
+            assert_eq!(fine.near_share(x, z), 0.0, "({x}, {z})");
+        }
+        for (x, z) in [(64.0, 64.0), (128.0, 64.0), (127.0, 40.0), (200.0, 90.0)] {
+            assert_eq!(fine.near_share(x, z), 1.0, "({x}, {z})");
+        }
+        assert_eq!(fine.near_share(16.0, 64.0), 0.5);
+        assert_eq!(FineQuads::default().near_share(64.0, 64.0), 0.0);
+    }
+
+    /// Base enterrée d'Amerish : ses entrées et ses puits sont ouverts, aucune jupe ne les barre, et
+    /// le terrain fin rejoint partout le `.cnk1` (dossier du jeu pris dans la configuration du
+    /// studio). `cargo test --release -- --ignored buried_base --nocapture`
+    #[test]
+    #[ignore]
+    fn buried_base_is_open() {
+        let cfg: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(forgelight::app_data_dir().join("config.json")).unwrap()).unwrap();
+        let game = GameData::open(std::path::Path::new(cfg["game_path"].as_str().unwrap().trim())).unwrap();
+        let zone = Zone::parse(&game.read("Amerish.zone").unwrap()).unwrap();
+        let s = DecorSettings { zone: "Amerish".into(), center: [1628.0, -507.0], ..DecorSettings::default() };
+        let t = std::time::Instant::now();
+        let parts = load_terrain(&game, &zone, &s).unwrap();
+        let near: Vec<&TerrainQuad> = parts.quads.iter().filter(|q| q.near).collect();
+        let vertices = |fine: bool| near.iter().filter(|q| parts.fine.0.contains(&q.cell) == fine).map(|q| q.model.meshes[0].vertices.len()).sum::<usize>();
+        println!("terrain {:?} ; {} quarts fins ({} sommets) sur {} proches ({} sommets)", t.elapsed(), parts.fine.0.len(), vertices(true), near.len(), vertices(false));
+
+        let relief = terrain_relief(&parts.quads, Vec3::ZERO, Vec::new()).unwrap();
+        // entrée des véhicules, deux portes, trois paires de puits
+        for (x, z) in [(1656.5, -563.5), (1599.5, -538.5), (1698.5, -519.5), (1613.0, -526.0), (1616.0, -530.0), (1680.0, -522.0), (1642.5, -473.0)] {
+            assert_eq!(relief.height(x, z), None, "({x}, {z}) est bouché");
+        }
+        for (x, z) in [(1640.0, -510.0), (1613.0, -520.0), (1657.0, -580.0)] {
+            assert!(relief.height(x, z).is_some(), "({x}, {z}) est vide");
+        }
+
+        // hauteurs du `.cnk1` par sommet, et jupes : arêtes verticales de 12 m
+        let key = |p: [f32; 3]| (p[0].round() as i32, p[2].round() as i32);
+        let on_edge = |c: (i32, i32), p: (i32, i32), side: (i32, i32)| match side {
+            (0, j) => p.1 == (c.1 + j.max(0)) * 128,
+            (i, _) => p.0 == (c.0 + i.max(0)) * 128,
+        };
+        let top = |q: &TerrainQuad| {
+            let mut m: std::collections::HashMap<(i32, i32), f32> = Default::default();
+            for v in &q.model.meshes[0].vertices {
+                let h = m.entry(key(v.position)).or_insert(v.position[1]);
+                *h = h.max(v.position[1]);
+            }
+            m
+        };
+        let (mut shared, mut worst, mut hanging) = (0, 0.0f32, 0);
+        for q in near.iter().filter(|q| parts.fine.0.contains(&q.cell)) {
+            let own = top(q);
+            let coarse: Vec<(i32, i32)> = [(-1, 0), (1, 0), (0, -1), (0, 1)].into_iter().filter(|s| !parts.fine.0.contains(&(q.cell.0 + s.0, q.cell.1 + s.1))).collect();
+            for &side in &coarse {
+                let Some(n) = near.iter().find(|n| n.cell == (q.cell.0 + side.0, q.cell.1 + side.1)) else { continue };
+                for (p, h) in top(n).iter().filter(|(p, _)| on_edge(q.cell, **p, side)) {
+                    worst = worst.max((own[p] - h).abs());
+                    shared += 1;
+                }
+            }
+            let m = &q.model.meshes[0];
+            for t in m.indices.chunks_exact(3) {
+                let p = [0, 1, 2].map(|k| m.vertices[t[k] as usize].position);
+                let k = p.map(key);
+                let area = (k[1].0 - k[0].0) * (k[2].1 - k[0].1) - (k[2].0 - k[0].0) * (k[1].1 - k[0].1);
+                if area == 0 && !coarse.iter().any(|&s| k.iter().all(|&p| on_edge(q.cell, p, s))) {
+                    hanging += 1;
+                }
+            }
+        }
+        println!("{shared} sommets communs avec le .cnk1, écart max {worst:.4} m ; {hanging} triangles de jupe mal placés");
+        assert!(shared > 500 && worst < 1e-3 && hanging == 0);
     }
 
     /// Une grande plaque compte dès que son bord touche le cercle, même si son centre est loin ;
@@ -1606,6 +1804,10 @@ mod tests {
         let (mut worst, mut n, mut slopes) = (0.0f32, 0, Vec::new());
         for i in 0..400 {
             let (x, z) = (s.center[0] - 200.0 + (i % 20) as f32 * 20.3, s.center[1] - 200.0 + (i / 20) as f32 * 20.7);
+            // (les quarts percés et leurs voisins suivent le .cnk0 : voir `buried_base_is_open`)
+            if parts.fine.0.contains(&((x / QUAD).floor() as i32, (z / QUAD).floor() as i32)) {
+                continue;
+            }
             // chunk .cnk1 qui contient le point : 4 × 4 tuiles, a suit z et b suit x
             let h = &zone.header;
             let tile = |v: f32, start: i32| start + ((v / h.tile_size).floor() as i32 - start).div_euclid(4) * 4;

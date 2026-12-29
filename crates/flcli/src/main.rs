@@ -25,6 +25,7 @@ Commandes :
   png <jeu> <texture.dds> <sortie>  décode une texture en PNG (niveau 0)
   flore <jeu> <Nom> [a b]           plantes des .cnk0 et leur repère (toute la carte sans a b)
   terrain <jeu> <Nom> <a> <b>       lit des chunks .cnk1 et vérifie leur repère contre les objets
+  trous <jeu> [Nom]                 trous du terrain (entrées et puits des bases), regroupés par lieu
   normales <jeu> <Nom> <a> <b>      compare les normales d'un .cnk1 à celles de ses textures
   melange <jeu> <Nom> <a> <b>       cartes de mélange des écosystèmes d'un .cnk0 (PNG), vérifiées par la flore
   eco <jeu> <Nom> <numéro>          tuiles où un écosystème domine (position x, z du jeu)
@@ -474,7 +475,9 @@ fn main() -> Result<()> {
             let (mut in_range, mut restricted) = (0usize, 0usize);
             for (a, b) in list {
                 let Ok(f) = gd.read(&format!("{name}_{a}_{b}.cnk0")) else { continue };
-                let tiles = forgelight::flora::parse_cnk0(&f)?;
+                let mut tiles = forgelight::flora::parse_cnk0(&f)?;
+                // (hauteurs de loin : ce sont elles que suit le .cnk1)
+                tiles.iter_mut().for_each(|t| t.blend_heights(|_, _| 0.0));
                 let chunk = gd.read(&forgelight::terrain::chunk_name(name, a, b, 1)).and_then(|d| forgelight::terrain::Chunk::parse(&d)).ok();
                 chunks += 1;
                 for t in &tiles {
@@ -642,6 +645,54 @@ fn main() -> Result<()> {
                     r.5,
                     r.6
                 );
+            }
+        }
+        "trous" => {
+            // trous <jeu> [Nom] : cases sans sol des .cnk0, regroupées à moins de 60 m, avec l'écart entre
+            // la grille de PhysX (matière 127) et le maillage visible (triangles absents)
+            let zones = match args.get(2) {
+                Some(n) => vec![n.clone()],
+                None => ["Indar", "Amerish", "Esamir", "Hossin", "Oshur", "Nexus", "Sanctuary", "OutfitWars", "VR", "Tutorial"].map(String::from).to_vec(),
+            };
+            for name in &zones {
+                let Ok(z) = gd.read(&format!("{name}.zone")).and_then(|d| forgelight::zone::Zone::parse(&d)) else { continue };
+                let half = (z.header.chunks_x as i32 * z.header.tile_size as i32) / 64 / 2;
+                let (mut chunks, mut open, mut wrong) = (0, 0usize, 0usize);
+                let mut quads: std::collections::BTreeSet<(i32, i32)> = Default::default();
+                let mut places: Vec<([f32; 2], usize)> = Vec::new();
+                for (a, b) in (-half..half).step_by(4).flat_map(|a| (-half..half).step_by(4).map(move |b| (a, b))) {
+                    let Ok(tiles) = gd.read(&format!("{name}_{a}_{b}.cnk0")).and_then(|d| forgelight::flora::parse_cnk0(&d)) else { continue };
+                    chunks += 1;
+                    for t in &tiles {
+                        // aire du maillage visible contre aire attendue
+                        let area: f32 = t
+                            .triangles
+                            .iter()
+                            .map(|t3| {
+                                let [p, q, r] = t3.map(|i| t.vertices[i as usize]);
+                                ((q[0] - p[0]) * (r[1] - p[1]) - (r[0] - p[0]) * (q[1] - p[1])).abs() / 2.0
+                            })
+                            .sum();
+                        if (area + t.holes.len() as f32 - 4096.0).abs() > 0.01 {
+                            wrong += 1;
+                        }
+                        open += t.holes.len();
+                        for h in &t.holes {
+                            let p = [t.y as f32 * 64.0 + h[0] as f32 + 0.5, t.x as f32 * 64.0 + h[1] as f32 + 0.5];
+                            quads.insert(((p[0] / 128.0).floor() as i32, (p[1] / 128.0).floor() as i32));
+                            match places.iter_mut().find(|(c, _)| (c[0] - p[0]).hypot(c[1] - p[1]) < 60.0) {
+                                Some(c) => c.1 += 1,
+                                None => places.push((p, 1)),
+                            }
+                        }
+                    }
+                }
+                println!("{name} : {chunks} chunks, {open} cases sans sol, {} lieux, {} quarts de 128 m ; {wrong} tuiles où maillage et grille diffèrent", places.len(), quads.len());
+                if args.get(2).is_some() {
+                    for (c, n) in &places {
+                        println!("  x {:.0} z {:.0} : {n} cases", c[0], c[1]);
+                    }
+                }
             }
         }
         "normales" => {
