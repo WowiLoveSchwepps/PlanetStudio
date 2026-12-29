@@ -190,7 +190,7 @@ lieu… ») :
 - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
   décor : le terrain, et aussi les sols, escaliers et toits des bâtiments, les passerelles et
   les rochers (pas la végétation). Il reste où il est sur une pente plus forte que le maximum
-  (35° par défaut, réglable de 5° à 80°).
+  (35° par défaut, réglable de 5° à 80°). Viser l'arête biseautée ou une nervure d'un objet le pose sur l'appui plat le plus proche, à 60 cm au plus.
 - Une marche avec déplacement suit le sol et monte les marches une à une ; un mur, une rambarde
   ou un meuble l'arrête, comme une pente trop forte. Entre deux clés de position posées au sol,
   la racine suit le sol pas à pas au lieu de la ligne droite (elle ne passe plus sous un

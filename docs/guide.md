@@ -179,7 +179,7 @@ window):
 - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
   relief: the terrain, and also building floors, stairs and roofs, walkways and rocks (not
   vegetation). It stays where it is on a slope steeper than the maximum (35° by default,
-  adjustable from 5° to 80°).
+  adjustable from 5° to 80°). Aiming at the bevelled edge or a rib of a prop puts it on the nearest flat spot, up to 60 cm away.
 - A walk with root motion follows the ground and climbs steps one by one; a wall, a railing or
   furniture stops it, as does a slope that is too steep. Between two position keys set on the
   ground, the root follows the ground step by step instead of the straight line (it no longer

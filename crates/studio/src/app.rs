@@ -3715,7 +3715,8 @@ impl StudioApp {
                             }
                             // pieds à la hauteur visée (l'étage, la marche) ; sans relief : à la sienne
                             let mut target = Vec3::new(want.x, if on_relief.is_some() { want.y } else { cur.y }, want.z);
-                            let blocked = match footing.as_ref().map(|f| f.place(target)) {
+                            // (aimanté : exactement sur la grille, sans chercher d'appui à côté)
+                            let blocked = match footing.as_ref().map(|f| if snap { f.place(target) } else { f.place_near(target) }) {
                                 Some(Ok(p)) => {
                                     target = p;
                                     None
@@ -3997,7 +3998,7 @@ impl StudioApp {
                 let p = f
                     .ray_feet(o, d, 1500.0)
                     .ok_or_else(|| tr!("Pas de terrain sous le curseur", "No terrain under the cursor").to_string())?;
-                f.place(p).map_err(|crate::relief::TooSteep(s)| {
+                f.place_near(p).map_err(|crate::relief::TooSteep(s)| {
                     trf!("Pente trop forte ici ({s:.0}°, au plus {:.0}°)", "Slope too steep here ({s:.0}°, at most {:.0}°)", f.max_slope)
                 })?
             }
