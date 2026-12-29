@@ -216,7 +216,9 @@ switches all the camera keys already set between eased and linear. A click on a 
 exactly on its key (the nearest key to the mouse is taken, and the cursor changes on hover);
 keys move by dragging and are deleted with a right click, on all four tracks (actors, shot
 camera, sun, ambiance), with Ctrl+Z to undo. You can also key the whole pose, loop playback and
-change the frame rate. With in and out points set, playback loops between them (or stops on the
+change the frame rate: the keys, shots, range and marks move with it, so duration and speed stay
+the same (a lower rate may merge keys that are very close, Ctrl+Z brings them back). The video has
+its own rate in the export window: 30 fps here still exports a smooth 60 fps video. With in and out points set, playback loops between them (or stops on the
 out point when looping is off); camera recording keeps the full range.
 
 <a id="game-animations"></a>

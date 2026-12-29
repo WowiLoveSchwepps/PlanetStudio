@@ -526,6 +526,8 @@ pub struct StudioApp {
     // temps
     frame: f32,
     fps: f32,
+    /// cadence en cours de réglage à la souris, appliquée au relâchement
+    fps_drag: Option<f32>,
     start: i32,
     end: i32,
     playing: bool,
@@ -921,6 +923,7 @@ impl StudioApp {
             clipboard_pose: None,
             frame: 0.0,
             fps: 30.0,
+            fps_drag: None,
             start: 0,
             end: 120,
             playing: false,
@@ -2861,6 +2864,7 @@ impl StudioApp {
     /// Annuler (`redo` faux) ou rétablir : la liste des acteurs peut changer (suppression,
     /// ajout), on libère ceux qui s'en vont et on lâche une sélection devenue orpheline.
     fn undo_redo(&mut self, redo: bool) {
+        self.scene.timeline = self.timeline();
         let before: Vec<u64> = self.scene.actors.iter().map(|a| a.id).collect();
         let done = if redo { self.history.redo(&mut self.scene) } else { self.history.undo(&mut self.scene) };
         if !done {
@@ -2875,8 +2879,75 @@ impl StudioApp {
             self.sel_actor = None;
             self.sel_bone = None;
         }
+        // un changement de cadence annulé : la timeline revient avec les clés
+        if self.scene.timeline.fps != self.fps {
+            self.set_timeline(self.scene.timeline.clone());
+        }
         self.scene.evaluate(self.frame);
         self.status = if redo { tr!("Rétabli", "Redone") } else { tr!("Annulé", "Undone") }.into();
+    }
+
+    fn timeline(&self) -> crate::scene::Timeline {
+        crate::scene::Timeline {
+            fps: self.fps,
+            start: self.start,
+            end: self.end,
+            marks: self.export.marks,
+            markers: self.markers.clone(),
+        }
+    }
+
+    /// Prend cette timeline ; la tête et le zoom restent au même instant.
+    fn set_timeline(&mut self, t: crate::scene::Timeline) {
+        let ratio = t.fps / self.fps;
+        self.frame *= ratio;
+        self.tl_view = self.tl_view.map(|(a, b)| (a * ratio, b * ratio));
+        self.fps = t.fps;
+        self.start = t.start;
+        self.end = t.end;
+        self.export.marks = t.marks;
+        let custom = &mut self.config.export.video.custom;
+        *custom = (crate::anim::retime_frame(custom.0, ratio as f64), crate::anim::retime_frame(custom.1, ratio as f64));
+        self.markers = t.markers.clone();
+        self.scene.timeline = t;
+    }
+
+    /// Change la cadence de l'animation sans en changer la vitesse : les clés, les tirs, la plage
+    /// et les repères sont déplacés pour rester aux mêmes instants. Annulable.
+    fn set_rate(&mut self, fps: f32) {
+        if fps == self.fps {
+            return;
+        }
+        let old = self.timeline();
+        self.scene.timeline = old.clone();
+        self.history.push(self.scene.snapshot());
+        self.editing = false;
+        self.scene.retime(fps as f64 / old.fps as f64);
+        self.set_timeline(old.at_rate(fps));
+        self.scene.evaluate(self.frame);
+    }
+
+    /// Cadence de l'animation, dans la timeline.
+    fn rate_ui(&mut self, ui: &mut egui::Ui) {
+        let mut v = self.fps_drag.unwrap_or(self.fps);
+        let free = !self.export.busy() && !self.export.queue_running() && self.cam_rec.is_none();
+        let r = ui
+            .add_enabled(free, crate::calc::drag(&mut v).suffix(tr!(" ips", " fps")).range(1.0..=240.0).update_while_editing(false))
+            .on_hover_text(tr!(
+                "Images par seconde de l'animation. Les clés se déplacent avec : la durée et la vitesse ne changent pas. \
+                 Une valeur plus basse peut fondre des clés très proches (Ctrl+Z les rend). La vidéo a sa propre cadence \
+                 dans la fenêtre d'export.",
+                "Frames per second of the animation. The keys move with it: duration and speed stay the same. A lower \
+                 value may merge keys that are very close (Ctrl+Z brings them back). The video has its own rate in the \
+                 export window."
+            ));
+        if r.dragged() {
+            self.fps_drag = Some(v.round());
+        } else if let Some(v) = self.fps_drag.take() {
+            self.set_rate(v);
+        } else if r.changed() {
+            self.set_rate(v);
+        }
     }
 
     /// Supprime un acteur et tout ce qui lui est attaché (pièces fusionnées, objets accrochés à un os).
@@ -5618,7 +5689,7 @@ impl StudioApp {
                 .on_hover_text(tr!("Temps écoulé depuis Début (HH:MM:SS:millisecondes)", "Time elapsed since Start (HH:MM:SS:milliseconds)"));
             ui.add(crate::calc::drag(&mut self.start).prefix(tr!("Début ", "Start ")).range(-10000..=self.end - 1));
             ui.add(crate::calc::drag(&mut self.end).prefix(tr!("Fin ", "End ")).range(self.start + 1..=100000));
-            ui.add(crate::calc::drag(&mut self.fps).suffix(tr!(" ips", " fps")).range(1.0..=240.0));
+            self.rate_ui(ui);
             ui.separator();
             egui::ComboBox::from_id_salt("interp").selected_text(self.interp.label()).width(80.0).show_ui(ui, |ui| {
                 for i in Interp::ALL {
@@ -6920,6 +6991,8 @@ impl eframe::App for StudioApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // les étapes d'annulation retiennent la cadence de leurs clés
+        self.scene.timeline.fps = self.fps;
         self.poll_loader();
         // fichiers .fbx glissés sur la fenêtre : import d'animation
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());

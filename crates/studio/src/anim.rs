@@ -403,6 +403,70 @@ fn tangent<T: SplineValue>(a: Option<Pt<T>>, b: Pt<T>, c: Option<Pt<T>>) -> T {
     (d0 * dt1 + d1 * dt0) * (1.0 / (dt0 + dt1))
 }
 
+/// Clé d'une piste, quelle qu'elle soit : ce qu'il faut pour en changer la cadence.
+pub trait Timed: Copy {
+    fn at(&self) -> i32;
+    fn moved(self, frame: i32) -> Self;
+    fn leaves(&self) -> Interp;
+    fn leaving(self, interp: Interp) -> Self;
+}
+
+macro_rules! timed {
+    ($($t:ty),*) => {$(
+        impl Timed for $t {
+            fn at(&self) -> i32 {
+                self.frame
+            }
+            fn moved(self, frame: i32) -> Self {
+                Self { frame, ..self }
+            }
+            fn leaves(&self) -> Interp {
+                self.interp
+            }
+            fn leaving(self, interp: Interp) -> Self {
+                Self { interp, ..self }
+            }
+        }
+    )*};
+}
+timed!(Key, CamKey, SunKey, AmbKey);
+
+/// Image `frame` après un changement de cadence (`ratio` : nouvelle / ancienne), au même instant.
+pub fn retime_frame(frame: i32, ratio: f64) -> i32 {
+    (frame as f64 * ratio).round() as i32
+}
+
+/// Déplace les clés pour qu'elles restent aux mêmes instants. Une cadence plus basse peut en
+/// mettre deux sur la même image : elles s'écartent d'une image si la place est libre (coupes
+/// franches entre deux plans), sinon la plus proche de l'image reste (animations du jeu, une
+/// clé par image).
+pub fn retime_keys<K: Timed>(keys: &mut Vec<K>, ratio: f64) {
+    let targets: Vec<i32> = keys.iter().map(|k| retime_frame(k.at(), ratio)).collect();
+    let off = |k: &K, at: i32| (k.at() as f64 * ratio - at as f64).abs();
+    // (clé d'origine, pour la distance ; clé gardée)
+    let mut out: Vec<(K, K)> = Vec::with_capacity(keys.len());
+    for (i, k) in keys.iter().enumerate() {
+        let mut to = targets[i];
+        if let Some((_, last)) = out.last().copied().filter(|(_, l)| l.at() >= to) {
+            let n = out.len();
+            to = last.at();
+            if n >= 2 && out[n - 2].1.at() < to - 1 {
+                out[n - 1].1 = last.moved(to - 1);
+            } else if targets.get(i + 1).is_some_and(|&t| t > to + 1) {
+                to += 1;
+            } else {
+                // le mouvement qui part de cette image est celui de la seconde clé
+                let (first, _) = out[n - 1];
+                let keep = if off(k, to) <= off(&first, to) { *k } else { first };
+                out[n - 1] = (keep, keep.moved(to).leaving(k.leaves()));
+                continue;
+            }
+        }
+        out.push((*k, k.moved(to)));
+    }
+    *keys = out.into_iter().map(|(_, k)| k).collect();
+}
+
 /// Clé d'une piste de réglages (soleil, ambiance).
 pub trait LightKey: Copy {
     type State: Copy;
@@ -644,6 +708,37 @@ pub type AmbTrack = KeyTrack<AmbKey>;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn retimed(frames: &[i32], ratio: f64) -> Vec<i32> {
+        let mut keys: Vec<Key> = frames.iter().map(|&f| Key::new(f, &Transform::IDENTITY, Interp::Linear)).collect();
+        retime_keys(&mut keys, ratio);
+        keys.iter().map(|k| k.frame).collect()
+    }
+
+    #[test]
+    fn keys_stay_at_the_same_time() {
+        assert_eq!(retimed(&[0, 15, 101], 2.0), [0, 30, 202]);
+        assert_eq!(retimed(&[-30, 0, 202], 0.5), [-15, 0, 101]);
+        // coupe franche entre deux plans : les deux clés restent
+        assert_eq!(retimed(&[0, 101, 102, 200], 0.5), [0, 50, 51, 100]);
+        // une clé par image : pas plus longue après
+        let dense: Vec<i32> = (0..=60).collect();
+        assert_eq!(retimed(&dense, 0.5), (0..=30).collect::<Vec<_>>());
+        assert_eq!(retimed(&dense, 1.0 / 3.0), (0..=20).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn retime_keeps_the_speed() {
+        let at = |frame: i32, x: f32| Key::new(frame, &Transform { translation: Vec3::X * x, ..Transform::IDENTITY }, Interp::Smooth);
+        let slow = Track { keys: vec![at(0, 0.0), at(30, 2.0), at(75, 9.0)] };
+        let mut fast = slow.clone();
+        retime_keys(&mut fast.keys, 2.0);
+        for s in 0..=25 {
+            let t = s as f32 / 10.0;
+            let (a, b) = (slow.sample(t * 30.0).unwrap(), fast.sample(t * 60.0).unwrap());
+            assert!(a.translation.distance(b.translation) < 1e-3, "{t} s");
+        }
+    }
 
     #[test]
     fn sun_track() {

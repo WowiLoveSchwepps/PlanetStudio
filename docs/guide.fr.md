@@ -228,7 +228,10 @@ les outils 🎥 Prise, passe toutes les clés de caméra déjà posées en vites
 lecture exactement sur sa clé (la clé la plus proche de la souris est prise, et le curseur change
 au survol) ; les clés se déplacent par glisser et se suppriment par clic droit, sur les quatre
 pistes (acteurs, caméra de prise, soleil, ambiance), avec Ctrl+Z pour annuler. On peut aussi
-poser une clé sur toute la pose, lire en boucle et changer le nombre d'images par seconde. Avec
+poser une clé sur toute la pose, lire en boucle et changer le nombre d'images par seconde : les clés, les tirs,
+la plage et les repères suivent, donc la durée et la vitesse ne changent pas (une valeur plus basse
+peut fondre des clés très proches, Ctrl+Z les rend). La vidéo a sa propre cadence dans la fenêtre
+d'export : avec 30 ips ici, elle peut sortir en 60 ips, tout aussi fluide. Avec
 une entrée et une sortie posées, la lecture boucle entre les deux (ou s'arrête sur la sortie
 sans la boucle) ; l'enregistrement de la caméra garde la plage complète.
 
