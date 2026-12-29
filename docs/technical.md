@@ -289,7 +289,7 @@ crates/studio       the editor (eframe/egui + wgpu)
     (`AuraxiumVehicle` and `AuraxiumVehicleRigid`: Galaxy, Lightning, quad…) takes the relief's B
     channel remapped from 0.5..1 to 0..1, without its lowest 10 %. The Biolab dome
     (`FacilityBioLab_Shield2_LOD0.dme`, material 0, `AuraxiumRigid`) has `gold.dds` as its table,
-    a single gold color with alpha 1: its ribs are shiny gold metal, with no emissive.
+    a single gold color with alpha 1: its ribs are shiny gold metal, with no emissive (Auraximas decoration).
 
 - **Tank treads** (`TankTread.efb`, decompiled): an ordinary material (color, relief, `_S`) whose
   u coordinate (UV0) shifts by `dot(UVsPerMeter0..3 × g_MetersPerSecond, vertex color)`. The
@@ -386,13 +386,14 @@ crates/studio       the editor (eframe/egui + wgpu)
   (`Shared_MetalSurface_*_C.dds`); color, relief and gloss are therefore taken from their slot
   (same hashes as the characters) before guessing from the name. Scenery textures are capped at
   1,024 px (higher mips ignored).
-- **Biolab scenery** (`forgelight/src/lib.rs`, `load_dme`): several models kept Esamir's snowy
-  textures (alias variant "Default1", probably a leftover from Auraxmas: there is a
-  `MutatedTrees_01_AURAXIMAS_Lod0.dma`). Outside Esamir, an `Esamir_*` color whose relief belongs to
-  another family is replaced by the color matching the relief (`FacilityBioLab_Dirt_C`,
-  `MutatedTrees_Bark_C`, and `TallTree_Leaves_C` for the leaves of the big trees
-  `Flora_TallTree_01`, whose 2019 model names Esamir's snowy branches), and an `Esamir_*` texture
-  that has a `_NoSnow` variant takes that one (ivy). `Invisible` or `OcclusionModel` meshes (collision volumes, which made grey
+- **Biolab scenery** (`forgelight/src/auraximas.rs`): the 2019 build dates from January 13, 2020 and
+  still has the Auraximas decoration, on every map (there is even a
+  `MutatedTrees_01_AURAXIMAS_Lod0.dma`): Esamir snow and gold ribs on the dome, snow on the ground,
+  trees, rocks and planters. `data/biolab.txt` holds the materials of the 14 models in the current
+  game, whose vertices are the same; they replace the decorated ones at load time. Only the vines of
+  `MutatedTrees_02` stay hidden: the 2019 mesh has no texture coordinates for them. A decorated
+  Biolab (`DecorSettings::auraximas`, `--auraximas`) loads its models under a `#auraximas` name.
+  `Invisible` or `OcclusionModel` meshes (collision volumes, which made grey
   slabs under the mutant trees) and `Designer` meshes with no texture or painted with the
   `medium_slate_blue.dds` filler color (occluders of the courtyard buildings
   `Common_Structures_CourtyardBuilding_A_Occluder*`, which blocked the windows with a lavender

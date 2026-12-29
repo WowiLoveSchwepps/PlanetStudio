@@ -164,6 +164,20 @@ pub struct DecorSettings {
     /// carte du jeu de 2019 même si un jeu plus récent est ouvert
     #[serde(default)]
     pub old_map: bool,
+    /// Biolabs gardés sous la neige d'Auraximas : centre de leur dôme, coordonnées du jeu (x, z)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auraximas: Vec<[f32; 2]>,
+}
+
+/// Fin du nom des modèles dans leur version d'Auraximas.
+const AURAXIMAS: &str = "#auraximas";
+
+/// Rayon (m) d'un Biolab autour du centre de son dôme.
+const BIOLAB_RADIUS: f32 = 130.0;
+
+/// Biolab (centre de son dôme) où se trouve ce point du jeu (x, z).
+pub fn biolab_at(biolabs: &[[f32; 2]], x: f32, z: f32) -> Option<[f32; 2]> {
+    biolabs.iter().copied().find(|b| (b[0] - x).hypot(b[1] - z) <= BIOLAB_RADIUS)
 }
 
 /// Ambiance d'Indar de PlanetSideLocal, réglée à la main sur des captures du jeu (à 11 h 12) : un
@@ -202,6 +216,7 @@ impl Default for DecorSettings {
             ground_saturation: 1.0,
             effects: true,
             old_map: false,
+            auraximas: Vec::new(),
         }
     }
 }
@@ -262,6 +277,8 @@ pub struct DecorData {
     pub ground_flora: Option<GroundFlora>,
     /// relief du terrain, pour poser les personnages au sol (`None` sans terrain)
     pub relief: Option<std::sync::Arc<crate::relief::Relief>>,
+    /// Biolabs chargés qui peuvent passer sous la neige d'Auraximas (centre du dôme, jeu)
+    pub biolabs: Vec<[f32; 2]>,
 }
 
 pub fn is_flora(actor: &str) -> bool {
@@ -419,10 +436,13 @@ pub fn load(
         if !settings.flora && is_flora(&o.actor) {
             continue;
         }
+        let decorated = !settings.auraximas.is_empty() && forgelight::auraximas::is_decorated(&o.actor);
         for i in &o.instances {
             let (dx, dz) = (i.position.x - settings.center[0], i.position.z - settings.center[1]);
             if dx * dx + dz * dz <= r2 {
-                placed.push((o.actor.clone(), to_studio * i.matrix(), !i.no_shadow, None));
+                let snowy = decorated && biolab_at(&settings.auraximas, i.position.x, i.position.z).is_some();
+                let actor = if snowy { format!("{}{AURAXIMAS}", o.actor) } else { o.actor.clone() };
+                placed.push((actor, to_studio * i.matrix(), !i.no_shadow, None));
             }
         }
     }
@@ -453,7 +473,11 @@ pub fn load(
     let loaded: Vec<(String, Result<Model>)> = actors
         .par_iter()
         .map(|a| {
-            let r = map.load_model(a);
+            // (la décoration n'est plus que dans le jeu de 2019)
+            let r = match a.strip_suffix(AURAXIMAS) {
+                Some(a) => game.load_model_auraximas(a),
+                None => map.load_model(a),
+            };
             progress.fetch_add(1, Ordering::Relaxed);
             ((*a).clone(), r)
         })
@@ -484,6 +508,16 @@ pub fn load(
         }
     }
 
+    let snowy = !settings.auraximas.is_empty();
+    let mut biolabs: Vec<[f32; 2]> = Vec::new();
+    for o in zone.objects.iter().filter(|o| o.actor.eq_ignore_ascii_case(forgelight::auraximas::DOME)) {
+        let near = |b: &[f32; 2]| (b[0] - settings.center[0]).hypot(b[1] - settings.center[1]) <= settings.radius;
+        biolabs.extend(o.instances.iter().map(|i| [i.position.x, i.position.z]).filter(near));
+    }
+    if !biolabs.is_empty() && !forgelight::auraximas::available(game) {
+        biolabs.clear();
+    }
+
     // textures (en parallèle), réduites à MAX_COMPRESSED_TEXTURE (MAX_TEXTURE si décompressées)
     let mut names: Vec<String> = Vec::new();
     let mut seen = HashSet::new();
@@ -499,7 +533,7 @@ pub fn load(
     let textures: Vec<(String, dds::Image)> = names
         .par_iter()
         .filter_map(|t| {
-            let r = map.load_texture_gpu(t);
+            let r = map.load_texture_gpu(t).or_else(|e| if snowy { game.load_texture_gpu(t) } else { Err(e) });
             progress.fetch_add(1, Ordering::Relaxed);
             match r {
                 Ok(mut img) => {
@@ -561,7 +595,7 @@ pub fn load(
     let beacons = beacons(map, &models, &instances);
     let sway = crate::sky::sway(game, &settings.zone);
     let noise = crate::sky::noise_volume(game);
-    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora, relief })
+    Ok(DecorData { settings, models, textures, instances, failed, has_terrain, sky, lights, stick_lights, effects, beacons, sway, noise, ground_flora, relief, biolabs })
 }
 
 // ---------------------------------------------------------------- flore du sol

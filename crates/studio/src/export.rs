@@ -451,6 +451,11 @@ pub fn free_path(dir: &Path, base: &str, ext: &str, overwrite: bool) -> Result<P
         .ok_or_else(|| anyhow!("{}", trf!("trop de fichiers « {base} » dans {}", "too many “{base}” files in {}", dir.display())))
 }
 
+/// Premier nom libre parmi `base_001`, `base_002`...
+pub fn numbered_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1u32..).map(|i| format!("{base}_{i:03}")).find(|n| !taken(n)).unwrap()
+}
+
 /// Nom de fichier sans caractères interdits par Windows ni extension.
 pub fn clean_name(name: &str, exts: &[&str], default: &str) -> String {
     let mut n: String = name.trim().chars().map(|c| if r#"<>:"/\|?*"#.contains(c) || c.is_control() { '_' } else { c }).collect();
@@ -474,6 +479,12 @@ pub fn clean_name(name: &str, exts: &[&str], default: &str) -> String {
 mod tests {
     use super::*;
     use crate::video::Speed;
+
+    #[test]
+    fn numbered_name_skips_taken() {
+        assert_eq!(numbered_name("film", |_| false), "film_001");
+        assert_eq!(numbered_name("film", |n| n == "film_001" || n == "film_002"), "film_003");
+    }
 
     /// Images de test : un dégradé qui défile et un carré qui se déplace.
     fn frames(w: u32, h: u32, n: usize) -> Vec<Vec<u8>> {

@@ -179,7 +179,7 @@ window):
 - **Characters stand on the ground**: a character dragged with the mouse stands on the scenery's
   relief: the terrain, and also building floors, stairs and roofs, walkways and rocks (not
   vegetation). It stays where it is on a slope steeper than the maximum (35° by default,
-  adjustable from 5° to 80°).
+  adjustable from 5° to 80°). Aiming at the bevelled edge or a rib of a prop puts it on the nearest flat spot, up to 60 cm away.
 - A walk with root motion follows the ground and climbs steps one by one; a wall, a railing or
   furniture stops it, as does a slope that is too steep. Between two position keys set on the
   ground, the root follows the ground step by step instead of the straight line (it no longer
@@ -211,11 +211,14 @@ window):
 ## Keyframe timeline
 
 **Keyframe timeline**: every change sets a key at the current frame. Three
-interpolations are available (smooth, linear, step). A click on a diamond puts the playhead
+interpolations are available (smooth, linear, step) for new keys; "Speed" in the 🎥 Shot tools
+switches all the camera keys already set between eased and linear. A click on a diamond puts the playhead
 exactly on its key (the nearest key to the mouse is taken, and the cursor changes on hover);
 keys move by dragging and are deleted with a right click, on all four tracks (actors, shot
 camera, sun, ambiance), with Ctrl+Z to undo. You can also key the whole pose, loop playback and
-change the frame rate. With in and out points set, playback loops between them (or stops on the
+change the frame rate: the keys, shots, range and marks move with it, so duration and speed stay
+the same (a lower rate may merge keys that are very close, Ctrl+Z brings them back). The video has
+its own rate in the export window: 30 fps here still exports a smooth 60 fps video. With in and out points set, playback loops between them (or stops on the
 out point when looping is off); camera recording keeps the full range.
 
 <a id="game-animations"></a>
@@ -451,7 +454,8 @@ to the next.
   25, 29.97, 30, 50, 59.94, 60, 119.88, 120 (the animation is resampled, its length does not
   change); bitrate: CBR, 1-pass VBR, 2-pass VBR, CRF, with target and maximum bitrate (H.264);
   range: whole timeline, in / out (markers set under the preview, draggable, saved in the
-  project and visible on the timeline) or custom.
+  project and visible on the timeline) or custom. If a file with the same name exists, a window
+  asks whether to add a number, choose another name or overwrite it.
 - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
   file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
   format (×2 by default), post-processing and render quality in the window.
@@ -485,7 +489,9 @@ game's maps:
   purple and turquoise), marbled and embossed, rippling with the timeline (the game shader's
   high-quality version). Auraxium weapons (`Weapon_*_Auraxium`), with their own settings, and
   the vehicles' Auraxium trims (`*_Attachment_LitTrim*_Auraxium`: Prowler, Sunderer, Galaxy,
-  quad…) get the same metal. The ribs of the Biolab domes are gold.
+  quad…) get the same metal. Biolabs are shown without the end-of-year
+  (Auraximas) decoration that the 2019 files still have. To bring it back on one of them (gold ribs,
+  snow inside), right-click it and tick "❄ Snowy Biolab (Auraximas)": it is saved with the project.
 - **Tank treads** (`TankTread` material: Prowler, Vanguard, Lightning, Colossus): they roll as
   the vehicle moves along its position keys, forward or backward, without slipping on the
   ground; sliding sideways does not turn them.

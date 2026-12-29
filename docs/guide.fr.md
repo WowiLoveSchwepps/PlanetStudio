@@ -190,7 +190,7 @@ lieu… ») :
 - **Personnages posés sur le sol** : un personnage glissé à la souris se pose sur le relief du
   décor : le terrain, et aussi les sols, escaliers et toits des bâtiments, les passerelles et
   les rochers (pas la végétation). Il reste où il est sur une pente plus forte que le maximum
-  (35° par défaut, réglable de 5° à 80°).
+  (35° par défaut, réglable de 5° à 80°). Viser l'arête biseautée ou une nervure d'un objet le pose sur l'appui plat le plus proche, à 60 cm au plus.
 - Une marche avec déplacement suit le sol et monte les marches une à une ; un mur, une rambarde
   ou un meuble l'arrête, comme une pente trop forte. Entre deux clés de position posées au sol,
   la racine suit le sol pas à pas au lieu de la ligne droite (elle ne passe plus sous un
@@ -223,11 +223,15 @@ lieu… ») :
 ## Timeline à images clés
 
 **Timeline à images clés** : chaque modification pose une clé à l'image courante. Trois
-interpolations sont proposées (lissée, linéaire, palier). Un clic sur un losange place la tête de
+interpolations sont proposées (lissée, linéaire, palier) pour les nouvelles clés ; « Vitesse », dans
+les outils 🎥 Prise, passe toutes les clés de caméra déjà posées en vitesse douce ou linéaire. Un clic sur un losange place la tête de
 lecture exactement sur sa clé (la clé la plus proche de la souris est prise, et le curseur change
 au survol) ; les clés se déplacent par glisser et se suppriment par clic droit, sur les quatre
 pistes (acteurs, caméra de prise, soleil, ambiance), avec Ctrl+Z pour annuler. On peut aussi
-poser une clé sur toute la pose, lire en boucle et changer le nombre d'images par seconde. Avec
+poser une clé sur toute la pose, lire en boucle et changer le nombre d'images par seconde : les clés, les tirs,
+la plage et les repères suivent, donc la durée et la vitesse ne changent pas (une valeur plus basse
+peut fondre des clés très proches, Ctrl+Z les rend). La vidéo a sa propre cadence dans la fenêtre
+d'export : avec 30 ips ici, elle peut sortir en 60 ips, tout aussi fluide. Avec
 une entrée et une sortie posées, la lecture boucle entre les deux (ou s'arrête sur la sortie
 sans la boucle) ; l'enregistrement de la caméra garde la plage complète.
 
@@ -469,7 +473,8 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   rééchantillonnée, sa durée ne change pas) ; débit : CBR, VBR 1 passe, VBR 2 passes, CRF, avec
   débit cible et débit maximal (H.264) ; plage : timeline entière, entrée / sortie (repères posés
   sous l'aperçu, glissables, enregistrés dans le projet et visibles sur la timeline) ou
-  personnalisée.
+  personnalisée. Si un fichier du même nom existe, une fenêtre propose d'ajouter un numéro, de
+  changer de nom ou de l'écraser.
 - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
   nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
   prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.
@@ -501,7 +506,10 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   NC, violet et turquoise VS), marbrées et en relief, qui ondulent avec la timeline (version
   haute qualité du shader du jeu). Les armes Auraxium (`Weapon_*_Auraxium`), avec leurs propres
   réglages, et les garnitures Auraxium des véhicules (`*_Attachment_LitTrim*_Auraxium` : Prowler,
-  Sunderer, Galaxy, quad…) ont le même métal. Les nervures du dôme des Biolabs sont en or.
+  Sunderer, Galaxy, quad…) ont le même métal. Les Biolabs sont montrés sans
+  la décoration de fin d'année (Auraximas) que les fichiers de 2019 ont encore. Pour la remettre sur
+  l'un d'eux (nervures en or, neige à l'intérieur), clic droit dessus puis « ❄ Biolab enneigé
+  (Auraximas) » : le choix est enregistré avec le projet.
 - **Chenilles des chars** (matériau `TankTread` : Prowler, Vanguard, Lightning, Colossus) :
   elles défilent quand le véhicule se déplace d'une clé de position à l'autre, en marche avant
   comme en marche arrière, sans patiner sur le sol ; un glissement de côté ne les fait pas

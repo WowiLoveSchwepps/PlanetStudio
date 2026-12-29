@@ -11,7 +11,7 @@ use glam::{Mat4, Vec2, Vec3};
 #[derive(Clone, Debug)]
 pub(super) struct ImpactSpot {
     /// point touché (repère du jeu) et normale de la surface
-    pos: Vec3,
+    pub(super) pos: Vec3,
     normal: Vec3,
     /// direction du clic (axe des traces de chenilles)
     shot: Vec3,

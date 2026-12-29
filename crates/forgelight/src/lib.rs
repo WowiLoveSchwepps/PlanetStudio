@@ -1,6 +1,7 @@
 //! Lecture des données du moteur Forgelight (PlanetSide 2).
 
 pub mod adr;
+pub mod auraximas;
 pub mod dds;
 pub mod decals;
 pub mod dme;
@@ -122,6 +123,11 @@ impl GameData {
     /// variantes de faction d'un même modèle (écran `TREquipmentTerminal.dds` d'un terminal
     /// `_TR`, couleur d'un bouclier). Une palette qui ne correspond pas au modèle est ignorée.
     pub fn load_dme_with_palette(&self, name: &str, palette: Option<&str>) -> Result<Model> {
+        self.load_dme_as(name, palette, false)
+    }
+
+    /// `auraximas` : garde la décoration d'Auraximas des Biolabs (voir [`auraximas`]).
+    fn load_dme_as(&self, name: &str, palette: Option<&str>, auraximas: bool) -> Result<Model> {
         let data = self.read(name)?;
         let mut dme = dme::Dme::parse(&data).with_context(|| format!("lecture de {name}"))?;
         let mut palette_warning = None;
@@ -135,9 +141,12 @@ impl GameData {
                 palette_warning = Some(format!("palette {pal} ignorée : {e:#}"));
             }
         }
+        if !auraximas {
+            auraximas::remove(name, &mut dme);
+        }
         let mut model = Model::from_dme(name, &dme, &self.materials)?;
         model.warnings.extend(palette_warning);
-        let esamir_model = name.to_ascii_lowercase().starts_with("esamir");
+        let esamir_model = auraximas || name.to_ascii_lowercase().starts_with("esamir");
         for mesh in &mut model.meshes {
             // Hors d'Esamir, certains décors (sol et arbres mutants du Biolab) ont gardé la
             // couleur enneigée d'Esamir (variante d'alias « Default1 ») alors que leur relief est
@@ -169,17 +178,26 @@ impl GameData {
 
     /// Charge un acteur (.adr) ou directement un modèle (.dme).
     pub fn load_model(&self, name: &str) -> Result<Model> {
+        self.load_model_as(name, false)
+    }
+
+    /// Comme [`Self::load_model`], avec la décoration d'Auraximas si ce jeu l'a encore.
+    pub fn load_model_auraximas(&self, name: &str) -> Result<Model> {
+        self.load_model_as(name, true)
+    }
+
+    fn load_model_as(&self, name: &str, auraximas: bool) -> Result<Model> {
         if name.to_ascii_lowercase().ends_with(".adr") {
             let adr = adr::Adr::parse(&self.read(name)?)?;
             let base = adr.base_model.clone().with_context(|| format!("{name} : pas de modèle de base"))?;
-            let mut model = self.load_dme_with_palette(&base, adr.palette.as_deref())?;
+            let mut model = self.load_dme_as(&base, adr.palette.as_deref(), auraximas)?;
             model.name = name.to_string();
             model.equip_slot = adr.equip_slot;
             model.covered_slots = adr.covered_slots;
             model.effects = adr.effects;
             Ok(model)
         } else {
-            self.load_dme(name)
+            self.load_dme_as(name, None, auraximas)
         }
     }
 

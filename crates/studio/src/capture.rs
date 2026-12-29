@@ -35,6 +35,7 @@
 //!   [--no-sun-rays] [--sun-rays facteur] (rayons du soleil : l'air éclairé, coupé par les ombres)
 //!   [--particles auto|aucune|feuilles|sable|neige|papillons] [--particles-density facteur] [--particles-size facteur]
 //!   [--wind facteur] [--wind-dir degrés] (particules d'ambiance ; « auto » suit le continent du décor)
+//!   [--auraximas] (décoration d'Auraximas du Biolab centré sur le point du décor)
 //!   (décor d'une carte autour du point X,Z du jeu ; sans asset, seul le décor est rendu)
 //!   [--eye x,y,z] [--target x,y,z] [--fov degrés] [--size LxH] (caméra et taille d'image imposées)
 //!   [--anim CLIP|fichier.fbx] (clip du jeu, ou animation FBX Mixamo transférée sur le squelette)
@@ -100,6 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decor_lights = 1.0f32;
     let mut recent: Option<PathBuf> = None;
     let mut old_map = false;
+    let mut auraximas = false;
     let mut sun_rays = 1.0f32;
     let mut decor_ground: Option<f32> = None;
     let mut decor_shadow: Option<f32> = None;
@@ -188,6 +190,7 @@ pub fn run(args: &[String]) -> Result<()> {
             // textures d'un jeu installé plus récent (lu, jamais écrit)
             "--recent" | "--recent-textures" => recent = Some(PathBuf::from(it.next().context("--recent DOSSIER")?)),
             "--old-map" => old_map = true,
+            "--auraximas" => auraximas = true,
             "--no-emissive" => quality.emissive = false,
             "--emissive" => quality.emissive_strength = it.next().context("--emissive INTENSITÉ")?.parse()?,
             "--quality" => {
@@ -416,6 +419,9 @@ pub fn run(args: &[String]) -> Result<()> {
     };
     if let Some(mut s) = decor.take() {
         s.old_map = old_map;
+        if auraximas {
+            s.auraximas = vec![s.center];
+        }
         s.flora = !no_flora;
         s.terrain = !no_terrain;
         s.sky = !no_sky;

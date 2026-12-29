@@ -526,6 +526,8 @@ pub struct StudioApp {
     // temps
     frame: f32,
     fps: f32,
+    /// cadence en cours de réglage à la souris, appliquée au relâchement
+    fps_drag: Option<f32>,
     start: i32,
     end: i32,
     playing: bool,
@@ -921,6 +923,7 @@ impl StudioApp {
             clipboard_pose: None,
             frame: 0.0,
             fps: 30.0,
+            fps_drag: None,
             start: 0,
             end: 120,
             playing: false,
@@ -2345,6 +2348,15 @@ impl StudioApp {
         self.status = trf!("{n} clés de caméra effacées (Ctrl+Z pour annuler)", "{n} camera keys erased (Ctrl+Z to undo)");
     }
 
+    /// Mode d'une nouvelle clé de caméra : celui de la timeline, mais une caméra réglée en vitesse
+    /// linéaire le reste quand on lui ajoute des clés.
+    fn cam_interp(&self) -> Interp {
+        match self.interp {
+            Interp::Smooth => self.scene.camera.speed().unwrap_or(Interp::Smooth),
+            i => i,
+        }
+    }
+
     /// Pose une clé sur la caméra de prise (elle devient animée), avec ce qu'on regarde :
     /// la vue de travail en mode Travail, la caméra de prise elle-même en mode Prise.
     fn key_camera(&mut self) {
@@ -2354,12 +2366,13 @@ impl StudioApp {
         self.pause_shot_preview();
         let v = if self.shot_view { self.real_shot(self.frame) } else { self.work_view() };
         let frame = self.cur_frame();
+        let interp = self.cam_interp();
         self.scene.camera.set_key(CamKey {
             frame,
             eye: v.eye.to_array(),
             target: v.target.to_array(),
             fov_deg: v.fov_deg,
-            interp: self.interp,
+            interp,
         });
         self.editing = false;
         let source = if self.shot_view { tr!("caméra de prise", "shot camera") } else { tr!("vue de travail", "work view") };
@@ -2435,7 +2448,8 @@ impl StudioApp {
                 trf!("Nouvelle clé de caméra à l'image {frame}", "New camera key at frame {frame}")
             };
         }
-        self.scene.camera.set_pose(frame, eye, target, fov_deg, self.interp);
+        let interp = self.cam_interp();
+        self.scene.camera.set_pose(frame, eye, target, fov_deg, interp);
     }
 
     /// Pose que les commandes font bouger : la pose brute pendant une prise (jamais l'aperçu).
@@ -2850,6 +2864,7 @@ impl StudioApp {
     /// Annuler (`redo` faux) ou rétablir : la liste des acteurs peut changer (suppression,
     /// ajout), on libère ceux qui s'en vont et on lâche une sélection devenue orpheline.
     fn undo_redo(&mut self, redo: bool) {
+        self.scene.timeline = self.timeline();
         let before: Vec<u64> = self.scene.actors.iter().map(|a| a.id).collect();
         let done = if redo { self.history.redo(&mut self.scene) } else { self.history.undo(&mut self.scene) };
         if !done {
@@ -2864,8 +2879,75 @@ impl StudioApp {
             self.sel_actor = None;
             self.sel_bone = None;
         }
+        // un changement de cadence annulé : la timeline revient avec les clés
+        if self.scene.timeline.fps != self.fps {
+            self.set_timeline(self.scene.timeline.clone());
+        }
         self.scene.evaluate(self.frame);
         self.status = if redo { tr!("Rétabli", "Redone") } else { tr!("Annulé", "Undone") }.into();
+    }
+
+    fn timeline(&self) -> crate::scene::Timeline {
+        crate::scene::Timeline {
+            fps: self.fps,
+            start: self.start,
+            end: self.end,
+            marks: self.export.marks,
+            markers: self.markers.clone(),
+        }
+    }
+
+    /// Prend cette timeline ; la tête et le zoom restent au même instant.
+    fn set_timeline(&mut self, t: crate::scene::Timeline) {
+        let ratio = t.fps / self.fps;
+        self.frame *= ratio;
+        self.tl_view = self.tl_view.map(|(a, b)| (a * ratio, b * ratio));
+        self.fps = t.fps;
+        self.start = t.start;
+        self.end = t.end;
+        self.export.marks = t.marks;
+        let custom = &mut self.config.export.video.custom;
+        *custom = (crate::anim::retime_frame(custom.0, ratio as f64), crate::anim::retime_frame(custom.1, ratio as f64));
+        self.markers = t.markers.clone();
+        self.scene.timeline = t;
+    }
+
+    /// Change la cadence de l'animation sans en changer la vitesse : les clés, les tirs, la plage
+    /// et les repères sont déplacés pour rester aux mêmes instants. Annulable.
+    fn set_rate(&mut self, fps: f32) {
+        if fps == self.fps {
+            return;
+        }
+        let old = self.timeline();
+        self.scene.timeline = old.clone();
+        self.history.push(self.scene.snapshot());
+        self.editing = false;
+        self.scene.retime(fps as f64 / old.fps as f64);
+        self.set_timeline(old.at_rate(fps));
+        self.scene.evaluate(self.frame);
+    }
+
+    /// Cadence de l'animation, dans la timeline.
+    fn rate_ui(&mut self, ui: &mut egui::Ui) {
+        let mut v = self.fps_drag.unwrap_or(self.fps);
+        let free = !self.export.busy() && !self.export.queue_running() && self.cam_rec.is_none();
+        let r = ui
+            .add_enabled(free, crate::calc::drag(&mut v).suffix(tr!(" ips", " fps")).range(1.0..=240.0).update_while_editing(false))
+            .on_hover_text(tr!(
+                "Images par seconde de l'animation. Les clés se déplacent avec : la durée et la vitesse ne changent pas. \
+                 Une valeur plus basse peut fondre des clés très proches (Ctrl+Z les rend). La vidéo a sa propre cadence \
+                 dans la fenêtre d'export.",
+                "Frames per second of the animation. The keys move with it: duration and speed stay the same. A lower \
+                 value may merge keys that are very close (Ctrl+Z brings them back). The video has its own rate in the \
+                 export window."
+            ));
+        if r.dragged() {
+            self.fps_drag = Some(v.round());
+        } else if let Some(v) = self.fps_drag.take() {
+            self.set_rate(v);
+        } else if r.changed() {
+            self.set_rate(v);
+        }
     }
 
     /// Supprime un acteur et tout ce qui lui est attaché (pièces fusionnées, objets accrochés à un os).
@@ -3715,7 +3797,8 @@ impl StudioApp {
                             }
                             // pieds à la hauteur visée (l'étage, la marche) ; sans relief : à la sienne
                             let mut target = Vec3::new(want.x, if on_relief.is_some() { want.y } else { cur.y }, want.z);
-                            let blocked = match footing.as_ref().map(|f| f.place(target)) {
+                            // (aimanté : exactement sur la grille, sans chercher d'appui à côté)
+                            let blocked = match footing.as_ref().map(|f| if snap { f.place(target) } else { f.place_near(target) }) {
                                 Some(Ok(p)) => {
                                     target = p;
                                     None
@@ -3997,7 +4080,7 @@ impl StudioApp {
                 let p = f
                     .ray_feet(o, d, 1500.0)
                     .ok_or_else(|| tr!("Pas de terrain sous le curseur", "No terrain under the cursor").to_string())?;
-                f.place(p).map_err(|crate::relief::TooSteep(s)| {
+                f.place_near(p).map_err(|crate::relief::TooSteep(s)| {
                     trf!("Pente trop forte ici ({s:.0}°, au plus {:.0}°)", "Slope too steep here ({s:.0}°, at most {:.0}°)", f.max_slope)
                 })?
             }
@@ -4040,7 +4123,10 @@ impl StudioApp {
                 ui.label(
                     egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
                 );
-                done = self.gunfire_menu(ui, menu.ray);
+                if let Ok(s) = &menu.impact {
+                    done |= self.biolab_menu(ui, [s.pos.x, s.pos.z]);
+                }
+                done |= self.gunfire_menu(ui, menu.ray);
                 done |= self.impact_menu(ui, &menu.impact);
             });
         });
@@ -5606,7 +5692,7 @@ impl StudioApp {
                 .on_hover_text(tr!("Temps écoulé depuis Début (HH:MM:SS:millisecondes)", "Time elapsed since Start (HH:MM:SS:milliseconds)"));
             ui.add(crate::calc::drag(&mut self.start).prefix(tr!("Début ", "Start ")).range(-10000..=self.end - 1));
             ui.add(crate::calc::drag(&mut self.end).prefix(tr!("Fin ", "End ")).range(self.start + 1..=100000));
-            ui.add(crate::calc::drag(&mut self.fps).suffix(tr!(" ips", " fps")).range(1.0..=240.0));
+            self.rate_ui(ui);
             ui.separator();
             egui::ComboBox::from_id_salt("interp").selected_text(self.interp.label()).width(80.0).show_ui(ui, |ui| {
                 for i in Interp::ALL {
@@ -5694,6 +5780,33 @@ impl StudioApp {
                     .clicked()
             {
                 self.clear_camera_keys();
+            }
+            if self.scene.camera.keys.len() > 1 {
+                let speed = self.scene.camera.speed();
+                let label = |i: Interp| if i == Interp::Linear { tr!("linéaire", "linear") } else { tr!("douce", "eased") };
+                let text = trf!("Vitesse : {}", "Speed: {}", speed.map_or(tr!("mixte", "mixed"), label));
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("cam_speed")
+                    .selected_text(text)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for (i, tip) in [
+                            (Interp::Smooth, tr!("Démarre et s'arrête doucement", "Starts and stops smoothly")),
+                            (Interp::Linear, tr!("Vitesse constante d'une clé à la suivante, sans ralentir au départ ni à l'arrivée", "Constant speed from one key to the next, without easing at the start or the end")),
+                        ] {
+                            if ui.selectable_label(speed == Some(i), label(i)).on_hover_text(tip).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!("Vitesse de la caméra de prise, pour toutes ses clés déjà posées", "Speed of the shot camera, for all the keys it already has"));
+                if let Some(i) = pick.filter(|i| speed != Some(*i)) {
+                    self.begin_edit();
+                    self.scene.camera.set_speed(i);
+                    self.editing = false;
+                    self.status = trf!("Vitesse de la caméra : {} (Ctrl+Z pour annuler)", "Camera speed: {} (Ctrl+Z to undo)", label(i));
+                }
             }
             let mut fov = self.shot_params(self.frame).fov_deg;
             if ui
@@ -5996,10 +6109,10 @@ impl StudioApp {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
         if resp.drag_started() {
-            self.tl_mark_drag = resp.interact_pointer_pos().and_then(near_mark);
+            self.tl_mark_drag = grab_pos(&resp).and_then(near_mark);
         }
         if resp.drag_started() && self.tl_mark_drag.is_none() {
-            if let Some(pos) = resp.interact_pointer_pos() {
+            if let Some(pos) = grab_pos(&resp) {
                 self.key_drag = near_key(pos).map(|k| (k, k));
                 self.cam_drag = if self.key_drag.is_none() { near_cam_key(pos).map(|k| (k, k)) } else { None };
                 self.sun_drag = if self.key_drag.is_none() && self.cam_drag.is_none() {
@@ -6201,7 +6314,7 @@ impl StudioApp {
         }
 
         if bresp.drag_started() {
-            if let Some(pos) = bresp.interact_pointer_pos() {
+            if let Some(pos) = grab_pos(&bresp) {
                 let f = bf(pos.x);
                 self.tl_bar_drag = Some(match hit(pos) {
                     Some(TlBarDrag::Left) => (TlBarDrag::Left, f - v0),
@@ -6589,6 +6702,12 @@ impl StudioApp {
     }
 }
 
+/// Endroit où le bouton a été enfoncé, pour savoir ce qu'un glisser a saisi. egui n'annonce le
+/// glisser qu'après 6 px de mouvement : la souris a alors déjà quitté les petites poignées.
+fn grab_pos(resp: &egui::Response) -> Option<Pos2> {
+    resp.ctx.input(|i| i.pointer.press_origin()).or_else(|| resp.interact_pointer_pos())
+}
+
 fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() > n {
         format!("{}…", s.chars().take(n).collect::<String>())
@@ -6875,6 +6994,8 @@ impl eframe::App for StudioApp {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // les étapes d'annulation retiennent la cadence de leurs clés
+        self.scene.timeline.fps = self.fps;
         self.poll_loader();
         // fichiers .fbx glissés sur la fenêtre : import d'animation
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
@@ -7442,5 +7563,46 @@ fn clip_tree_ui(
         if r.double_clicked() {
             *double = Some(leaf.idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod grab_tests {
+    use super::*;
+
+    /// Un glisser rapide doit saisir ce qui était sous le clic, pas ce qui est sous la souris
+    /// quand egui annonce le glisser.
+    #[test]
+    fn grab_pos_is_where_the_button_went_down() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, EVec2::new(400.0, 200.0));
+        let press = Pos2::new(100.0, 50.0);
+        let moved = Pos2::new(120.0, 50.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let frames = [
+            vec![],
+            vec![egui::Event::PointerMoved(press)],
+            vec![button(press, true)],
+            vec![egui::Event::PointerMoved(moved)],
+            vec![button(moved, false)],
+        ];
+        let mut started = Vec::new();
+        for (n, events) in frames.into_iter().enumerate() {
+            let input = egui::RawInput { screen_rect: Some(screen), time: Some(n as f64 * 0.016), events, ..Default::default() };
+            let _ = ctx.run(input, |ctx| {
+                egui::CentralPanel::default().show(ctx, |ui| {
+                    let resp = ui.allocate_rect(screen, Sense::click_and_drag());
+                    if resp.drag_started() {
+                        started.push((resp.interact_pointer_pos(), grab_pos(&resp)));
+                    }
+                });
+            });
+        }
+        assert_eq!(started, [(Some(moved), Some(press))]);
     }
 }

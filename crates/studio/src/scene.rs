@@ -312,6 +312,36 @@ pub struct Scene {
     pub gunfire: Vec<crate::gunfire::Burst>,
     /// animations de recul, jouées au moment des coups (aucune : pas de recul)
     pub kicks: Option<crate::gunfire::Kicks>,
+    /// cadence des clés et plage de la timeline, copiées de l'application : annuler un
+    /// changement de cadence rend les clés d'avant, il faut donc aussi rendre celle-ci
+    pub timeline: Timeline,
+}
+
+/// Cadence de l'animation, et tout ce que la timeline compte en images.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Timeline {
+    pub fps: f32,
+    pub start: i32,
+    pub end: i32,
+    /// entrée et sortie de l'export
+    pub marks: Option<(i32, i32)>,
+    pub markers: Vec<Marker>,
+}
+
+impl Timeline {
+    /// La même timeline à la cadence `fps` : tout reste au même instant.
+    pub fn at_rate(&self, fps: f32) -> Self {
+        let ratio = fps as f64 / self.fps as f64;
+        let f = |frame: i32| crate::anim::retime_frame(frame, ratio);
+        let start = f(self.start);
+        Self {
+            fps,
+            start,
+            end: f(self.end).max(start + 1),
+            marks: self.marks.map(|(a, b)| (f(a), f(b))),
+            markers: self.markers.iter().map(|m| Marker { frame: f(m.frame), name: m.name.clone() }).collect(),
+        }
+    }
 }
 
 impl Default for Scene {
@@ -327,6 +357,7 @@ impl Default for Scene {
             impacts: Vec::new(),
             gunfire: Vec::new(),
             kicks: None,
+            timeline: Timeline::default(),
         }
     }
 }
@@ -627,6 +658,22 @@ impl Scene {
         }
     }
 
+    /// Déplace toutes les clés et tous les tirs pour une nouvelle cadence (`ratio` : nouvelle /
+    /// ancienne) : la durée et la vitesse ne changent pas.
+    pub fn retime(&mut self, ratio: f64) {
+        use crate::anim::retime_keys;
+        for a in &mut self.actors {
+            retime_keys(&mut a.anim.root.keys, ratio);
+            a.anim.bones.iter_mut().for_each(|t| retime_keys(&mut t.keys, ratio));
+        }
+        retime_keys(&mut self.camera.keys, ratio);
+        retime_keys(&mut self.sun.keys, ratio);
+        retime_keys(&mut self.ambiance.keys, ratio);
+        for b in &mut self.gunfire {
+            b.frame = crate::anim::retime_frame(b.frame, ratio);
+        }
+    }
+
     pub fn snapshot(&self) -> Snapshot {
         Snapshot {
             actors: self.actors.clone(),
@@ -635,6 +682,7 @@ impl Scene {
             ambiance: self.ambiance.clone(),
             impacts: self.impacts.clone(),
             gunfire: self.gunfire.clone(),
+            timeline: self.timeline.clone(),
         }
     }
 
@@ -660,6 +708,7 @@ impl Scene {
         self.ambiance = s.ambiance.clone();
         self.impacts = s.impacts.clone();
         self.gunfire = s.gunfire.clone();
+        self.timeline = s.timeline.clone();
     }
 
     /// Remet exactement l'état mémorisé, acteurs entiers compris (visibilité, camouflage...) :
@@ -671,6 +720,7 @@ impl Scene {
         self.ambiance = s.ambiance.clone();
         self.impacts = s.impacts.clone();
         self.gunfire = s.gunfire.clone();
+        self.timeline = s.timeline.clone();
         self.next_id = self.next_id.max(self.actors.iter().map(|a| a.id + 1).max().unwrap_or(1));
     }
 }
@@ -684,6 +734,7 @@ pub struct Snapshot {
     ambiance: AmbTrack,
     impacts: Vec<crate::impacts::Impact>,
     gunfire: Vec<crate::gunfire::Burst>,
+    timeline: Timeline,
 }
 
 impl PartialEq for Snapshot {
@@ -701,6 +752,7 @@ impl PartialEq for Snapshot {
             && self.ambiance == o.ambiance
             && self.impacts == o.impacts
             && self.gunfire == o.gunfire
+            && self.timeline == o.timeline
     }
 }
 
@@ -883,6 +935,26 @@ pub fn euler_deg_from_quat(q: Quat) -> Vec3 {
 mod tests {
     use super::*;
     use crate::relief::{Footing, Relief};
+
+    #[test]
+    fn frame_rate_change_is_undone_exactly() {
+        let mut scene = Scene::default();
+        for frame in [0, 75] {
+            scene.camera.set_key(crate::anim::CamKey { frame, eye: [0.0; 3], target: [0.0, 0.0, 1.0], fov_deg: 40.0, interp: Interp::Smooth });
+        }
+        let marker = Marker { frame: 21, name: "a".into() };
+        let before = Timeline { fps: 60.0, start: 0, end: 1251, marks: Some((3, 301)), markers: vec![marker] };
+        scene.timeline = before.clone();
+        let mut history = History::default();
+        history.push(scene.snapshot());
+        scene.retime(0.5);
+        scene.timeline = before.at_rate(30.0);
+        assert_eq!((scene.timeline.end, scene.camera.keys[1].frame), (626, 38));
+        assert!(history.undo(&mut scene));
+        assert_eq!((&scene.timeline, scene.camera.keys[1].frame), (&before, 75));
+        assert!(history.redo(&mut scene));
+        assert_eq!((scene.timeline.fps, scene.camera.keys[1].frame), (30.0, 38));
+    }
 
     /// Sol plat à y = 0 et escalier de 8 marches (25 cm × 40 cm) qui monte vers +x depuis x = 0,
     /// puis palier à 2 m.

@@ -571,6 +571,19 @@ mod tests {
         assert!(step0.unwrap() > 1.4);
     }
 
+    /// Vitesse constante : un recul avance du même pas à chaque image, bords compris.
+    #[test]
+    fn constant_pull_out_is_linear() {
+        let s = ShotSettings { ease: false, secs: 11.0, ..Default::default() };
+        let subj = soldier();
+        let t = track(plan(Move::PullOut, &s, 0, 30.0, 40.0, |_| subj));
+        let mean = t.pose(0.0).0.distance(t.pose(330.0).0) / 330.0;
+        for f in 0..330 {
+            let step = t.pose(f as f32).0.distance(t.pose(f as f32 + 1.0).0);
+            assert!((step - mean).abs() < mean * 0.01, "image {f} : {step} au lieu de {mean}");
+        }
+    }
+
     #[test]
     fn clockwise_turns_the_other_way_and_eases() {
         let s = ShotSettings { clockwise: true, follow: false, ..Default::default() };

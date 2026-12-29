@@ -34,6 +34,10 @@ const BODY_HEIGHTS: [f32; 3] = [0.6, 1.1, 1.6];
 /// Écart au mur où poser un personnage quand la souris vise un mur (m).
 const WALL_GAP: f32 = 0.3;
 
+/// Distance où chercher un appui plat quand le point visé est trop pentu (m) : le bord biseauté
+/// ou la nervure d'une caisse ne doit pas empêcher de monter dessus.
+const FOOTHOLD: f32 = 0.6;
+
 /// Côté des cases de recherche des triangles (m).
 const BUCKET: f32 = 8.0;
 
@@ -386,6 +390,31 @@ impl Footing {
         Ok(Vec3::new(p.x, s.height, p.z))
     }
 
+    /// Comme [`Self::place`], pour un point visé à la souris : si la pente y est trop forte, l'appui
+    /// le plus proche à moins de [`FOOTHOLD`] mètres et d'une marche de haut. Un vrai versant,
+    /// pentu tout autour, reste refusé.
+    pub fn place_near(&self, p: Vec3) -> Result<Vec3, TooSteep> {
+        let steep = match self.place(p) {
+            Ok(q) => return Ok(q),
+            Err(e) => e,
+        };
+        for ring in 1..=12 {
+            let r = FOOTHOLD * ring as f32 / 12.0;
+            let best = (0..16)
+                .filter_map(|k| {
+                    let (sin, cos) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                    let (x, z) = (p.x + r * cos, p.z + r * sin);
+                    let s = self.surface(x, z, p.y)?;
+                    (s.slope <= self.max_slope && (s.height - p.y).abs() <= STEP_UP).then_some(Vec3::new(x, s.height, z))
+                })
+                .min_by(|a, b| (a.y - p.y).abs().total_cmp(&(b.y - p.y).abs()));
+            if let Some(q) = best {
+                return Ok(q);
+            }
+        }
+        Err(steep)
+    }
+
     /// Un pas de marche de `from` (pieds) vers `to` (x, z ; la hauteur suit le sol) : refusé
     /// par une pente trop forte, ou par un objet à hauteur du corps dans le sens de la marche
     /// (à moins de [`BODY_RADIUS`] au bout du pas).
@@ -544,6 +573,23 @@ mod tests {
         assert_eq!(gentle.place(Vec3::new(50.0, 7.0, 0.0)), Ok(Vec3::new(50.0, 7.0, 0.0)));
         let steep = Footing { relief: Arc::new(plane(1.0, 0.0)), ground: 0.0, max_slope: 35.0 };
         assert!(matches!(steep.place(Vec3::ZERO), Err(TooSteep(s)) if (s - 45.0).abs() < 0.5));
+    }
+
+    /// Caisse au dessus plat et aux bords biseautés : viser le biseau pose sur le dessus ; un
+    /// versant pentu partout reste refusé.
+    #[test]
+    fn bevels_do_not_block_props() {
+        let mut solids = slab(0.2, 2.0, -1.0, 1.0, 1.2).to_vec();
+        let p = |x: f32, y: f32, z: f32| Vec3::new(x, y, z);
+        solids.push([p(0.0, 0.9, -1.0), p(0.2, 1.2, -1.0), p(0.0, 0.9, 1.0)]);
+        solids.push([p(0.2, 1.2, -1.0), p(0.2, 1.2, 1.0), p(0.0, 0.9, 1.0)]);
+        let f = Footing { relief: Arc::new(Relief::new(Vec::new(), solids).unwrap()), ground: 0.0, max_slope: 35.0 };
+        let aimed = p(0.1, 1.05, 0.0);
+        assert!(f.place(aimed).is_err());
+        let q = f.place_near(aimed).unwrap();
+        assert!((q.y - 1.2).abs() < 1e-4 && q.x >= 0.2 && q.distance(aimed) < 0.5, "{q}");
+        let steep = Footing { relief: Arc::new(plane(1.0, 0.0)), ground: 0.0, max_slope: 35.0 };
+        assert!(steep.place_near(Vec3::ZERO).is_err());
     }
 
     #[test]
