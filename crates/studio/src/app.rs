@@ -2345,6 +2345,15 @@ impl StudioApp {
         self.status = trf!("{n} clés de caméra effacées (Ctrl+Z pour annuler)", "{n} camera keys erased (Ctrl+Z to undo)");
     }
 
+    /// Mode d'une nouvelle clé de caméra : celui de la timeline, mais une caméra réglée en vitesse
+    /// linéaire le reste quand on lui ajoute des clés.
+    fn cam_interp(&self) -> Interp {
+        match self.interp {
+            Interp::Smooth => self.scene.camera.speed().unwrap_or(Interp::Smooth),
+            i => i,
+        }
+    }
+
     /// Pose une clé sur la caméra de prise (elle devient animée), avec ce qu'on regarde :
     /// la vue de travail en mode Travail, la caméra de prise elle-même en mode Prise.
     fn key_camera(&mut self) {
@@ -2354,12 +2363,13 @@ impl StudioApp {
         self.pause_shot_preview();
         let v = if self.shot_view { self.real_shot(self.frame) } else { self.work_view() };
         let frame = self.cur_frame();
+        let interp = self.cam_interp();
         self.scene.camera.set_key(CamKey {
             frame,
             eye: v.eye.to_array(),
             target: v.target.to_array(),
             fov_deg: v.fov_deg,
-            interp: self.interp,
+            interp,
         });
         self.editing = false;
         let source = if self.shot_view { tr!("caméra de prise", "shot camera") } else { tr!("vue de travail", "work view") };
@@ -2435,7 +2445,8 @@ impl StudioApp {
                 trf!("Nouvelle clé de caméra à l'image {frame}", "New camera key at frame {frame}")
             };
         }
-        self.scene.camera.set_pose(frame, eye, target, fov_deg, self.interp);
+        let interp = self.cam_interp();
+        self.scene.camera.set_pose(frame, eye, target, fov_deg, interp);
     }
 
     /// Pose que les commandes font bouger : la pose brute pendant une prise (jamais l'aperçu).
@@ -5695,6 +5706,33 @@ impl StudioApp {
                     .clicked()
             {
                 self.clear_camera_keys();
+            }
+            if self.scene.camera.keys.len() > 1 {
+                let speed = self.scene.camera.speed();
+                let label = |i: Interp| if i == Interp::Linear { tr!("linéaire", "linear") } else { tr!("douce", "eased") };
+                let text = trf!("Vitesse : {}", "Speed: {}", speed.map_or(tr!("mixte", "mixed"), label));
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("cam_speed")
+                    .selected_text(text)
+                    .width(120.0)
+                    .show_ui(ui, |ui| {
+                        for (i, tip) in [
+                            (Interp::Smooth, tr!("Démarre et s'arrête doucement", "Starts and stops smoothly")),
+                            (Interp::Linear, tr!("Vitesse constante d'une clé à la suivante, sans ralentir au départ ni à l'arrivée", "Constant speed from one key to the next, without easing at the start or the end")),
+                        ] {
+                            if ui.selectable_label(speed == Some(i), label(i)).on_hover_text(tip).clicked() {
+                                pick = Some(i);
+                            }
+                        }
+                    })
+                    .response
+                    .on_hover_text(tr!("Vitesse de la caméra de prise, pour toutes ses clés déjà posées", "Speed of the shot camera, for all the keys it already has"));
+                if let Some(i) = pick.filter(|i| speed != Some(*i)) {
+                    self.begin_edit();
+                    self.scene.camera.set_speed(i);
+                    self.editing = false;
+                    self.status = trf!("Vitesse de la caméra : {} (Ctrl+Z pour annuler)", "Camera speed: {} (Ctrl+Z to undo)", label(i));
+                }
             }
             let mut fov = self.shot_params(self.frame).fov_deg;
             if ui

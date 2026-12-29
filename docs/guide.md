@@ -211,7 +211,8 @@ window):
 ## Keyframe timeline
 
 **Keyframe timeline**: every change sets a key at the current frame. Three
-interpolations are available (smooth, linear, step). A click on a diamond puts the playhead
+interpolations are available (smooth, linear, step) for new keys; "Speed" in the 🎥 Shot tools
+switches all the camera keys already set between eased and linear. A click on a diamond puts the playhead
 exactly on its key (the nearest key to the mouse is taken, and the cursor changes on hover);
 keys move by dragging and are deleted with a right click, on all four tracks (actors, shot
 camera, sun, ambiance), with Ctrl+Z to undo. You can also key the whole pose, loop playback and

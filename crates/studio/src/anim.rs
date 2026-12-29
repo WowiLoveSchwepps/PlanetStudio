@@ -231,6 +231,20 @@ impl CamTrack {
             Err(_) => false,
         }
     }
+    /// Vitesse commune à tous les mouvements (lissée ou linéaire), `None` s'ils diffèrent. Les
+    /// paliers (coupes franches) ne comptent pas, ni la dernière clé : aucun mouvement n'en part.
+    pub fn speed(&self) -> Option<Interp> {
+        let moves = &self.keys[..self.keys.len().saturating_sub(1)];
+        let mut it = moves.iter().map(|k| k.interp).filter(|i| *i != Interp::Step);
+        let first = it.next()?;
+        it.all(|i| i == first).then_some(first)
+    }
+
+    /// Donne la même vitesse à toutes les clés, sauf aux paliers.
+    pub fn set_speed(&mut self, interp: Interp) {
+        self.keys.iter_mut().filter(|k| k.interp != Interp::Step).for_each(|k| k.interp = interp);
+    }
+
     /// Vue de la caméra de prise à une image.
     pub fn view_at(&self, frame: f32) -> crate::camera::ViewParams {
         let (eye, target, fov_deg) = self.pose(frame);
@@ -703,6 +717,28 @@ mod tests {
         // le linéaire reste linéaire
         cam.keys.iter_mut().for_each(|k| k.interp = Interp::Linear);
         assert!((x(&cam, 5.0) - 5.0).abs() < 1e-4);
+    }
+
+    /// Deux clés lissées passées en linéaire : même pas à chaque image, dès la première.
+    #[test]
+    fn camera_speed_applies_to_existing_keys() {
+        let key = |frame, x: f32, interp| CamKey { frame, eye: [x, 1.0, 0.0], target: [0.0; 3], fov_deg: 40.0, interp };
+        let mut cam = CamTrack::default();
+        assert_eq!(cam.speed(), None);
+        cam.set_key(key(0, 0.0, Interp::Smooth));
+        cam.set_key(key(282, 28.2, Interp::Smooth));
+        assert_eq!(cam.speed(), Some(Interp::Smooth));
+        cam.set_speed(Interp::Linear);
+        assert_eq!(cam.speed(), Some(Interp::Linear));
+        for f in 0..282 {
+            let x = |f: i32| cam.sample(f as f32).unwrap().0.x;
+            assert!((x(f + 1) - x(f) - 0.1).abs() < 1e-3, "image {f}");
+        }
+        // une coupe franche reste une coupe franche
+        cam.set_key(key(300, 0.0, Interp::Step));
+        cam.set_key(key(400, 5.0, Interp::Smooth));
+        cam.set_speed(Interp::Smooth);
+        assert_eq!(cam.keys.iter().map(|k| k.interp).collect::<Vec<_>>(), [Interp::Smooth, Interp::Smooth, Interp::Step, Interp::Smooth]);
     }
 
     #[test]

@@ -223,7 +223,8 @@ lieu… ») :
 ## Timeline à images clés
 
 **Timeline à images clés** : chaque modification pose une clé à l'image courante. Trois
-interpolations sont proposées (lissée, linéaire, palier). Un clic sur un losange place la tête de
+interpolations sont proposées (lissée, linéaire, palier) pour les nouvelles clés ; « Vitesse », dans
+les outils 🎥 Prise, passe toutes les clés de caméra déjà posées en vitesse douce ou linéaire. Un clic sur un losange place la tête de
 lecture exactement sur sa clé (la clé la plus proche de la souris est prise, et le curseur change
 au survol) ; les clés se déplacent par glisser et se suppriment par clic droit, sur les quatre
 pistes (acteurs, caméra de prise, soleil, ambiance), avec Ctrl+Z pour annuler. On peut aussi
