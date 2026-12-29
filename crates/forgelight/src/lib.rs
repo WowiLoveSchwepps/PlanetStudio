@@ -4,6 +4,7 @@ pub mod adr;
 pub mod dds;
 pub mod decals;
 pub mod dme;
+pub mod dome;
 pub mod fbx;
 pub mod flora;
 pub mod fsb;
@@ -122,6 +123,11 @@ impl GameData {
     /// variantes de faction d'un même modèle (écran `TREquipmentTerminal.dds` d'un terminal
     /// `_TR`, couleur d'un bouclier). Une palette qui ne correspond pas au modèle est ignorée.
     pub fn load_dme_with_palette(&self, name: &str, palette: Option<&str>) -> Result<Model> {
+        self.load_dme_on(name, palette, "")
+    }
+
+    /// Comme [`Self::load_dme_with_palette`], pour la carte `zone` (vide : aucune en particulier).
+    fn load_dme_on(&self, name: &str, palette: Option<&str>, zone: &str) -> Result<Model> {
         let data = self.read(name)?;
         let mut dme = dme::Dme::parse(&data).with_context(|| format!("lecture de {name}"))?;
         let mut palette_warning = None;
@@ -134,6 +140,9 @@ impl GameData {
             if let Err(e) = self.read(pal).and_then(|d| dme.apply_palette(&d, &all, same_layout)) {
                 palette_warning = Some(format!("palette {pal} ignorée : {e:#}"));
             }
+        }
+        if dome::is_biolab_dome(name) && !zone.eq_ignore_ascii_case("Esamir") {
+            dome::remove_snow(&mut dme);
         }
         let mut model = Model::from_dme(name, &dme, &self.materials)?;
         model.warnings.extend(palette_warning);
@@ -169,17 +178,23 @@ impl GameData {
 
     /// Charge un acteur (.adr) ou directement un modèle (.dme).
     pub fn load_model(&self, name: &str) -> Result<Model> {
+        self.load_model_on(name, "")
+    }
+
+    /// Comme [`Self::load_model`], tel qu'il est sur la carte `zone` : le dôme des Biolabs n'est
+    /// enneigé que sur Esamir (voir [`dome`]).
+    pub fn load_model_on(&self, name: &str, zone: &str) -> Result<Model> {
         if name.to_ascii_lowercase().ends_with(".adr") {
             let adr = adr::Adr::parse(&self.read(name)?)?;
             let base = adr.base_model.clone().with_context(|| format!("{name} : pas de modèle de base"))?;
-            let mut model = self.load_dme_with_palette(&base, adr.palette.as_deref())?;
+            let mut model = self.load_dme_on(&base, adr.palette.as_deref(), zone)?;
             model.name = name.to_string();
             model.equip_slot = adr.equip_slot;
             model.covered_slots = adr.covered_slots;
             model.effects = adr.effects;
             Ok(model)
         } else {
-            self.load_dme(name)
+            self.load_dme_on(name, None, zone)
         }
     }
 

@@ -453,7 +453,7 @@ pub fn load(
     let loaded: Vec<(String, Result<Model>)> = actors
         .par_iter()
         .map(|a| {
-            let r = map.load_model(a);
+            let r = map.load_model_on(a, &settings.zone);
             progress.fetch_add(1, Ordering::Relaxed);
             ((*a).clone(), r)
         })
@@ -1448,7 +1448,8 @@ pub fn upload(renderer: &mut crate::render::Renderer, data: &DecorData) {
         renderer.upload_texture(t, img);
     }
     for (a, m) in &data.models {
-        if !renderer.has_model(a) {
+        // (le dôme des Biolabs change d'une carte à l'autre sous le même nom)
+        if !renderer.has_model(a) || forgelight::dome::is_biolab_dome(a) {
             renderer.upload_model(a, m);
         }
     }

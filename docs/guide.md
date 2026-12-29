@@ -487,7 +487,8 @@ game's maps:
   purple and turquoise), marbled and embossed, rippling with the timeline (the game shader's
   high-quality version). Auraxium weapons (`Weapon_*_Auraxium`), with their own settings, and
   the vehicles' Auraxium trims (`*_Attachment_LitTrim*_Auraxium`: Prowler, Sunderer, Galaxy,
-  quad…) get the same metal. The ribs of the Biolab domes are gold.
+  quad…) get the same metal. The ribs of the Biolab domes are gold
+  on Esamir; elsewhere the dome is plain metal, without snow.
 - **Tank treads** (`TankTread` material: Prowler, Vanguard, Lightning, Colossus): they roll as
   the vehicle moves along its position keys, forward or backward, without slipping on the
   ground; sliding sideways does not turn them.

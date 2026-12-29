@@ -503,7 +503,8 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   NC, violet et turquoise VS), marbrées et en relief, qui ondulent avec la timeline (version
   haute qualité du shader du jeu). Les armes Auraxium (`Weapon_*_Auraxium`), avec leurs propres
   réglages, et les garnitures Auraxium des véhicules (`*_Attachment_LitTrim*_Auraxium` : Prowler,
-  Sunderer, Galaxy, quad…) ont le même métal. Les nervures du dôme des Biolabs sont en or.
+  Sunderer, Galaxy, quad…) ont le même métal. Les nervures du dôme des Biolabs sont en or
+  sur Esamir ; ailleurs, le dôme est en métal et sans neige.
 - **Chenilles des chars** (matériau `TankTread` : Prowler, Vanguard, Lightning, Colossus) :
   elles défilent quand le véhicule se déplace d'une clé de position à l'autre, en marche avant
   comme en marche arrière, sans patiner sur le sol ; un glissement de côté ne les fait pas
