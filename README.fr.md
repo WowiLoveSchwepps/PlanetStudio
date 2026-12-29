@@ -9,7 +9,7 @@ PlanetStudio lit directement les archives du jeu : il n'y a rien à extraire à 
 ![PlanetStudio : une escouade sur Indar, avec le moniteur de la caméra de prise et la timeline](docs/img/fr/overview.webp)
 
 **[Télécharger pour Windows](https://github.com/WowiLoveSchwepps/PlanetStudio/releases)** ·
-[Installer les fichiers du jeu](#installer-planetside-2-version-2019) ·
+[Choisir les fichiers du jeu](#fichiers-du-jeu) ·
 [Guide détaillé](docs/guide.fr.md) · [Discord](https://discord.gg/PmNbcgfnD)
 
 ## Sommaire
@@ -17,7 +17,7 @@ PlanetStudio lit directement les archives du jeu : il n'y a rien à extraire à 
 **Pour commencer**
 
 - [Télécharger et lancer](#télécharger-et-lancer)
-- [Installer PlanetSide 2 (version 2019)](#installer-planetside-2-version-2019)
+- [Fichiers du jeu : jeu actuel ou version 2019](#fichiers-du-jeu)
 - [Mises à jour](#mises-à-jour)
 
 **Ce qu'on peut faire**
@@ -75,8 +75,8 @@ PlanetStudio lit directement les archives du jeu : il n'y a rien à extraire à 
 1. Télécharge `PlanetStudio-windows-x64.zip` depuis les
    [Releases](https://github.com/WowiLoveSchwepps/PlanetStudio/releases).
 2. Décompresse-le où tu veux et lance `planet-studio.exe`.
-3. Choisis le dossier de la version 2019 de PlanetSide 2 avec **Parcourir…** (voir
-   [ci-dessous](#installer-planetside-2-version-2019) pour l'obtenir).
+3. Choisis ton dossier de PlanetSide 2 avec **Parcourir…** : le jeu que tu as déjà suffit (voir
+   [ci-dessous](#fichiers-du-jeu)).
 
 L'interface est en français ou en anglais (menu **🌐 Langue / Language**).
 
@@ -86,11 +86,30 @@ Pour compiler depuis les sources, installe une version stable de Rust, puis :
 cargo run --release -p planet-studio
 ```
 
-## Installer PlanetSide 2 (version 2019)
+<a id="fichiers-du-jeu"></a><a id="installer-planetside-2-version-2019"></a>
 
-PlanetStudio ne fournit aucun fichier du jeu : tu télécharges la version 2019 depuis ton propre compte
-Steam (le jeu est gratuit). Cette copie ne se connecte jamais aux serveurs, et ton installation
-habituelle n'est pas touchée.
+## Fichiers du jeu
+
+PlanetStudio ne fournit aucun fichier du jeu : il lit ceux d'un dossier de PlanetSide 2 présent sur ton
+PC, sans jamais les modifier. Le jeu est gratuit.
+
+### Avec le jeu actuel (rien d'autre à télécharger)
+
+Si PlanetSide 2 est installé, utilise son dossier. Avec Steam, c'est en général
+`Steam\steamapps\common\PlanetSide 2`.
+
+1. Lance PlanetStudio. Sous **Jeu actuel (facultatif)**, clique sur **Parcourir…** et choisis le dossier
+   du jeu.
+2. Sous **Dossier du jeu**, clique sur **Parcourir…** et choisis **le même dossier** : il s'ouvre aussitôt.
+
+Remplis bien les deux champs : sans le premier, certaines cartes n'ont ni le bon ciel ni la bonne lumière.
+La fenêtre parle encore de la version 2019, mais le jeu actuel y marche aussi.
+
+### Avec la version 2019 (facultatif)
+
+Télécharge-la si tu veux les anciennes cartes et les anciens modèles. Tu peux aussi combiner les deux : la
+version 2019 sous **Dossier du jeu**, le jeu actuel sous **Jeu actuel**. Cette copie ne se connecte jamais
+aux serveurs, et ton installation habituelle n'est pas touchée.
 
 1. Ajoute PlanetSide 2 à ta bibliothèque Steam, sans forcément l'installer.
 2. Ouvre la console Steam : tape `steam://open/console` dans la barre d'adresse de ton navigateur, ou
@@ -102,7 +121,7 @@ habituelle n'est pas touchée.
 4. Steam indique à la fin le dossier où il a enregistré les fichiers (dans
    `Steam\steamapps\content\app_218230\depot_218231`). Déplace ce dossier où tu veux, par exemple
    `D:\Jeux\PlanetSide 2 (2019)`.
-5. Lance PlanetStudio, clique sur **Parcourir…** et choisis ce dossier.
+5. Lance PlanetStudio, clique sur **Parcourir…** sous **Dossier du jeu** et choisis ce dossier.
 
 ## Mises à jour
 

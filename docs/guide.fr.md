@@ -802,11 +802,11 @@ et `quickload`.
 
 ## Premier lancement et mises à jour
 
-Au premier lancement, PlanetStudio demande le dossier de la version 2019 de PlanetSide 2 (bouton
-**Parcourir…**). Il ne cherche jamais le jeu tout seul sur le disque. Le chemin est retenu dans
+Au premier lancement, PlanetStudio demande un dossier de PlanetSide 2 (bouton **Parcourir…**) : le jeu
+actuel ou la version 2019 (voir [Fichiers du jeu](../README.fr.md#fichiers-du-jeu)). Il ne cherche jamais le jeu tout seul sur le disque. Le chemin est retenu dans
 `%APPDATA%/PlanetStudio/config.json` et se change dans **Fichier > Changer de dossier de jeu…**.
-Si le PlanetSide 2 actuel est aussi installé, son dossier peut être indiqué dans la même fenêtre
-(**Jeu actuel**, facultatif) : les cartes sont alors celles d'aujourd'hui, avec leurs bâtiments, leur
+Pour utiliser le jeu actuel seul, indique son dossier dans les deux champs de la fenêtre. Pour le combiner
+avec la version 2019, indique-le seulement sous **Jeu actuel** : les cartes sont alors celles d'aujourd'hui, avec leurs bâtiments, leur
 terrain et leurs textures. Les personnages et les animations restent ceux de 2019. Le studio lit ce dossier sans rien y écrire.
 PlanetStudio indexe ensuite les noms de fichiers une seule fois (environ 158 000 noms pour 170 000
 fichiers), puis les garde en cache dans `%APPDATA%/PlanetStudio`, dans les fichiers `namelist*.txt`.
