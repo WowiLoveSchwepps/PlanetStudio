@@ -43,6 +43,7 @@ mod particles;
 mod skins;
 mod sound;
 mod sky;
+mod taskbar;
 mod travel;
 mod velocity;
 mod video;

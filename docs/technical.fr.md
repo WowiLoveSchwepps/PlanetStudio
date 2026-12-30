@@ -168,6 +168,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
                     envoie projet, décor et réglages en une ligne JSON sur stdin, puis `stop` au besoin ;
                     l'avancement revient sur stdout en lignes `@export {json}`. Un second `stop`, ou stdin
                     fermé, abandonne aussi un encodage en 2 passes
+  taskbar.rs        avancement de l'export sur l'icône de la barre des tâches de Windows (`ITaskbarList3`)
   quality.rs        qualité graphique : réglages, préréglages, application au rendu
   post.rs           post-traitement : occlusion ambiante, bloom, assemblage final
   app.rs            interface, gizmos, timeline

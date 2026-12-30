@@ -8,6 +8,7 @@ use crate::export::{self, ImageFormat, VideoFormat};
 use crate::ffmpeg::{self, Backend, Ffmpeg};
 use crate::post::PostFx;
 use crate::render::Lines;
+use crate::taskbar::{Bar, Taskbar};
 use crate::video::{Codec, FrameRate, RateMode, Speed};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::Vec3;
@@ -276,6 +277,10 @@ pub(super) struct ExportState {
     /// exports demandés, dans l'ordre, et celui qui tourne dans son processus
     queue: Vec<QueueItem>,
     run: Option<Run>,
+    /// avancement sur l'icône de la barre des tâches
+    pub taskbar: Taskbar,
+    /// un export a échoué sans que l'application soit revenue au premier plan depuis
+    unseen_error: bool,
     message: String,
     error: bool,
     drag: Option<Drag>,
@@ -371,6 +376,16 @@ struct Track {
     pass1_secs: Option<f32>,
 }
 
+impl Track {
+    /// Part faite de l'export entier (0 à 1) ; `None` : le projet se charge encore.
+    fn part(&self) -> Option<f32> {
+        self.started?;
+        let part = self.done as f32 / self.count.max(1) as f32;
+        // les 2 passes suivent le rendu : trois étapes de même poids
+        Some(if self.two_pass { (self.stage.saturating_sub(1) as f32 + part) / 3.0 } else { part })
+    }
+}
+
 /// Export en cours, dans son processus.
 struct Run {
     worker: Worker,
@@ -401,6 +416,14 @@ impl ExportState {
     /// Export en cours (ou qui vient de finir).
     fn current(&self) -> Option<&QueueItem> {
         self.queue.iter().find(|q| q.status == QueueStatus::Running)
+    }
+
+    /// Ce que montre l'icône de la barre des tâches.
+    fn taskbar_state(&self) -> Bar {
+        let Some(q) = self.current() else {
+            return if self.unseen_error { Bar::Failed } else { Bar::Hidden };
+        };
+        q.track.part().map_or(Bar::Busy, Bar::Running)
     }
 
     /// Lance la recherche de ffmpeg si besoin et en relève le résultat.
@@ -1749,13 +1772,9 @@ impl StudioApp {
     pub(super) fn export_status_ui(&mut self, ui: &mut egui::Ui) {
         let Some(q) = self.export.current() else { return };
         let t = &q.track;
-        let mut text = if t.started.is_none() {
-            trf!("🎬 {} : chargement…", "🎬 {}: loading…", q.file)
-        } else {
-            // les 2 passes suivent le rendu : trois étapes de même poids
-            let part = t.done as f32 / t.count.max(1) as f32;
-            let part = if t.two_pass { (t.stage.saturating_sub(1) as f32 + part) / 3.0 } else { part };
-            format!("🎬 {} : {:.0} %", q.file, part * 100.0)
+        let mut text = match t.part() {
+            None => trf!("🎬 {} : chargement…", "🎬 {}: loading…", q.file),
+            Some(part) => format!("🎬 {} : {:.0} %", q.file, part * 100.0),
         };
         if let Eta::Total(rest) = self.eta(t) {
             text += &trf!(" · fin dans {}", " · done in {}", fmt_dur(rest));
@@ -2058,6 +2077,11 @@ impl StudioApp {
             // le décompte avance entre deux nouvelles
             ctx.request_repaint_after(Duration::from_millis(500));
         }
+        if ctx.input(|i| i.viewport().focused == Some(true)) {
+            self.export.unseen_error = false;
+        }
+        let bar = self.export.taskbar_state();
+        self.export.taskbar.show(bar);
     }
 
     fn export_launch(&mut self, i: usize, ctx: &egui::Context) {
@@ -2084,6 +2108,7 @@ impl StudioApp {
             Err(e) => {
                 self.export.message = trf!("Erreur : {e:#}", "Error: {e:#}");
                 self.export.error = true;
+                self.export.unseen_error = true;
                 self.status = self.export.message.clone();
                 q.status = QueueStatus::Failed(format!("{e:#}"));
             }
@@ -2145,6 +2170,7 @@ impl StudioApp {
         let secs = fmt_dur(t.launched.elapsed().as_secs_f32());
         self.export.error = matches!(result, QueueStatus::Failed(_));
         self.export.close_failed |= self.export.error;
+        self.export.unseen_error |= self.export.error;
         self.export.message = match result {
             QueueStatus::Done(path) => {
                 if t.two_pass && t.stage == 3 {
@@ -2349,5 +2375,40 @@ mod tests {
         }
         assert!(last < 1.5, "{last}");
         assert_eq!(time_left(0.5, 0.0, 3, 286), None);
+    }
+
+    /// Rendu puis 2 passes : l'avancement va de 0 à 1 sans reculer d'une étape à l'autre.
+    #[test]
+    fn progress_never_goes_back() {
+        let mut t = Track {
+            format: VideoFormat::H264,
+            count: 40,
+            two_pass: true,
+            speed_key: String::new(),
+            pixels: 1.0,
+            launched: Instant::now(),
+            started: None,
+            rendered: 0,
+            done: 0,
+            stage: 0,
+            stage_at: None,
+            done_at: None,
+            pass1_secs: None,
+        };
+        assert_eq!(t.part(), None, "projet en cours de chargement");
+        t.started = Some(t.launched);
+        assert_eq!(t.part(), Some(0.0));
+        let mut last = 0.0;
+        for stage in 1..=3 {
+            for done in 0..=t.count {
+                (t.stage, t.done) = (stage, done);
+                let part = t.part().unwrap();
+                assert!(part >= last - 1e-6, "étape {stage}, image {done} : {part} après {last}");
+                last = part;
+            }
+        }
+        assert!((last - 1.0).abs() < 1e-6, "{last}");
+        (t.two_pass, t.stage, t.done) = (false, 0, 10);
+        assert_eq!(t.part(), Some(0.25));
     }
 }

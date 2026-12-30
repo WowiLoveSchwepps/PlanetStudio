@@ -474,7 +474,9 @@ to the next.
 - **Working during an export**: a video export runs in the background, in a second windowless
   PlanetStudio. It keeps the project, the scenery and the settings as they were when you clicked
   Export: you can go on editing, or open another project, without changing the video. The status
-  bar shows the progress; click it to open the window and stop the export. The view is less smooth
+  bar shows the progress; click it to open the window and stop the export. The app's icon in the
+  Windows taskbar shows it too, even with the window minimized; once no export is left, it turns red if
+  one failed, until you come back to PlanetStudio. The view is less smooth
   meanwhile, and the export needs graphics memory for a second copy of the scene. Closing
   PlanetStudio during an export asks first. A stopped export keeps the frames already rendered; in 2-pass
   VBR they still go through both passes, unless you click "Abandon" (no video is written then, nor when

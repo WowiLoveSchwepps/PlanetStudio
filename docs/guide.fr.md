@@ -494,7 +494,9 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
 - **Travailler pendant un export** : une vidéo s'exporte en arrière-plan, dans un second PlanetStudio
   sans fenêtre. Il garde le projet, le décor et les réglages tels qu'ils étaient au clic sur
   Exporter : tu peux continuer à modifier, ou ouvrir un autre projet, sans changer la vidéo. La barre
-  d'état affiche l'avancement ; un clic dessus ouvre la fenêtre, où l'export peut être arrêté. La vue
+  d'état affiche l'avancement ; un clic dessus ouvre la fenêtre, où l'export peut être arrêté. L'icône
+  de l'application, dans la barre des tâches de Windows, l'affiche aussi, même fenêtre réduite ; une fois
+  les exports finis, elle passe au rouge si l'un d'eux a échoué, jusqu'à ton retour dans PlanetStudio. La vue
   est moins fluide pendant ce temps, et l'export demande de la mémoire graphique pour une seconde
   copie de la scène. Fermer PlanetStudio pendant un export demande confirmation. Un export
   arrêté garde les images déjà rendues ; en VBR 2 passes, elles passent encore par les deux passes, sauf si
