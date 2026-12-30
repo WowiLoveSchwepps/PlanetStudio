@@ -185,7 +185,26 @@ impl StudioApp {
                     combo(ui, "shot_height", &mut s.height, &Height::ALL, |h| h.label());
                     ui.end_row();
                     ui.label(if rotates { tr!("Départ", "Start side") } else { tr!("Côté", "Side") });
-                    combo(ui, "shot_side", &mut s.side, &Side::ALL, |c| c.label());
+                    ui.horizontal(|ui| {
+                        let mut side = (!s.side_manual).then_some(s.side);
+                        combo(ui, "shot_side", &mut side, &Side::ALL.map(Some), |c| c.map_or(tr!("Angle réglé", "Custom angle"), Side::label));
+                        if let Some(side) = side {
+                            s.side = side;
+                            s.side_manual = false;
+                        }
+                        // sans bornes : au-delà de 180°, l'angle continue de l'autre côté
+                        let mut deg = s.azimuth();
+                        if ui
+                            .add(crate::calc::drag(&mut deg).speed(0.5).suffix("°").max_decimals(1))
+                            .on_hover_text(tr!(
+                                "Angle de la caméra autour du personnage : 0° de face, 90° à sa gauche, 180° de dos, -90° à sa droite",
+                                "Camera angle around the character: 0° in front, 90° on its left, 180° behind, -90° on its right"
+                            ))
+                            .changed()
+                        {
+                            s.set_azimuth(deg);
+                        }
+                    });
                     ui.end_row();
                     if rotates {
                         ui.label(tr!("Sens", "Direction"));
@@ -440,7 +459,7 @@ impl StudioApp {
                 "Shot camera placed at frame {start}: {}, {}, {} (Ctrl+Z to undo)",
                 s.framing.label(),
                 s.height.label(),
-                s.side.label()
+                s.side_label()
             ),
             Some(mv) => {
                 let play = self.config.keymap.label(crate::keymap::Action::PlayPause);
@@ -489,7 +508,7 @@ fn summary(s: &ShotSettings, who: Option<&str>, start: i32, fps: f32, has_keys: 
             "With OK: the shot camera goes onto {who} ({}, {}, {}) at frame {start}.",
             s.framing.label().to_lowercase(),
             s.height.label().to_lowercase(),
-            s.side.label().to_lowercase()
+            s.side_label().to_lowercase()
         ),
         Some(mv) => {
             let end = start + ((s.secs.max(0.1) * fps.max(1.0)).round() as i32).max(2);

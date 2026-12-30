@@ -190,6 +190,10 @@ pub struct ShotSettings {
     pub framing: Framing,
     pub height: Height,
     pub side: Side,
+    /// angle imposé autour du personnage (sinon : celui de `side`)
+    pub side_manual: bool,
+    /// angle autour du personnage, en degrés, dans le repère de `Side::azimuth`
+    pub side_deg: f32,
     /// sens horaire vu du dessus
     pub clockwise: bool,
     /// durée d'un plan animé, en secondes
@@ -218,6 +222,8 @@ impl Default for ShotSettings {
             framing: Framing::Full,
             height: Height::Eye,
             side: Side::Front,
+            side_manual: false,
+            side_deg: 0.0,
             clockwise: false,
             secs: 8.0,
             ease: true,
@@ -247,6 +253,46 @@ impl ShotSettings {
             self.dist_m.clamp(MIN_DIST, MAX_DIST)
         } else {
             auto_distance(self.framing, subj, fov)
+        }
+    }
+
+    /// Angle autour du personnage, en degrés : imposé, sinon celui du côté choisi.
+    pub fn azimuth(&self) -> f32 {
+        if self.side_manual {
+            self.side_deg
+        } else {
+            self.side.azimuth()
+        }
+    }
+
+    /// Impose l'angle autour du personnage, ramené entre -180° (exclu) et 180°, au dixième.
+    /// L'angle exact d'un côté prédéfini choisit ce côté.
+    pub fn set_azimuth(&mut self, deg: f32) {
+        if !deg.is_finite() {
+            return;
+        }
+        let turn = (deg + 180.0).rem_euclid(360.0) - 180.0;
+        let deg = (turn * 10.0).round() / 10.0;
+        let deg = if deg <= -180.0 { 180.0 } else { deg };
+        match Side::ALL.into_iter().find(|c| c.azimuth() == deg) {
+            Some(side) => {
+                self.side = side;
+                self.side_manual = false;
+            }
+            None => {
+                self.side_deg = deg;
+                self.side_manual = true;
+            }
+        }
+    }
+
+    /// Nom du côté choisi, ou l'angle imposé.
+    pub fn side_label(&self) -> String {
+        if self.side_manual {
+            let deg = self.side_deg.to_string().replace('.', tr!(",", "."));
+            trf!("Angle de {deg}°", "{deg}° angle")
+        } else {
+            self.side.label().to_string()
         }
     }
 }
@@ -340,7 +386,7 @@ pub fn subject(scene: &Scene, id: u64) -> Option<Subject> {
 pub fn pose(mv: Option<Move>, s: &ShotSettings, subj: &Subject, facing: f32, u: f32, fov: f32) -> ViewParams {
     let dir = if s.clockwise { -1.0 } else { 1.0 };
     let sweep = mv.map_or(0.0, Move::sweep);
-    let azimuth = facing + (s.side.azimuth() + dir * sweep * u).to_radians();
+    let azimuth = facing + (s.azimuth() + dir * sweep * u).to_radians();
     let base = s.height.elevation();
     let lerp = |a: f32, b: f32| a + (b - a) * u;
     let elevation = match mv {
@@ -503,6 +549,44 @@ mod tests {
         // un personnage tourné : le cadrage tourne avec lui
         let v = pose(None, &ShotSettings::default(), &soldier(), 90f32.to_radians(), 0.0, 40.0);
         assert!(v.eye.x > 2.0 && (v.eye.z + 2.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn manual_side_angle() {
+        let aim = Vec3::new(1.0, 1.9 * 0.52, -2.0);
+        let mut s = ShotSettings::default();
+        // l'angle réglé place la caméra, quelle que soit l'orientation du personnage
+        s.set_azimuth(135.0);
+        assert!(s.side_manual);
+        assert!((azimuth(pose(None, &s, &soldier(), 0.0, 0.0, 40.0).eye, aim) - 135.0).abs() < 1e-2);
+        assert!((azimuth(pose(None, &s, &soldier(), 30f32.to_radians(), 0.0, 40.0).eye, aim) - 165.0).abs() < 1e-2);
+        // un tour part de cet angle
+        let keys = plan(Move::Orbit360, &s, 0, 30.0, 40.0, |_| soldier());
+        assert!((azimuth(Vec3::from(keys[0].eye), aim) - 135.0).abs() < 1e-2);
+        // au-delà d'un demi-tour, l'angle repasse de l'autre côté
+        for (typed, kept) in [(200.0, -160.0), (-190.0, 170.0), (725.0, 5.0), (22.54, 22.5), (179.96, 180.0), (-179.96, 180.0)] {
+            s.set_azimuth(typed);
+            assert!((s.azimuth() - kept).abs() < 1e-3, "{typed} : {}", s.azimuth());
+        }
+        // l'angle d'un côté prédéfini choisit ce côté
+        for side in Side::ALL {
+            s.set_azimuth(12.0);
+            s.set_azimuth(side.azimuth() + 360.0);
+            assert_eq!((s.side, s.side_manual), (side, false));
+        }
+        // une valeur démesurée ne casse pas la caméra
+        s.set_azimuth(f32::INFINITY);
+        s.set_azimuth(f32::MAX);
+        assert!(s.azimuth().is_finite());
+    }
+
+    /// Une configuration d'avant l'angle libre garde son côté.
+    #[test]
+    fn old_settings_keep_their_side() {
+        let mut old = serde_json::to_value(ShotSettings { side: Side::Back, ..Default::default() }).unwrap();
+        old.as_object_mut().unwrap().retain(|k, _| !k.starts_with("side_"));
+        let s: ShotSettings = serde_json::from_value(old).unwrap();
+        assert_eq!((s.side, s.azimuth()), (Side::Back, 180.0));
     }
 
     #[test]

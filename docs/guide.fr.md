@@ -405,7 +405,9 @@ trois étapes pour créer un mouvement de caméra tout prêt autour d'un personn
    large), champ de
    vision (celui de la caméra de prise, ou réglé pour le plan), distance (automatique : celle
    qui donne le cadrage avec ce champ de vision ; ou réglée en mètres), hauteur
-   (contre-plongée, à hauteur, plongée, vue du dessus), côté de départ, sens, durée, vitesse
+   (contre-plongée, à hauteur, plongée, vue du dessus), côté ou côté de départ (dans la liste, ou
+   en degrés juste à côté : 0° de face, 90° à la gauche du personnage, 180° de dos, -90° à sa
+   droite ; au-delà de 180°, l'angle continue de l'autre côté), sens, durée, vitesse
    douce ou constante (un tour à 360° à vitesse constante boucle sans à-coup), suivi du
    personnage s'il bouge, effacement des anciennes clés de caméra (sinon le mouvement est
    inséré à l'image de début, avec une coupe franche avant et après), image de début (celle de

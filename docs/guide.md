@@ -388,7 +388,9 @@ three-step window to create a ready-made camera move around a character.
 3. *Settings* (saved): framing (close-up on the face, close-up on the feet, medium shot, full
    shot, wide shot), field of view (the shot camera's, or set for the shot), distance (automatic:
    the one that gives the framing with that field of view; or set in meters), height (low angle,
-   eye level, high angle, top view), starting side, direction, duration, smooth or constant speed
+   eye level, high angle, top view), side or starting side (from the list, or in degrees next to
+   it: 0° in front, 90° on the character's left, 180° behind, -90° on its right; beyond 180° the
+   angle carries on from the other side), direction, duration, smooth or constant speed
    (a 360° orbit at constant speed loops without a jolt), following the character if it moves,
    erasing the old camera keys (otherwise the move is inserted at the start frame, with a hard
    cut before and after), start frame (the playhead's frame when the window opens, editable).
