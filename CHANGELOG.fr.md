@@ -7,7 +7,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 À la publication, « Non publié » devient le numéro de version (`## 0.12.0`), ici comme dans
 `CHANGELOG.md`.
 
-## Non publié
+## 0.12.0
 
 ### Nouveautés
 

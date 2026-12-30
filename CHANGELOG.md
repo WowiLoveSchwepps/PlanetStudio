@@ -7,7 +7,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 [CHANGELOG.fr.md](CHANGELOG.fr.md). When publishing, rename that heading to the version number
 (`## 0.12.0`) in both files.
 
-## Unreleased
+## 0.12.0
 
 ### Features
 
