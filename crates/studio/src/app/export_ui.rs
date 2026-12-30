@@ -275,6 +275,8 @@ pub(super) struct ExportState {
     exporter: Option<Exporter>,
     /// image rendue en attente d'une place dans la file du fil d'écriture
     pending: Option<Vec<u8>>,
+    /// image lancée sur la carte graphique, reprise une fois la suivante lancée
+    rendering: Option<crate::render::ImageJob>,
     started: Option<Instant>,
     /// prochaine image à rendre (indice dans l'export)
     current: Option<usize>,
@@ -2333,6 +2335,7 @@ impl StudioApp {
         self.export.current = None;
         self.export.size = None;
         self.export.pending = None;
+        self.export.rendering = None;
         self.renderer.release_export_target();
         if let Some(mut ex) = self.export.exporter.take() {
             // le fil termine ce qu'il a reçu : vidéo partielle, ou images déjà écrites
@@ -2414,22 +2417,28 @@ impl StudioApp {
         self.motion_start(&mut items, f, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
         let lines = if self.export.grid { self.ground_grid() } else { Lines::default() };
         let s = self.export.supersample.max(1);
-        let rgba = self.renderer.render_image(view.view_proj(w as f32 / h as f32), view.eye, &items, &lines, w, h, s);
-        drop(items);
+        // l'image précédente n'est reprise qu'une fois celle-ci lancée : la carte graphique ne l'attend pas
+        let job = self.renderer.start_image(view.view_proj(aspect), view.eye, &items, &lines, w, h, s);
+        let last = k + 1 >= self.export.count;
+        let mut done: Vec<Vec<u8>> = self.export.rendering.replace(job).map(|j| self.renderer.finish_image(j)).into_iter().collect();
+        if last {
+            done.extend(self.export.rendering.take().map(|j| self.renderer.finish_image(j)));
+        }
         // l'aperçu montre l'image rendue (quelques fois par seconde)
-        if self.export.open && self.export.preview.at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+        let show = self.export.open && self.export.preview.at.is_none_or(|t| t.elapsed() > Duration::from_millis(250));
+        if let Some(rgba) = done.last().filter(|_| show) {
             let (pw, ph) = self.export.preview.want;
-            let (small, sw, sh) = shrink(&rgba, w, h, pw.max(64), ph.max(64));
+            let (small, sw, sh) = shrink(rgba, w, h, pw.max(64), ph.max(64));
             self.set_preview(ctx, &small, sw, sh);
             self.export.preview.key = None;
         }
-        self.export.pending = Some(rgba);
-        if k + 1 >= self.export.count {
+        if last {
             self.export.current = None;
             self.export.size = None;
             self.renderer.release_export_target();
-            // envoyer la dernière image puis fermer l'entrée
-            if let (Some(ex), Some(img)) = (&self.export.exporter, self.export.pending.take()) {
+            // envoyer les dernières images puis fermer l'entrée
+            for img in done {
+                let Some(ex) = &self.export.exporter else { break };
                 if let Err(e) = ex.push_blocking(img) {
                     self.fail_export(e);
                     return;
@@ -2440,6 +2449,7 @@ impl StudioApp {
             }
             self.export.message = if self.export.two_pass { tr!("Encodage en deux passes…", "Two-pass encoding…").into() } else { tr!("Finalisation…", "Finishing…").into() };
         } else {
+            self.export.pending = done.pop();
             self.export.current = Some(k + 1);
         }
         self.scene.evaluate(self.frame);
@@ -2457,6 +2467,7 @@ impl StudioApp {
         self.export.current = None;
         self.export.size = None;
         self.export.pending = None;
+        self.export.rendering = None;
         self.renderer.release_export_target();
     }
 

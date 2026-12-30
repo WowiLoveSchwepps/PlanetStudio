@@ -14,6 +14,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Updates: a window shows the new features and bug fixes before you choose to update
 - Camera: switch all the keys already set between eased and linear speed
 - Export: HEVC (H.265) video, with NVIDIA, AMD, Intel or CPU encoding through ffmpeg: smaller files than H.264, up to 8K
+- Export: videos and photos render much faster, often 2 to 6 times, with the same look
 - Export: a window asks before replacing a video that already exists
 - Export: the time left counts down during the export
 - Biolabs: right-click one to bring back its Auraximas decoration
