@@ -20,6 +20,7 @@ use crate::clips::{BakeOptions, BlendMode, BlendOptions, BodyPart, DecodedClip};
 use crate::camo::{self, TextureChoice};
 use crate::decal;
 use crate::skins::{self, SkinChoice};
+use crate::taskbar::Taskbar;
 use crate::anim::{AmbKey, AmbState, LightKey, SunKey, SunState};
 use crate::quality::{ParticleQuality, Preset, Quality as RenderQuality, ShadowQuality, TerrainQuality, TextureQuality};
 use crate::keymap::{Action, Keymap};
@@ -881,6 +882,7 @@ impl StudioApp {
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         let rs = cc.wgpu_render_state.clone().expect("le moteur wgpu est requis");
         let mut app = Self::build(rs, cc.egui_ctx.clone(), Config::load());
+        app.export.taskbar = Taskbar::new(cc);
 
         let mut visuals = egui::Visuals::dark();
         visuals.selection.bg_fill = Color32::from_rgb(200, 120, 30);

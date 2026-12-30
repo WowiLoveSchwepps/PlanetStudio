@@ -13,6 +13,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 
 - Export: videos now export in the background; keep editing or open another project meanwhile, the video keeps what you exported
 - Export: the queue can mix projects and maps, and takes new videos while one is exporting
+- Export: the progress also shows on the app's icon in the Windows taskbar, even with the window minimized; once the exports are over, it turns red if one failed while you were away
 - Impacts: right-clicking a surface now shows its material (metal, rock, dirt, snow…) and offers the marks the game leaves on it, in every size
 - Impacts: "Again" adapts to the surface: a bullet hole in metal becomes one in rock on a rock, at the closest size
 

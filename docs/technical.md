@@ -178,6 +178,7 @@ crates/studio       the editor (eframe/egui + wgpu)
                     project, scenery and settings as one JSON line on stdin, then `stop` if needed;
                     progress comes back on stdout as `@export {json}` lines. A second `stop`, or a closed
                     stdin, also abandons a 2-pass encode
+  taskbar.rs        export progress on the app's icon in the Windows taskbar (`ITaskbarList3`)
   quality.rs        graphics quality: settings, presets, applying them to rendering
   post.rs           post-processing: ambient occlusion, bloom, final composite
   app.rs            interface, gizmos, timeline
