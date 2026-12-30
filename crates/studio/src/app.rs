@@ -547,6 +547,8 @@ pub struct StudioApp {
     /// rien n'a pu changer depuis la dernière image : on réutilise le rendu 3D précédent
     /// (évite de redessiner la scène à chaque déplacement de la fenêtre)
     skip_3d: bool,
+    /// un export était en cours à la mise à jour précédente
+    was_exporting: bool,
     /// tailles (pixels) de la vue et du moniteur lors du dernier rendu 3D
     last_render_size: Option<((u32, u32), Option<(u32, u32)>)>,
     key_drag: Option<(i32, i32)>,
@@ -938,6 +940,7 @@ impl StudioApp {
             idle_prev: false,
             force_render: true,
             skip_3d: false,
+            was_exporting: false,
             last_render_size: None,
             key_drag: None,
             sun_drag: None,
@@ -4062,7 +4065,7 @@ impl StudioApp {
                 )).clicked() {
                     self.take_photo();
                 }
-                if ui.button(tr!("🎬 Exporter", "🎬 Export")).on_hover_text(tr!("Fenêtre d'export : vidéo H.264 / AV1, GIF animé, images", "Export window: H.264 / AV1 video, animated GIF, images")).clicked() {
+                if ui.button(tr!("🎬 Exporter", "🎬 Export")).on_hover_text(tr!("Fenêtre d'export : vidéo H.264 / HEVC / AV1, GIF animé, images", "Export window: H.264 / HEVC / AV1 video, animated GIF, images")).clicked() {
                     self.open_export(ExportTab::Video);
                 }
                 ui.separator();
@@ -7047,14 +7050,17 @@ impl eframe::App for StudioApp {
         let idle = ctx.input(|i| {
             i.events.is_empty() && i.pointer.delta() == egui::Vec2::ZERO && i.raw_scroll_delta == egui::Vec2::ZERO
         });
+        // Un export passe la vue à sa qualité : elle est redessinée à son début et à sa fin. Entre les
+        // deux, la timeline ne bouge pas et la vue non plus : la carte graphique reste à l'export.
+        let exporting = self.export.busy();
+        self.force_render |= std::mem::replace(&mut self.was_exporting, exporting) != exporting;
         self.skip_3d = idle
             && self.idle_prev
             && !self.force_render
             && !self.playing
             && self.preview.is_none()
             && !self.loader.is_busy()
-            && self.drag.is_none()
-            && !self.export.busy();
+            && self.drag.is_none();
         self.idle_prev = idle;
         self.force_render = false;
 
@@ -7107,7 +7113,7 @@ impl eframe::App for StudioApp {
                         self.take_photo();
                         ui.close_menu();
                     }
-                    if ui.button(tr!("🎬 Exporter une vidéo… (H.264, AV1, GIF, images)", "🎬 Export a video… (H.264, AV1, GIF, images)")).clicked() {
+                    if ui.button(tr!("🎬 Exporter une vidéo… (H.264, HEVC, AV1, GIF, images)", "🎬 Export a video… (H.264, HEVC, AV1, GIF, images)")).clicked() {
                         self.open_export(ExportTab::Video);
                         ui.close_menu();
                     }

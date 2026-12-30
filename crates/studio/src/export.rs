@@ -1,4 +1,4 @@
-//! Écriture des exports dans un fil séparé : vidéo MP4 (H.264 ou AV1, 1 ou 2 passes),
+//! Écriture des exports dans un fil séparé : vidéo MP4 (H.264, HEVC ou AV1, 1 ou 2 passes),
 //! GIF animé, séquence d'images, et images fixes (PNG, JPEG, TIFF, BMP, TGA, WebP).
 //!
 //! L'interface envoie des images RGBA (sRGB) par un canal borné et reste réactive.
@@ -95,16 +95,18 @@ pub fn write_image(path: &Path, w: u32, h: u32, rgba: &[u8], format: ImageFormat
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum VideoFormat {
     H264,
+    Hevc,
     Av1,
     Gif,
     Sequence,
 }
 
 impl VideoFormat {
-    pub const ALL: [VideoFormat; 4] = [VideoFormat::H264, VideoFormat::Av1, VideoFormat::Gif, VideoFormat::Sequence];
+    pub const ALL: [VideoFormat; 5] = [VideoFormat::H264, VideoFormat::Hevc, VideoFormat::Av1, VideoFormat::Gif, VideoFormat::Sequence];
     pub fn label(self) -> &'static str {
         match self {
             VideoFormat::H264 => "H.264 (MP4)",
+            VideoFormat::Hevc => "HEVC / H.265 (MP4)",
             VideoFormat::Av1 => "AV1 (MP4)",
             VideoFormat::Gif => tr!("GIF animé", "Animated GIF"),
             VideoFormat::Sequence => tr!("Séquence d'images", "Image sequence"),
@@ -113,6 +115,7 @@ impl VideoFormat {
     pub fn hint(self) -> &'static str {
         match self {
             VideoFormat::H264 => tr!("Le plus compatible : tous les lecteurs, téléphones, réseaux sociaux, logiciels de montage. Jusqu'à 4K.", "The most compatible: every player, phone, social network and editing software. Up to 4K."),
+            VideoFormat::Hevc => tr!("Environ 20 % plus léger que H.264 à qualité égale, jusqu'à 8K, et plus rapide à encoder en 4K sur une carte NVIDIA récente. Lu par VLC, les téléphones, les appareils Apple et les logiciels de montage ; Windows peut demander l'extension vidéo HEVC, et certains navigateurs ne le lisent pas. Encodé par ffmpeg.", "About 20% smaller than H.264 at equal quality, up to 8K, and faster to encode in 4K on a recent NVIDIA card. Plays in VLC, phones, Apple devices and editing software; Windows may ask for the HEVC video extension, and some browsers can't play it. Encoded by ffmpeg."),
             VideoFormat::Av1 => tr!("Fichiers plus légers à qualité égale, jusqu'à 8K. Lu par Windows 11, VLC, les navigateurs, Premiere et Kdenlive ; encodage plus lent.", "Smaller files at equal quality, up to 8K. Plays in Windows 11, VLC, browsers, Premiere and Kdenlive; slower to encode."),
             VideoFormat::Gif => tr!("Animation sans son, 256 couleurs par image : courtes boucles pour le web et les messageries. Préférez une petite taille.", "Silent animation, 256 colors per frame: short loops for the web and chat apps. Prefer a small size."),
             VideoFormat::Sequence => tr!("Une image par fichier, sans perte : pour le compositing ou un montage en dehors du studio.", "One image per file, lossless: for compositing or editing outside the studio."),
@@ -121,13 +124,14 @@ impl VideoFormat {
     pub fn codec(self) -> Option<Codec> {
         match self {
             VideoFormat::H264 => Some(Codec::H264),
+            VideoFormat::Hevc => Some(Codec::Hevc),
             VideoFormat::Av1 => Some(Codec::Av1),
             _ => None,
         }
     }
     pub fn ext(self) -> &'static str {
         match self {
-            VideoFormat::H264 | VideoFormat::Av1 => "mp4",
+            VideoFormat::H264 | VideoFormat::Hevc | VideoFormat::Av1 => "mp4",
             VideoFormat::Gif => "gif",
             VideoFormat::Sequence => "",
         }
@@ -171,6 +175,11 @@ pub struct Progress {
     pub note: Mutex<Option<String>>,
 }
 
+/// Le HEVC n'a pas d'encodeur intégré.
+pub fn needs_ffmpeg() -> &'static str {
+    tr!("Le HEVC a besoin de ffmpeg.", "HEVC needs ffmpeg.")
+}
+
 /// Fil d'écriture d'un export.
 pub struct Exporter {
     tx: Option<SyncSender<Vec<u8>>>,
@@ -183,6 +192,9 @@ impl Exporter {
     pub fn start(job: Job, track: Option<Soundtrack>) -> Result<Self> {
         if let Job::Video { params, .. } | Job::Ffmpeg { params, .. } = &job {
             params.check()?;
+        }
+        if matches!(&job, Job::Video { params, .. } if !params.codec.builtin()) {
+            bail!(needs_ffmpeg());
         }
         let (tx, rx) = sync_channel::<Vec<u8>>(3);
         let progress = Arc::new(Progress::default());
@@ -248,6 +260,7 @@ fn run(job: Job, track: Option<Soundtrack>, rx: Receiver<Vec<u8>>, progress: &Pr
                 let (w, h) = (params.width, params.height);
                 let mut next = || -> Result<Option<Yuv>> { Ok(rx.recv().ok().map(|rgba| video::rgba_to_yuv(&rgba, w, h))) };
                 match params.codec {
+                    Codec::Hevc => bail!(needs_ffmpeg()),
                     Codec::Av1 => video::encode_av1(&params, Av1Pass::Single, &mut next, &progress.done)?.0,
                     Codec::H264 => {
                         let mbps = params.target_bps;
@@ -359,6 +372,7 @@ fn run(job: Job, track: Option<Soundtrack>, rx: Receiver<Vec<u8>>, progress: &Pr
 fn two_pass(path: &Path, p: &VideoParams, rx: Receiver<Vec<u8>>, progress: &Progress) -> Result<video::Encoded> {
     let staged = Staged::receive(path, p, rx, progress)?;
     match p.codec {
+        Codec::Hevc => bail!(needs_ffmpeg()),
         Codec::Av1 => {
             begin(progress, 2);
             let (_, data) = video::encode_av1(p, Av1Pass::First, &mut *staged.frames()?, &progress.done)?;
@@ -604,6 +618,30 @@ mod tests {
         }
     }
 
+    /// Le MP4 contient cette étiquette de codec.
+    fn has_tag(path: &Path, tag: &[u8; 4]) -> bool {
+        std::fs::read(path).unwrap().windows(4).any(|w| w == tag)
+    }
+
+    /// Sans ffmpeg, un export HEVC est refusé avant de commencer.
+    #[test]
+    fn hevc_needs_ffmpeg() {
+        let params = VideoParams {
+            codec: Codec::Hevc,
+            width: 320,
+            height: 180,
+            rate: FrameRate::new(30, 1),
+            mode: RateMode::Vbr1,
+            target_bps: 800_000,
+            max_bps: 1_200_000,
+            crf: 22,
+            speed: Speed::Fast,
+        };
+        let path = out_dir().join("hevc_sans_ffmpeg.mp4");
+        assert!(Exporter::start(Job::Video { path: path.clone(), params }, None).is_err());
+        assert!(!path.exists());
+    }
+
     /// Chaque encodeur ffmpeg qui marche sur cette machine, dans chaque mode de débit
     /// (ignoré sans ffmpeg).
     #[test]
@@ -614,7 +652,7 @@ mod tests {
         };
         let (w, h, n) = (640u32, 360u32, 60usize);
         let imgs = frames(w, h, n);
-        for codec in [Codec::H264, Codec::Av1] {
+        for codec in Codec::ALL {
             for backend in ffmpeg::Backend::FFMPEG {
                 if !ff.has(codec, backend) {
                     println!("{codec:?} {backend:?} : indisponible");
@@ -642,6 +680,7 @@ mod tests {
                     let kbps = size as f64 * 8.0 / (n as f64 / params.rate.fps()) / 1000.0;
                     println!("{codec:?} {backend:?} {mode:?} : {kbps:.0} kbit/s");
                     assert!(size > 1000);
+                    assert!(codec != Codec::Hevc || has_tag(&p, b"hvc1"));
                     assert!(!p.with_extension("2passes.tmp").exists());
                     assert!(ffmpeg::pass_log_files(&p.with_extension("2passes")).iter().all(|f| !f.exists()));
                 }
@@ -689,17 +728,21 @@ mod tests {
         // 48 images, et 5 seulement : un export arrêté avant le bruit
         for n in [48usize, 5] {
             let imgs = frames(w, h, n);
-            for codec in [Codec::H264, Codec::Av1] {
-                let path = out_dir().join(format!("son_{codec:?}_{n}.mp4"));
-                let p = run_with(Job::Video { path, params: params(codec) }, Some(track()), &imgs);
-                if n == 48 && !p.with_extension("wav").exists() {
-                    read(&p, n);
+            for codec in Codec::ALL {
+                if codec.builtin() {
+                    let path = out_dir().join(format!("son_{codec:?}_{n}.mp4"));
+                    let p = run_with(Job::Video { path, params: params(codec) }, Some(track()), &imgs);
+                    if n == 48 && !p.with_extension("wav").exists() {
+                        read(&p, n);
+                    }
                 }
                 if let Some(ff) = &ff {
                     let path = out_dir().join(format!("son_ff_{codec:?}_{n}.mp4"));
                     let job = Job::Ffmpeg { path, params: params(codec), exe: ff.exe.clone(), backend: ffmpeg::Backend::Cpu };
                     let p = run_with(job, Some(track()), &imgs);
                     assert!(!p.with_extension("image.mp4").exists() && !p.with_extension("son.wav").exists());
+                    // l'étiquette survit à l'ajout du son
+                    assert!(codec != Codec::Hevc || has_tag(&p, b"hvc1"));
                     if n == 48 {
                         read(&p, n);
                     }

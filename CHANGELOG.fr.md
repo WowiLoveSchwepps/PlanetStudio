@@ -13,6 +13,8 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 
 - Mises à jour : une fenêtre présente les nouveautés et les corrections avant de te laisser choisir
 - Caméra : le réglage « Vitesse » passe toutes les clés déjà posées en vitesse douce ou linéaire
+- Export : vidéo HEVC (H.265), encodée par ffmpeg sur carte NVIDIA, AMD, Intel ou sur le processeur : fichiers plus légers qu'en H.264, jusqu'en 8K
+- Export : le rendu des vidéos et des photos est bien plus rapide, souvent de 2 à 6 fois, avec le même aspect
 - Export : une fenêtre prévient avant de remplacer une vidéo qui existe déjà
 - Export : le temps restant diminue pendant l'export
 - Biolabs : un clic droit sur l'un d'eux remet sa décoration d'Auraximas

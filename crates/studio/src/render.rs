@@ -784,7 +784,8 @@ struct VIn {
 };
 
 struct VOut {
-    @builtin(position) clip: vec4<f32>,
+    // (`invariant` : la scène repasse exactement sur la profondeur préalable)
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) uv: vec2<f32>,
     @location(2) wpos: vec3<f32>,
@@ -1513,6 +1514,28 @@ fn sample_pos(n: u32, j: u32) -> vec2<f32> {
     return (vec2<f32>((p >> vec2<u32>(j * 4u)) & vec2<u32>(15u)) - 8.0) / 16.0;
 }
 
+// Le matériau peut être découpé par son alpha ; faux dans le pipeline des surfaces pleines, dont le
+// shader compilé ne contient alors plus aucune découpe.
+override CUTS: bool = true;
+
+// Échantillons du pixel que garde la découpe par l'alpha d'un feuillage, avec `n_s` échantillons MSAA :
+// ceux où l'alpha atteint `lim`. `duv_k` : biais de mip compris dans `uvx` et `uvy` ; `back_blur` :
+// flou d'une feuille vue de dos.
+fn cut_samples(uv: vec2<f32>, uvx: vec2<f32>, uvy: vec2<f32>, duv_k: f32, back_blur: f32, n_s: u32, lim: f32) -> u32 {
+    let k = exp2(back_blur) / sqrt(g.flags.w);
+    var m = 0u;
+    for (var j = 0u; j < n_s; j++) {
+        let o = sample_pos(n_s, j);
+        let a = textureSampleGrad(t_diffuse, s_main, uv + (uvx * o.x + uvy * o.y) / duv_k, uvx * k, uvy * k).a;
+        m |= select(0u, 1u << j, a >= lim);
+    }
+    return m;
+}
+// seuil de la découpe : 0,5 comme le jeu ; pour la flore du sol, il monte de 0,5 à 1 entre 45 et 60 m
+fn cut_limit(wpos: vec3<f32>, flora: bool) -> f32 {
+    return 0.5 + select(0.0, 0.95 * 0.5 * clamp(flora_distance(wpos) * 4.0 - 3.0, 0.0, 1.0), flora);
+}
+
 fn shade(i: VOut) -> vec4<f32> {
     var v = normalize(g.cam_pos.xyz - i.wpos);
     // biais de mip (négatif : textures plus nettes, pour les images suréchantillonnées)
@@ -1521,7 +1544,7 @@ fn shade(i: VOut) -> vec4<f32> {
     // centre hors du plan. Lue là, la texture (répétée) rend la feuille du bord opposé : des
     // pointillés dans le ciel autour des arbres. On la lit donc au « centroïde », mais au niveau de
     // mip calculé avec `uv`, dont les écarts d'un pixel à l'autre restent réguliers.
-    let cut = abs(mat.flags.z) > 0.5;
+    let cut = CUTS && abs(mat.flags.z) > 0.5;
     let uv = select(i.uv, i.uvc, cut);
     let duv_k = exp2(bias);
     let uvx = dpdx(i.uv) * duv_k;
@@ -2320,17 +2343,12 @@ fn shade(i: VOut) -> vec4<f32> {
     // coverage » donnait à deux feuilles superposées les mêmes échantillons : le ciel perçait
     // entre elles, et les couronnes se dégarnissaient.)
     if (cut) {
-        // flore du sol : seuil qui monte de 0,5 à 1 entre 45 et 60 m, comme le jeu
-        let lim = 0.5 + select(0.0, 0.95 * 0.5 * clamp(flora_distance(i.wpos) * 4.0 - 3.0, 0.0, 1.0), flora);
+        // (un peu sous le seuil de la profondeur préalable, qui a déjà découpé la feuille : les
+        // arrondis ne peuvent pas laisser de trou)
+        let lim = cut_limit(i.wpos, flora) - 0.0001;
         let n_s = u32(g.flags.w);
         if (n_s > 1u) {
-            let k = exp2(back_blur) / sqrt(g.flags.w);
-            var m = 0u;
-            for (var j = 0u; j < n_s; j++) {
-                let o = sample_pos(n_s, j);
-                let a = textureSampleGrad(t_diffuse, s_main, i.uv + (uvx * o.x + uvy * o.y) / duv_k, uvx * k, uvy * k).a;
-                m |= select(0u, 1u << j, a >= lim);
-            }
+            let m = cut_samples(i.uv, uvx, uvy, duv_k, back_blur, n_s, lim);
             if (m == 0u) { discard; }
             shade_mask = m;
         } else if (dif.a < lim) {
@@ -2349,12 +2367,40 @@ fn fs_swamp_depth(i: VOut) {
     if (g.cam_pos.y <= i.wpos.y) { discard; }
 }
 
+// Profondeur préalable des feuillages : c'est elle qui décide des échantillons couverts.
+@fragment
+fn fs_cut_depth(i: VOut, @builtin(front_facing) front: bool) -> @builtin(sample_mask) u32 {
+    let duv_k = exp2(g.quality.z);
+    let uvx = dpdx(i.uv) * duv_k;
+    let uvy = dpdy(i.uv) * duv_k;
+    let ts = textureSampleGrad(t_spec, s_tex, i.uvc, uvx, uvy);
+    let back_blur = select(0.0, ts.b * mat.eco_size[1].y, front && mat.motion.w > 0.5);
+    let lim = cut_limit(i.wpos, i.tint.x + i.tint.y + i.tint.z > 0.0);
+    let n_s = u32(g.flags.w);
+    if (n_s > 1u) {
+        let m = cut_samples(i.uv, uvx, uvy, duv_k, back_blur, n_s, lim);
+        if (m == 0u) { discard; }
+        return m;
+    }
+    if (textureSampleGrad(t_diffuse, s_main, i.uvc, uvx * exp2(back_blur), uvy * exp2(back_blur)).a < lim) { discard; }
+    return 0xffffffffu;
+}
+
 @fragment
 fn fs_main(i: VOut, @builtin(front_facing) front: bool) -> CutOut {
     // (triangles du jeu dans le sens horaire, celui de Direct3D : l'inverse de la convention de wgpu)
     leaf_back = front;
     let c = shade(i);
     return CutOut(c, vec4<f32>(shade_amb, shade_rough), vec4<f32>(shade_n * 0.5 + 0.5, shade_gloss), shade_mask);
+}
+
+// Surface pleine (`CUTS` = faux) : sans `discard` ni masque d'échantillons, la carte graphique peut
+// tester la profondeur avant de calculer le pixel, et saute ceux que la profondeur préalable cache.
+@fragment
+fn fs_solid(i: VOut, @builtin(front_facing) front: bool) -> MeshOut {
+    leaf_back = front;
+    let c = shade(i);
+    return MeshOut(c, vec4<f32>(shade_amb, shade_rough), vec4<f32>(shade_n * 0.5 + 0.5, shade_gloss));
 }
 
 // Matériau lumineux (`GlowBlend*`, `SimpleEmissive`, écrans holographiques) : sa couleur s'ajoute à ce qui
@@ -2578,7 +2624,8 @@ struct SOut {
 fn vs_sky(@builtin(vertex_index) i: u32) -> SOut {
     let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
     var o: SOut;
-    o.clip = vec4<f32>(p, 0.5, 1.0);
+    // (à la profondeur de l'infini : seulement là où la profondeur préalable est restée vide)
+    o.clip = vec4<f32>(p, 0.0, 1.0);
     o.ndc = p;
     return o;
 }
@@ -3458,6 +3505,9 @@ struct ScenePipelines {
     water_decor: wgpu::RenderPipeline,
     swamp: [wgpu::RenderPipeline; 2],
     swamp_depth: [wgpu::RenderPipeline; 2],
+    first_depth: [wgpu::RenderPipeline; 4],
+    /// surfaces pleines (`fs_solid`) : acteurs, décor
+    solid: [wgpu::RenderPipeline; 2],
     line_depth: wgpu::RenderPipeline,
     line_overlay: wgpu::RenderPipeline,
     ground: wgpu::RenderPipeline,
@@ -3634,8 +3684,11 @@ impl Lines {
 
 struct GpuMesh {
     vbuf: wgpu::Buffer,
+    /// triangles à l'envers pour l'opaque (voir [`draw_order`])
     ibuf: wgpu::Buffer,
     index_count: u32,
+    /// où commencent, dans `ibuf`, ceux que la passe des vitesses dessine
+    vel_first: u32,
     /// textures (noms en minuscules) : couleur, relief, spéculaire
     diffuse: Option<String>,
     normal: Option<String>,
@@ -3797,6 +3850,11 @@ struct GpuDecor {
     bind: wgpu::BindGroup,
     buf: wgpu::Buffer,
     _uniform: wgpu::Buffer,
+    /// les seules instances que la vue courante peut montrer (voir [`Self::cull`])
+    seen_bind: wgpu::BindGroup,
+    seen_buf: wgpu::Buffer,
+    /// boîte de chaque instance, dans l'ordre de `mats`
+    boxes: Vec<crate::cull::Bounds>,
     batches: Vec<DecorBatch>,
     /// boîte englobante des instances (monde)
     bounds: (Vec3, Vec3),
@@ -3812,6 +3870,38 @@ struct DecorBatch {
     count: u32,
     /// la plage projette une ombre
     shadow: bool,
+    /// la part visible du lot, dans `GpuDecor::seen_buf` : instances à l'envers, pour l'opaque
+    seen: std::ops::Range<u32>,
+    /// les mêmes dans leur ordre, pour les surfaces mélangées ; vide si le modèle n'en a pas
+    seen_blend: std::ops::Range<u32>,
+    /// le modèle a de l'eau, un champ de force ou un matériau lumineux (ou n'est pas encore chargé)
+    blend: bool,
+}
+
+impl GpuDecor {
+    /// Ne garde pour cette vue que les instances qu'elle peut montrer. `wind` : force du vent.
+    fn cull(&mut self, queue: &wgpu::Queue, view_proj: &Mat4, eye: Vec3, wind: f32) {
+        let keep = crate::cull::View::new(view_proj, eye, wind, self.lift).select(&self.boxes);
+        let mut seen: Vec<[[f32; 4]; 4]> = Vec::new();
+        for b in &mut self.batches {
+            let start = seen.len();
+            for k in (b.first as usize..(b.first + b.count) as usize).rev().filter(|&k| keep[k]) {
+                let mut m = self.mats[k];
+                m[3][1] += self.lift;
+                seen.push(m);
+            }
+            let end = seen.len();
+            b.seen = start as u32..end as u32;
+            if b.blend {
+                seen.extend_from_within(start..end);
+                seen[end..].reverse();
+            }
+            b.seen_blend = end as u32..seen.len() as u32;
+        }
+        if !seen.is_empty() {
+            queue.write_buffer(&self.seen_buf, 0, bytemuck::cast_slice(&seen));
+        }
+    }
 }
 
 /// Une instance du décor à dessiner.
@@ -3883,6 +3973,11 @@ impl GpuMesh {
     /// matériau lumineux.
     fn translucent(&self) -> bool {
         self.ff.is_some() || self.self_lit > 0.0
+    }
+
+    /// Découpé par l'alpha de sa couleur (comme `mat.flags.z` du shader).
+    fn cut(&self) -> bool {
+        self.alpha_test || self.two_sided || self.leaf
     }
 
     fn material_key(&self, camo: Option<&str>, decal: Option<&str>) -> String {
@@ -4245,6 +4340,21 @@ fn wind_vertices(m: &forgelight::Mesh) -> std::borrow::Cow<'_, [forgelight::Vert
     std::borrow::Cow::Owned(v)
 }
 
+/// Triangles d'un maillage dans l'ordre où la carte graphique les reçoit : à l'envers pour l'opaque. La scène
+/// passe sur une profondeur déjà écrite, où la dernière surface dessinée l'emporte à égalité ; tout
+/// dessiner à l'envers (voir [`Renderer::render`]) laisse gagner la première, celle du dessus dans les
+/// fichiers du jeu. Les surfaces mélangées à ce qu'elles couvrent gardent leur ordre.
+///
+/// `twice` : puis les mêmes dans l'ordre du fichier, pour la passe des vitesses d'un modèle à squelette,
+/// qui n'écrit pas la profondeur et garde la dernière surface à la profondeur de la scène.
+fn draw_order(m: &forgelight::Mesh, twice: bool) -> std::borrow::Cow<'_, [u32]> {
+    if is_water(&m.material_definition) || ForceField::of(m).is_some() || self_lit_gain(&m.material_definition) > 0.0 {
+        return std::borrow::Cow::Borrowed(&m.indices);
+    }
+    let file = if twice { &m.indices[..] } else { &[] };
+    m.indices.chunks_exact(3).rev().flatten().chain(file).copied().collect()
+}
+
 fn is_flora_model(m: &forgelight::Mesh) -> bool {
     m.material_definition.to_ascii_lowercase().starts_with("floramodel")
 }
@@ -4316,6 +4426,8 @@ pub struct GpuModel {
     /// positions de repos des os (pour cadrer l'ombre : os courant = skin × repos)
     bind_bones: Vec<Vec3>,
     bounds: (Vec3, Vec3),
+    /// place réelle des sommets dessinés, pour le tri du décor
+    reach: crate::cull::Reach,
 }
 
 struct GpuActor {
@@ -4580,6 +4692,9 @@ pub struct Renderer {
     /// eau des marais (acteurs, décor) : couleur, ambiance et relief, puis profondeur seule
     swamp_pipelines: [wgpu::RenderPipeline; 2],
     swamp_depth_pipelines: [wgpu::RenderPipeline; 2],
+    /// profondeur préalable de la scène : pleins (acteurs, décor), puis découpés par l'alpha
+    first_depth_pipelines: [wgpu::RenderPipeline; 4],
+    solid_pipelines: [wgpu::RenderPipeline; 2],
     /// décor chargé d'une carte (instances regroupées par modèle)
     decor: Option<GpuDecor>,
     /// flore du sol autour de la caméra (même repère que `decor`, remplacée quand la caméra se
@@ -4613,6 +4728,9 @@ pub struct Renderer {
     /// ce que contient la carte des ombres lointaines : le décor est fixe, elle n'est redessinée
     /// que si l'un d'eux change
     far_shadow_drawn: Option<FarShadowKey>,
+    /// pendant [`Self::render_image`] : les cartes d'ombre des personnages et du décor proche sont
+    /// déjà celles de cette image
+    image_shadows: Option<bool>,
     /// numéro du décor posé (change à chaque [`Self::set_decor`])
     decor_serial: u64,
     /// le décor a son terrain : le sol invisible qui reçoit l'ombre n'est plus dessiné
@@ -4652,6 +4770,9 @@ pub struct Renderer {
     pub render_ss: f32,
     /// cible réutilisée par les exports (`render_image`)
     export_target: Option<Target>,
+    /// image entière réduite que lisent les tuiles (voir [`Self::render_image`]), et tampons de relecture
+    export_guide: Option<Target>,
+    export_buffers: Vec<wgpu::Buffer>,
     post: Post,
     /// vitesses des acteurs pour le flou de mouvement
     velocity: crate::velocity::Velocity,
@@ -5064,6 +5185,8 @@ impl Renderer {
             water_decor: water_decor_pipeline,
             swamp: swamp_pipelines,
             swamp_depth: swamp_depth_pipelines,
+            first_depth: first_depth_pipelines,
+            solid: solid_pipelines,
             line_depth: line_depth_pipeline,
             line_overlay: line_overlay_pipeline,
             ground: ground_pipeline,
@@ -5521,6 +5644,8 @@ impl Renderer {
             water_decor_pipeline,
             swamp_pipelines,
             swamp_depth_pipelines,
+            first_depth_pipelines,
+            solid_pipelines,
             decor: None,
             flora: None,
             decor_visible: true,
@@ -5530,6 +5655,7 @@ impl Renderer {
             decor_shadow_range: 60.0,
             decor_shadow_far: DECOR_SHADOW_FAR,
             far_shadow_drawn: None,
+            image_shadows: None,
             decor_serial: 0,
             decor_terrain: false,
             ground_pipeline,
@@ -5550,6 +5676,8 @@ impl Renderer {
             texture_sharpness: 0.5,
             render_ss: 1.0,
             export_target: None,
+            export_guide: None,
+            export_buffers: Vec::new(),
             velocity,
             post,
             post_settings: PostSettings::default(),
@@ -5741,6 +5869,7 @@ impl Renderer {
                     .into(),
             ),
         });
+        let (all_cuts, no_cuts) = (HashMap::new(), HashMap::from([("CUTS".to_string(), 0.0)]));
         // `translucent` (`mk_mesh_with`) : champs de force, mélangés (couleur prémultipliée) sans écrire
         // la profondeur ; `depth_write` : profondeur écrite
         let mk_mesh_to = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, depth_write: bool, targets: &[Option<wgpu::ColorTargetState>]| device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -5759,14 +5888,23 @@ impl Renderer {
             fragment: Some(wgpu::FragmentState {
                 module: shader,
                 entry_point: Some(fs),
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: if fs == "fs_solid" { &no_cuts } else { &all_cuts },
+                    ..Default::default()
+                },
                 targets,
             }),
             primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: depth_write,
-                depth_compare: wgpu::CompareFunction::Greater,
+                depth_compare: match fs {
+                    // l'opaque repasse sur la profondeur préalable. Feuillages : égalité stricte, car
+                    // ce qu'elle a découpé d'une feuille est devant la profondeur gardée là
+                    "fs_main" => wgpu::CompareFunction::Equal,
+                    "fs_solid" => wgpu::CompareFunction::GreaterEqual,
+                    _ => wgpu::CompareFunction::Greater,
+                },
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -5776,7 +5914,7 @@ impl Renderer {
             cache: None,
         });
         let mk_mesh_with = |shader: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, entry: &str, fs: &str, translucent: bool| {
-            mk_mesh_to(shader, layout, entry, fs, !translucent, &Self::mesh_targets(translucent, fs != "fs_self_lit"))
+            mk_mesh_to(shader, layout, entry, fs, false, &Self::mesh_targets(translucent, fs != "fs_self_lit"))
         };
         let mk_mesh = |entry: &str, fs: &str, translucent: bool| mk_mesh_with(shader, &mesh_layout, entry, fs, translucent);
         let field_mesh = mk_mesh_with(&field_shader, &field_pl, "vs_main", "fs_field", true);
@@ -5794,6 +5932,36 @@ impl Renderer {
         let swamp_depth = ["vs_main", "vs_static"].map(|vs| mk_mesh_to(shader, &mesh_layout, vs, "fs_swamp_depth", true, &[]));
         let mesh_pipeline = mk_mesh("vs_main", "fs_main", false);
         let decor_pipeline = mk_mesh("vs_static", "fs_main", false);
+        let solid = ["vs_main", "vs_static"].map(|vs| mk_mesh(vs, "fs_solid", false));
+        // profondeur préalable : pleins (acteurs, décor), puis découpés
+        let first_depth = [("vs_main", None), ("vs_static", None), ("vs_main", Some("fs_cut_depth")), ("vs_static", Some("fs_cut_depth"))].map(|(vs, fs)| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("profondeur préalable"),
+                layout: Some(&mesh_layout),
+                vertex: wgpu::VertexState {
+                    module: shader,
+                    entry_point: Some(vs),
+                    compilation_options: Default::default(),
+                    buffers: &[wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<forgelight::Vertex>() as u64,
+                        step_mode: wgpu::VertexStepMode::Vertex,
+                        attributes: &mesh_attrs,
+                    }],
+                },
+                fragment: fs.map(|f| wgpu::FragmentState { module: shader, entry_point: Some(f), compilation_options: Default::default(), targets: &[] }),
+                primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::Greater,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState { count: samples, ..Default::default() },
+                multiview: None,
+                cache: None,
+            })
+        });
         let ff_mesh = mk_mesh("vs_main", "fs_self_lit", true);
         let ff_decor = mk_mesh("vs_static", "fs_self_lit", true);
 
@@ -5863,10 +6031,10 @@ impl Renderer {
             cache: None,
         });
 
-        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, water_mesh, water_decor, swamp, swamp_depth, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
+        ScenePipelines { mesh: mesh_pipeline, decor: decor_pipeline, ff_mesh, ff_decor, field_mesh, field_decor, field_layout, water_mesh, water_decor, swamp, swamp_depth, first_depth, solid, line_depth: line_depth_pipeline, line_overlay: line_overlay_pipeline, ground: ground_pipeline }
     }
 
-    /// Fond de ciel : sans test ni écriture de profondeur, dessiné avant la scène.
+    /// Fond de ciel, dessiné avant la scène là où la profondeur préalable n'a rien.
     fn sky_pipeline(
         device: &wgpu::Device,
         shader: &wgpu::ShaderModule,
@@ -5892,7 +6060,7 @@ impl Renderer {
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH_FORMAT,
                 depth_write_enabled: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: wgpu::CompareFunction::Equal,
                 stencil: Default::default(),
                 bias: Default::default(),
             }),
@@ -6431,6 +6599,8 @@ impl Renderer {
         self.water_decor_pipeline = p.water_decor;
         self.swamp_pipelines = p.swamp;
         self.swamp_depth_pipelines = p.swamp_depth;
+        self.first_depth_pipelines = p.first_depth;
+        self.solid_pipelines = p.solid;
         self.line_depth_pipeline = p.line_depth;
         self.line_overlay_pipeline = p.line_overlay;
         self.ground_pipeline = p.ground;
@@ -6983,6 +7153,7 @@ impl Renderer {
     }
 
     pub fn upload_model(&mut self, asset: &str, model: &forgelight::Model) {
+        let skinned = !model.skeleton.bones.is_empty();
         let meshes = model
             .meshes
             .iter()
@@ -6993,6 +7164,7 @@ impl Renderer {
                 let glow = m.glow_textures();
                 let tex = [&m.diffuse, &m.normal_map, &m.specular];
                 let [diffuse, normal, specular] = std::array::from_fn(|k| glow[k].or(tex[k].as_ref()).map(|t| t.to_ascii_lowercase()));
+                let order = draw_order(m, skinned);
                 GpuMesh {
                     vbuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("vertices"),
@@ -7001,10 +7173,11 @@ impl Renderer {
                     }),
                     ibuf: self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                         label: Some("indices"),
-                        contents: bytemuck::cast_slice(&m.indices),
+                        contents: bytemuck::cast_slice(&order),
                         usage: wgpu::BufferUsages::INDEX,
                     }),
                     index_count: m.indices.len() as u32,
+                    vel_first: (order.len() - m.indices.len()) as u32,
                     diffuse,
                     normal,
                     specular,
@@ -7089,6 +7262,12 @@ impl Renderer {
                 }
             })
             .collect();
+        let mut reach = crate::cull::Reach::default();
+        for m in model.meshes.iter().filter(|m| !m.indices.is_empty() && !m.vertices.is_empty() && !is_hidden(m)) {
+            // (nappe de brouillard : `fog_lift` du shader)
+            let lift = if ForceField::of(m).is_some_and(|f| f.kind == FieldKind::GroundFog) { 1.0 } else { 0.0 };
+            reach.add(&wind_vertices(m), lift);
+        }
         let bind_bones = model.skeleton.bones.iter().map(|b| b.bind_world.w_axis.truncate()).collect();
         self.models
             .insert(asset.to_string(), GpuModel {
@@ -7096,6 +7275,7 @@ impl Renderer {
                 glow: crate::particles::glow_of(&model.effects),
                 bind_bones,
                 bounds: (model.bounds_min, model.bounds_max),
+                reach,
             });
     }
 
@@ -7367,12 +7547,14 @@ impl Renderer {
         });
         let mut mats: Vec<[[f32; 4]; 4]> = Vec::with_capacity(order.len());
         let mut batches: Vec<DecorBatch> = Vec::new();
+        let mut boxes = Vec::with_capacity(order.len());
         let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
         for &i in &order {
             let it = &instances[i];
             let same = batches.last().is_some_and(|b| b.asset == it.asset && b.shadow == it.cast_shadow);
             if !same {
-                batches.push(DecorBatch { asset: it.asset.clone(), first: mats.len() as u32, count: 0, shadow: it.cast_shadow });
+                let blend = self.models.get(&it.asset).is_none_or(|m| m.meshes.iter().any(|m| m.translucent() || m.water));
+                batches.push(DecorBatch { asset: it.asset.clone(), first: mats.len() as u32, count: 0, shadow: it.cast_shadow, seen: 0..0, seen_blend: 0..0, blend });
             }
             batches.last_mut().unwrap().count += 1;
             let mut m = it.matrix.to_cols_array_2d();
@@ -7383,6 +7565,7 @@ impl Renderer {
                 }
             }
             mats.push(m);
+            boxes.push(crate::cull::Bounds::new(self.models.get(&it.asset).map(|m| &m.reach), &it.matrix, it.tint.is_some()));
             if let Some(m) = self.models.get(&it.asset) {
                 let (blo, bhi) = m.bounds;
                 for k in 0..8 {
@@ -7409,18 +7592,27 @@ impl Renderer {
             contents: bytemuck::bytes_of(&u),
             usage: wgpu::BufferUsages::UNIFORM,
         });
-        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("decor"),
-            layout: &self.actor_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
-            ],
+        let seen_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("decor visible"),
+            size: buf.size() * 2,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         });
+        let bind_of = |buf: &wgpu::Buffer| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("decor"),
+                layout: &self.actor_layout,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: uniform.as_entire_binding() },
+                ],
+            })
+        };
+        let (bind, seen_bind) = (bind_of(&buf), bind_of(&seen_buf));
         if lo.x > hi.x {
             (lo, hi) = (Vec3::ZERO, Vec3::ZERO);
         }
-        Some(GpuDecor { bind, buf, _uniform: uniform, batches, bounds: (lo, hi), mats, lift: 0.0 })
+        Some(GpuDecor { bind, buf, _uniform: uniform, seen_bind, seen_buf, boxes, batches, bounds: (lo, hi), mats, lift: 0.0 })
     }
 
     /// Nappes d'eau du décor dessiné (instances des maillages d'eau), pour les sillages.
@@ -7716,6 +7908,11 @@ impl Renderer {
         }
         let flag = |b: bool| if b { 1.0 } else { 0.0 };
         let (sway, sway2) = self.sway_uniform();
+        if self.decor_visible {
+            for d in [self.decor.as_mut(), self.flora.as_mut(), self.fx_decor.as_mut()].into_iter().flatten() {
+                d.cull(&self.queue, &view_proj, eye, sway[3]);
+            }
+        }
         let [char_shadow, shadow, far_shadow] = if self.shadows { self.fit_shadows(items) } else { [None, None, None] };
         for (i, s) in [&char_shadow, &shadow, &far_shadow].into_iter().enumerate() {
             if let Some(s) = s {
@@ -7995,7 +8192,12 @@ impl Renderer {
                 occlusion_query_set: None,
             })
         }
-        if char_shadow.is_some() {
+        // (toutes les tuiles d'une image ont les mêmes ombres : la première les dessine)
+        let shadows_ready = self.image_shadows == Some(true);
+        if self.image_shadows.is_some() {
+            self.image_shadows = Some(true);
+        }
+        if char_shadow.is_some() && !shadows_ready {
             let mut pass = shadow_pass(&mut enc, &self.shadow_layers[0]);
             pass.set_pipeline(&self.shadow_pipeline);
             pass.set_bind_group(0, &self.shadow_binds[0], &[]);
@@ -8018,7 +8220,7 @@ impl Renderer {
             leaves: self.leaf_binds.len(),
         });
         let far_stale = far_key.is_some() && far_key != self.far_shadow_drawn;
-        for (layer, _) in [(1, shadow.is_some()), (2, far_stale)].into_iter().filter(|l| l.1) {
+        for (layer, _) in [(1, shadow.is_some() && !shadows_ready), (2, far_stale)].into_iter().filter(|l| l.1) {
             let mut pass = shadow_pass(&mut enc, &self.shadow_layers[layer]);
             pass.set_bind_group(0, &self.shadow_binds[layer], &[]);
             if let Some(d) = self.decor.as_ref().filter(|_| self.decor_visible) {
@@ -8048,6 +8250,53 @@ impl Renderer {
         }
         if far_stale {
             self.far_shadow_drawn = far_key;
+        }
+        // Profondeur d'abord : la scène ne calcule ensuite que les surfaces visibles. Chaque pixel coûte cher
+        // (ombres, brume suivie pas à pas jusqu'à l'œil) et le décor se recouvre beaucoup.
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("profondeur préalable"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &target.depth,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            pass.set_bind_group(0, &self.globals_bind, &[]);
+            let [actor, decor, actor_cut, decor_cut] = &self.first_depth_pipelines;
+            for (cut, pipelines) in [(false, [actor, decor]), (true, [actor_cut, decor_cut])] {
+                let drawn = |m: &&GpuMesh| m.cut() == cut && !m.translucent() && !m.water;
+                pass.set_pipeline(pipelines[0]);
+                for it in items {
+                    let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
+                    pass.set_bind_group(1, &ga.bind, &[]);
+                    for m in model.meshes.iter().filter(drawn) {
+                        let Some(mat) = self.materials.get(&m.resolve(it).0) else { continue };
+                        pass.set_bind_group(2, mat, &[]);
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, 0..1);
+                    }
+                }
+                pass.set_pipeline(pipelines[1]);
+                let fx_decor = self.fx_decor.as_ref().filter(|_| self.effects_on);
+                for d in [self.decor.as_ref(), self.flora.as_ref(), fx_decor].into_iter().flatten().filter(|_| self.decor_visible) {
+                    pass.set_bind_group(1, &d.seen_bind, &[]);
+                    for b in d.batches.iter().filter(|b| !b.seen.is_empty()) {
+                        let Some(model) = self.models.get(&b.asset) else { continue };
+                        for m in model.meshes.iter().filter(drawn) {
+                            let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
+                            pass.set_bind_group(2, mat, &[]);
+                            pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                            pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..m.index_count, 0, b.seen.clone());
+                        }
+                    }
+                }
+            }
         }
         {
             let [r, g, b] = self.clear_color;
@@ -8085,7 +8334,7 @@ impl Renderer {
                     // profondeur inversée : 0 au loin (voir `camera::ViewParams::proj`)
                     view: &target.depth,
                     // gardée pour l'occlusion ambiante
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -8117,33 +8366,33 @@ impl Renderer {
                 }
             }
             pass.set_bind_group(0, &self.globals_bind, &[]);
-            pass.set_pipeline(&self.mesh_pipeline);
-            for it in items {
+            // (acteurs dessinés après le décor : tout l'opaque va à l'envers, voir `draw_order`)
+            let fx_decor = self.fx_decor.as_ref().filter(|_| self.effects_on);
+            for d in [fx_decor, self.flora.as_ref(), self.decor.as_ref()].into_iter().flatten().filter(|_| self.decor_visible) {
+                pass.set_bind_group(1, &d.seen_bind, &[]);
+                for b in d.batches.iter().rev().filter(|b| !b.seen.is_empty()) {
+                    let Some(model) = self.models.get(&b.asset) else { continue };
+                    for m in model.meshes.iter().rev().filter(|m| !m.translucent() && !m.water) {
+                        let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
+                        pass.set_pipeline(if m.cut() { &self.decor_pipeline } else { &self.solid_pipelines[1] });
+                        pass.set_bind_group(2, mat, &[]);
+                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
+                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        pass.draw_indexed(0..m.index_count, 0, b.seen.clone());
+                    }
+                }
+            }
+            for it in items.iter().rev() {
                 let (Some(model), Some(ga)) = (self.models.get(&it.asset), self.actors.get(&it.id)) else { continue };
                 pass.set_bind_group(1, &ga.bind, &[]);
-                for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
+                for m in model.meshes.iter().rev().filter(|m| !m.translucent() && !m.water) {
+                    pass.set_pipeline(if m.cut() { &self.mesh_pipeline } else { &self.solid_pipelines[0] });
                     let (key, _, _) = m.resolve(it);
                     let Some(mat) = self.materials.get(&key) else { continue };
                     pass.set_bind_group(2, mat, &[]);
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..m.index_count, 0, 0..1);
-                }
-            }
-            let fx_decor = self.fx_decor.as_ref().filter(|_| self.effects_on);
-            let decors = [self.decor.as_ref(), self.flora.as_ref(), fx_decor];
-            for d in decors.into_iter().flatten().filter(|_| self.decor_visible) {
-                pass.set_pipeline(&self.decor_pipeline);
-                pass.set_bind_group(1, &d.bind, &[]);
-                for b in &d.batches {
-                    let Some(model) = self.models.get(&b.asset) else { continue };
-                    for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
-                        let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
-                        pass.set_bind_group(2, mat, &[]);
-                        pass.set_vertex_buffer(0, m.vbuf.slice(..));
-                        pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
-                    }
                 }
             }
             if char_shadow.is_some() && self.ground_shadow > 0.0 && !(self.decor_terrain && self.decor_active()) {
@@ -8169,15 +8418,15 @@ impl Renderer {
             }
             for d in [self.decor.as_ref(), fx_decor].into_iter().flatten().filter(|_| self.decor_visible) {
                 pass.set_pipeline(&self.ff_decor_pipeline);
-                pass.set_bind_group(1, &d.bind, &[]);
-                for b in &d.batches {
+                pass.set_bind_group(1, &d.seen_bind, &[]);
+                for b in d.batches.iter().filter(|b| !b.seen_blend.is_empty()) {
                     let Some(model) = self.models.get(&b.asset) else { continue };
                     for m in model.meshes.iter().filter(|m| m.translucent() && !m.field()) {
                         let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
                         pass.set_bind_group(2, mat, &[]);
                         pass.set_vertex_buffer(0, m.vbuf.slice(..));
                         pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+                        pass.draw_indexed(0..m.index_count, 0, b.seen_blend.clone());
                     }
                 }
             }
@@ -8290,13 +8539,13 @@ impl Renderer {
                     p.set_pipeline(decor);
                     for (d, b) in batches {
                         let Some(model) = self.models.get(&b.asset) else { continue };
-                        p.set_bind_group(1, &d.bind, &[]);
+                        p.set_bind_group(1, &d.seen_bind, &[]);
                         for m in model.meshes.iter().filter(|m| keep(m)) {
                             let Some(mat) = self.materials.get(&m.material_key(None, None)) else { continue };
                             p.set_bind_group(2, mat, &[]);
                             p.set_vertex_buffer(0, m.vbuf.slice(..));
                             p.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                            p.draw_indexed(0..m.index_count, 0, b.first..b.first + b.count);
+                            p.draw_indexed(0..m.index_count, 0, b.seen_blend.clone());
                         }
                     }
                 };
@@ -8422,7 +8671,7 @@ impl Renderer {
                 for m in model.meshes.iter().filter(|m| !m.translucent() && !m.water) {
                     pass.set_vertex_buffer(0, m.vbuf.slice(..));
                     pass.set_index_buffer(m.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..m.index_count, 0, 0..1);
+                    pass.draw_indexed(m.vel_first..m.vel_first + m.index_count, 0, 0..1);
                 }
             }
         }
@@ -8512,6 +8761,23 @@ impl Renderer {
         height: u32,
         supersample: u32,
     ) -> Vec<u8> {
+        let job = self.start_image(view_proj, eye, items, lines, width, height, supersample);
+        self.finish_image(job)
+    }
+
+    /// [`Self::render_image`] sans attendre les dernières tuiles : une vidéo lance l'image suivante avant
+    /// de reprendre celle-ci avec [`Self::finish_image`], et la carte graphique ne s'arrête pas entre deux.
+    #[allow(clippy::too_many_arguments)]
+    pub fn start_image(
+        &mut self,
+        view_proj: Mat4,
+        eye: Vec3,
+        items: &[DrawItem],
+        lines: &Lines,
+        width: u32,
+        height: u32,
+        supersample: u32,
+    ) -> ImageJob {
         let ss = supersample.clamp(1, 4);
         let (fw, fh) = (width * ss, height * ss);
         let tiled = fw > EXPORT_TILE || fh > EXPORT_TILE;
@@ -8535,6 +8801,7 @@ impl Renderer {
             _ => self.create_target(tw, th),
         };
         let saved = (self.post_settings, self.render_ss);
+        self.image_shadows = Some(false);
         self.render_ss = ss as f32;
         // netteté après réduction (sur le processeur) quand l'image est suréchantillonnée
         self.post_settings.gpu_sharpen = ss == 1;
@@ -8546,7 +8813,11 @@ impl Renderer {
         // reflets d'écran y cherchent tout ce qu'ils montrent, sans quoi chaque tuile aurait les siens.
         let guide = (tiled && (self.post_settings.ao > 0.0 || self.post_settings.ssr > 0.0)).then(|| {
             let k = fw.max(fh).div_ceil(EXPORT_TILE).max(1);
-            let g = self.create_target(fw.div_ceil(k), fh.div_ceil(k));
+            let (gw, gh) = (fw.div_ceil(k), fh.div_ceil(k));
+            let g = match self.export_guide.take() {
+                Some(g) if g.width == gw && g.height == gh && g.samples == self.samples => g,
+                _ => self.create_target(gw, gh),
+            };
             let keep = self.post_settings;
             self.post_settings.ao = 0.0;
             self.post_settings.ssr = 0.0;
@@ -8563,6 +8834,8 @@ impl Renderer {
         let mut target = target;
         target.post.set_ao_guide(&self.device, &self.post, &target.depth, guide.as_ref().map(|g| (&g.depth, &g.post.hdr_view)));
         let mut out = vec![0u8; (width * height * 4) as usize];
+        // la carte graphique dessine les tuiles suivantes pendant que le processeur réduit les premières
+        let mut waiting: std::collections::VecDeque<TileRead> = Default::default();
         // caméra au début de la pose du flou de mouvement, vue de chaque tuile comme l'image
         let prev_vp = self.post_settings.prev_vp;
         for ty in 0..ny {
@@ -8574,78 +8847,84 @@ impl Renderer {
                 let proj = tile_projection(fw as f32, fh as f32, rx, ry, tw as f32, th as f32);
                 self.post_settings.prev_vp = prev_vp.map(|p| proj * p);
                 self.render(Some(&target), proj * view_proj, eye, items, lines);
-                let tile = self.read_target(&target);
-                // cœur de la tuile dans l'image (la dernière rangée et la dernière colonne débordent)
+                if waiting.len() == TILES_IN_FLIGHT {
+                    self.finish_tile(waiting.pop_front(), ss, &mut out, width);
+                }
+                // seul le cœur est relu (la dernière rangée et la dernière colonne débordent de l'image)
                 let (kw, kh) = (cw.min(fw - x0), ch.min(fh - y0));
-                let mut core_px = vec![0u8; (kw * kh * 4) as usize];
-                for y in 0..kh {
-                    let src = (((y + margin) * tw + margin) * 4) as usize;
-                    let dst = (y * kw * 4) as usize;
-                    core_px[dst..dst + (kw * 4) as usize].copy_from_slice(&tile[src..src + (kw * 4) as usize]);
-                }
-                let small = downsample(&core_px, kw, kh, ss);
-                let (ow, oh, ox, oy) = (kw / ss, kh / ss, x0 / ss, y0 / ss);
-                for y in 0..oh {
-                    let src = (y * ow * 4) as usize;
-                    let dst = (((oy + y) * width + ox) * 4) as usize;
-                    out[dst..dst + (ow * 4) as usize].copy_from_slice(&small[src..src + (ow * 4) as usize]);
-                }
+                waiting.push_back(self.read_tile(&target, [margin, margin, kw, kh], [x0 / ss, y0 / ss]));
             }
         }
-        let sharpen = self.post_settings.fx.sharpen;
+        self.image_shadows = None;
+        let sharpen = if ss > 1 { self.post_settings.fx.sharpen } else { 0.0 };
         (self.post_settings, self.render_ss) = saved;
         if guide.is_some() {
             target.post.set_ao_guide(&self.device, &self.post, &target.depth, None);
+            self.export_guide = guide;
         }
         self.export_target = Some(target);
-        if ss > 1 {
-            crate::post::sharpen(&mut out, width, height, sharpen);
+        ImageJob { waiting, out, width, height, ss, sharpen }
+    }
+
+    /// Attend la fin d'une image lancée par [`Self::start_image`].
+    pub fn finish_image(&mut self, mut job: ImageJob) -> Vec<u8> {
+        while !job.waiting.is_empty() {
+            self.finish_tile(job.waiting.pop_front(), job.ss, &mut job.out, job.width);
         }
-        out
+        crate::post::sharpen(&mut job.out, job.width, job.height, job.sharpen);
+        job.out
     }
 
-    /// Libère la cible des exports (après une photo, ou à la fin d'une vidéo).
-    pub fn release_export_target(&mut self) {
-        self.export_target = None;
-    }
-
-    /// Relit une cible en RGBA8 (pour l'export PNG).
-    pub fn read_target(&self, t: &Target) -> Vec<u8> {
-        let row = 4 * t.width;
-        let padded = row.div_ceil(256) * 256;
-        let buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback"),
-            size: (padded * t.height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+    /// Demande la relecture d'une part `[x, y, largeur, hauteur]` d'une cible, sans l'attendre ; `at` : sa
+    /// place dans l'image réduite.
+    fn read_tile(&mut self, t: &Target, [x, y, w, h]: [u32; 4], at: [u32; 2]) -> TileRead {
+        let stride = (4 * w).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+        let size = stride as u64 * h as u64;
+        let buf = match self.export_buffers.iter().position(|b| b.size() >= size) {
+            Some(k) => self.export_buffers.swap_remove(k),
+            None => self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("relecture d'une tuile"),
+                size,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            }),
+        };
         let mut enc = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("readback") });
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: &t.resolve,
                 mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
+                origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
             wgpu::TexelCopyBufferInfo {
                 buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(padded), rows_per_image: Some(t.height) },
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(stride), rows_per_image: Some(h) },
             },
-            wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
         );
-        self.queue.submit(Some(enc.finish()));
-        let slice = buf.slice(..);
-        slice.map_async(wgpu::MapMode::Read, |_| {});
-        self.device.poll(wgpu::Maintain::Wait);
-        let data = slice.get_mapped_range();
-        let mut out = Vec::with_capacity((row * t.height) as usize);
-        for y in 0..t.height {
-            let s = (y * padded) as usize;
-            out.extend_from_slice(&data[s..s + row as usize]);
+        let sent = self.queue.submit(Some(enc.finish()));
+        buf.slice(..size).map_async(wgpu::MapMode::Read, |_| {});
+        TileRead { buf, sent, size, stride, width: w, height: h, at }
+    }
+
+    /// Attend une tuile demandée par [`Self::read_tile`] et la pose, réduite `ss` fois, dans l'image `out`.
+    fn finish_tile(&mut self, tile: Option<TileRead>, ss: u32, out: &mut [u8], out_width: u32) {
+        let Some(t) = tile else { return };
+        self.device.poll(wgpu::Maintain::WaitForSubmissionIndex(t.sent));
+        {
+            let data = t.buf.slice(..t.size).get_mapped_range();
+            downsample_into(&data, t.stride as usize, [t.width, t.height], ss, out, out_width, t.at);
         }
-        drop(data);
-        buf.unmap();
-        out
+        t.buf.unmap();
+        self.export_buffers.push(t.buf);
+    }
+
+    /// Libère la cible des exports (après une photo, ou à la fin d'une vidéo).
+    pub fn release_export_target(&mut self) {
+        self.export_target = None;
+        self.export_guide = None;
+        self.export_buffers.clear();
     }
 }
 
@@ -8656,6 +8935,36 @@ impl Renderer {
 const SUN_RAYS_DENSITY: f32 = 0.0006;
 /// Anisotropie de Henyey-Greenstein des rayons du soleil (0 : même diffusion partout).
 const SUN_RAYS_ANISOTROPY: f32 = 0.7;
+
+/// Tuile d'une image d'export en cours de relecture.
+struct TileRead {
+    buf: wgpu::Buffer,
+    /// à attendre avant de lire le tampon
+    sent: wgpu::SubmissionIndex,
+    size: u64,
+    /// octets par ligne, alignement compris
+    stride: u32,
+    width: u32,
+    height: u32,
+    /// coin dans l'image réduite
+    at: [u32; 2],
+}
+
+/// Image d'export dont les dernières tuiles sont encore sur la carte graphique (voir
+/// [`Renderer::start_image`]).
+pub struct ImageJob {
+    waiting: std::collections::VecDeque<TileRead>,
+    out: Vec<u8>,
+    width: u32,
+    height: u32,
+    ss: u32,
+    /// netteté à appliquer après la réduction
+    sharpen: f32,
+}
+
+/// Tuiles envoyées à la carte graphique sans attendre les précédentes : au-delà, elle a déjà de quoi
+/// s'occuper, et chacune garde jusqu'à 45 Mo en mémoire.
+const TILES_IN_FLIGHT: usize = 3;
 
 /// Côté maximal d'une cible d'export avant de passer aux tuiles (pixels).
 const EXPORT_TILE: u32 = 4096;
@@ -8912,10 +9221,18 @@ mod tests {
 
 /// Réduit une image RGBA8 sRGB d'un facteur entier (moyenne en lumière linéaire), pour le
 /// suréchantillonnage des exports.
-pub fn downsample(rgba: &[u8], width: u32, height: u32, factor: u32) -> Vec<u8> {
-    if factor <= 1 {
-        return rgba.to_vec();
-    }
+#[cfg(test)]
+fn downsample(rgba: &[u8], width: u32, height: u32, factor: u32) -> Vec<u8> {
+    let (ow, oh) = (width / factor, height / factor);
+    let mut out = vec![0u8; (ow * oh * 4) as usize];
+    downsample_into(rgba, width as usize * 4, [width, height], factor, &mut out, ow, [0, 0]);
+    out
+}
+
+/// Réduit une image RGBA8 sRGB d'un facteur entier (moyenne en lumière linéaire) et la pose dans une
+/// autre, large de `out_width` pixels, le coin en `at`. `stride` : octets par ligne de `rgba`.
+fn downsample_into(rgba: &[u8], stride: usize, [w, h]: [u32; 2], factor: u32, out: &mut [u8], out_width: u32, [ox, oy]: [u32; 2]) {
+    use rayon::prelude::*;
     let lut: Vec<f32> = (0..256)
         .map(|i| {
             let c = i as f32 / 255.0;
@@ -8927,30 +9244,33 @@ pub fn downsample(rgba: &[u8], width: u32, height: u32, factor: u32) -> Vec<u8> 
         let s = if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 };
         (s * 255.0).round() as u8
     };
-    let (w, h, f) = (width as usize, height as usize, factor as usize);
-    let (ow, oh) = (w / f, h / f);
+    let f = factor.max(1) as usize;
+    let (ow, oh) = (w as usize / f, h as usize / f);
+    let (row, ox, oy) = (out_width as usize * 4, ox as usize * 4, oy as usize);
     let n = (f * f) as f32;
-    let mut out = vec![0u8; ow * oh * 4];
-    for y in 0..oh {
-        for x in 0..ow {
+    out[oy * row..(oy + oh) * row].par_chunks_mut(row).enumerate().for_each(|(y, line)| {
+        let line = &mut line[ox..ox + ow * 4];
+        if f == 1 {
+            line.copy_from_slice(&rgba[y * stride..y * stride + ow * 4]);
+            return;
+        }
+        for (x, o) in line.chunks_exact_mut(4).enumerate() {
             let mut acc = [0.0f32; 4];
             for sy in 0..f {
-                for sx in 0..f {
-                    let i = ((y * f + sy) * w + x * f + sx) * 4;
+                let i = (y * f + sy) * stride + x * f * 4;
+                for p in rgba[i..i + f * 4].chunks_exact(4) {
                     for k in 0..3 {
-                        acc[k] += lut[rgba[i + k] as usize];
+                        acc[k] += lut[p[k] as usize];
                     }
-                    acc[3] += rgba[i + 3] as f32;
+                    acc[3] += p[3] as f32;
                 }
             }
-            let o = (y * ow + x) * 4;
             for k in 0..3 {
-                out[o + k] = enc(acc[k] / n);
+                o[k] = enc(acc[k] / n);
             }
-            out[o + 3] = (acc[3] / n).round() as u8;
+            o[3] = (acc[3] / n).round() as u8;
         }
-    }
-    out
+    });
 }
 
 /// Texture en niveaux de gris : aucun pixel d'un petit niveau de mip (16 px de côté) n'a de

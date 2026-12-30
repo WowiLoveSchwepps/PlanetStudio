@@ -466,12 +466,13 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   ou personnalisé (proportions verrouillables). Il fixe le cadre de la vue « Prise » et les
   proportions de toutes les images ; vidéos et photos en sont un multiple (×0,5 à ×4, ou une
   largeur libre) : par exemple vidéo ×1 en 1080p et photo ×2 en 4K, avec le même cadrage.
-- **Onglet Vidéo** — formats : H.264 (MP4, jusqu'en 4K), AV1 (MP4, jusqu'en 8K), GIF animé,
+- **Onglet Vidéo** — formats : H.264 (MP4, jusqu'en 4K), HEVC / H.265 (MP4, jusqu'en 8K,
+  avec ffmpeg), AV1 (MP4, jusqu'en 8K), GIF animé,
   séquence d'images (PNG, JPEG, TIFF, WebP, BMP, TGA) ; taille : multiple du format de prise
   (×0,5, ×1, ×1,5, ×2, ×3, ×4) ou largeur libre ; images/s : celle
   du projet ou 10, 12, 15, 23,976, 24, 25, 29,97, 30, 50, 59,94, 60, 119,88, 120 (l'animation est
   rééchantillonnée, sa durée ne change pas) ; débit : CBR, VBR 1 passe, VBR 2 passes, CRF, avec
-  débit cible et débit maximal (H.264) ; plage : timeline entière, entrée / sortie (repères posés
+  débit cible et débit maximal (H.264, HEVC) ; plage : timeline entière, entrée / sortie (repères posés
   sous l'aperçu, glissables, enregistrés dans le projet et visibles sur la timeline) ou
   personnalisée. Si un fichier du même nom existe, une fenêtre propose d'ajouter un numéro, de
   changer de nom ou de l'écraser.
@@ -485,7 +486,8 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
 - En Rust, sans ffmpeg : H.264 par OpenH264 (compilé depuis ses sources, profil High), AV1 par
   rav1e, multiplexage MP4 écrit à la main. Le VBR 2 passes met les images de côté dans un fichier
   temporaire à côté de la vidéo (effacé à la fin) : une passe d'analyse mesure la complexité de
-  chaque seconde, la seconde passe y répartit le débit.
+  chaque seconde, la seconde passe y répartit le débit. Le HEVC n'a pas d'encodeur intégré : il
+  passe toujours par ffmpeg (NVENC, AMF, Quick Sync ou x265).
 
 <a id="materiaux-du-jeu"></a>
 

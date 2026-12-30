@@ -89,6 +89,7 @@ pub(super) struct VideoSettings {
     pub target_mbps: f32,
     pub max_mbps: f32,
     pub crf_h264: u8,
+    pub crf_hevc: u8,
     pub crf_av1: u8,
     pub speed: Speed,
     /// encodeur des vidéos MP4 : intégré, ou ffmpeg (processeur ou carte graphique)
@@ -114,6 +115,7 @@ impl Default for VideoSettings {
             target_mbps: 10.0,
             max_mbps: 15.0,
             crf_h264: Codec::H264.crf_range().2,
+            crf_hevc: Codec::Hevc.crf_range().2,
             crf_av1: Codec::Av1.crf_range().2,
             speed: Speed::Medium,
             encoder: Backend::Builtin,
@@ -132,14 +134,28 @@ impl VideoSettings {
     fn crf(&self, codec: Codec) -> u8 {
         match codec {
             Codec::H264 => self.crf_h264,
+            Codec::Hevc => self.crf_hevc,
             Codec::Av1 => self.crf_av1,
+        }
+    }
+    /// Un codec sans encodeur intégré (HEVC) prend le meilleur encodeur de la machine, dès que
+    /// ffmpeg est trouvé.
+    fn pick_missing_encoder(&mut self, ffmpeg: Option<&Ffmpeg>) {
+        let (Some(codec), Some(f)) = (self.format.codec(), ffmpeg) else { return };
+        if !codec.builtin() && !f.has(codec, self.encoder) {
+            self.encoder = f.best(codec).unwrap_or(self.encoder);
         }
     }
     /// Débits conseillés pour la taille, la fréquence et le codec.
     fn recommend(&mut self, (w, h): (u32, u32), fps: f64) {
         let Some(codec) = self.format.codec() else { return };
         let px = (w * h) as f64 / (1920.0 * 1080.0);
-        let base = if codec == Codec::H264 { 10.0 } else { 6.0 };
+        // HEVC : même qualité que H.264 avec 20 % de débit en moins (mesuré avec NVENC)
+        let base = match codec {
+            Codec::H264 => 10.0,
+            Codec::Hevc => 8.0,
+            Codec::Av1 => 6.0,
+        };
         let t = (base * px.powf(0.8) * (fps / 30.0).powf(0.6) * 2.0).round() / 2.0;
         let t = t.clamp(0.5, codec.max_mbps() as f64) as f32;
         self.target_mbps = t;
@@ -259,6 +275,8 @@ pub(super) struct ExportState {
     exporter: Option<Exporter>,
     /// image rendue en attente d'une place dans la file du fil d'écriture
     pending: Option<Vec<u8>>,
+    /// image lancée sur la carte graphique, reprise une fois la suivante lancée
+    rendering: Option<crate::render::ImageJob>,
     started: Option<Instant>,
     /// prochaine image à rendre (indice dans l'export)
     current: Option<usize>,
@@ -802,11 +820,15 @@ impl StudioApp {
         let mut e = Vec::new();
         if let Some(c) = v.format.codec() {
             if !c.fits(w, h) {
-                e.push(tr!("H.264 s'arrête à 3840 × 2160 (4K) : choisissez AV1 pour une vidéo plus grande.", "H.264 stops at 3840 × 2160 (4K): choose AV1 for a larger video.").into());
+                e.push(format!("{}.", c.too_large()));
             }
-            if v.encoder != Backend::Builtin {
+            if v.encoder != Backend::Builtin || !c.builtin() {
                 if self.export.ffmpeg_searching() {
                     e.push(tr!("Recherche de ffmpeg en cours…", "Looking for ffmpeg…").into());
+                } else if !c.builtin() && self.export.ffmpeg().is_none() {
+                    e.push(export::needs_ffmpeg().into());
+                } else if !c.builtin() && self.export.ffmpeg().is_some_and(|f| f.best(c).is_none()) {
+                    e.push(tr!("Aucun encodeur HEVC de ffmpeg ne marche sur cette machine.", "None of ffmpeg's HEVC encoders work on this machine.").into());
                 } else if !self.export.ffmpeg().is_some_and(|f| f.has(c, v.encoder)) {
                     e.push(trf!("Encodeur « {} » indisponible sur cette machine.", "Encoder “{}” is not available on this machine.", v.encoder.label(c)));
                 }
@@ -842,7 +864,7 @@ impl StudioApp {
                 // ffmpeg vient d'être installé : la carte graphique d'abord, sinon le processeur
                 let v = &mut self.config.export.video;
                 let codec = v.format.codec().unwrap_or(Codec::H264);
-                if let Some(b) = found.as_ref().and_then(|f| Backend::FFMPEG.into_iter().find(|&b| f.has(codec, b))) {
+                if let Some(b) = found.as_ref().and_then(|f| f.best(codec)) {
                     v.encoder = b;
                 }
                 self.export.pick_encoder = false;
@@ -960,6 +982,7 @@ impl StudioApp {
         let ff = self.export.ffmpeg().cloned();
         let export = &mut self.export;
         let v = &mut self.config.export.video;
+        v.pick_missing_encoder(ff.as_ref());
 
         section(ui, "Format", true, |ui| {
             egui::Grid::new("v_format").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
@@ -1049,13 +1072,16 @@ impl StudioApp {
                     .response
                     .on_hover_text(match c {
                         Codec::H264 => tr!("Effort de compression : « Lente » donne une image un peu meilleure au même débit", "Compression effort: “Slow” gives a slightly better picture at the same bitrate"),
+                        Codec::Hevc => tr!("Effort de compression : « Lente » prend nettement plus de temps, pour un gain à peine visible", "Compression effort: “Slow” takes much longer, for a barely visible gain"),
                         Codec::Av1 => tr!("Effort de compression : l'AV1 « Lente » peut être très long en 4K et 8K", "Compression effort: “Slow” AV1 can take very long in 4K and 8K"),
                     });
                     ui.end_row();
                     ui.label(tr!("Encodeur", "Encoder"));
                     egui::ComboBox::from_id_salt("v_encoder").selected_text(v.encoder.label(c)).width(250.0).show_ui(ui, |ui| {
-                        ui.selectable_value(&mut v.encoder, Backend::Builtin, Backend::Builtin.label(c))
-                            .on_hover_text(Backend::Builtin.hint());
+                        if c.builtin() {
+                            ui.selectable_value(&mut v.encoder, Backend::Builtin, Backend::Builtin.label(c))
+                                .on_hover_text(Backend::Builtin.hint());
+                        }
                         for b in Backend::FFMPEG {
                             let ok = ff.as_ref().is_some_and(|f| f.has(c, b));
                             if ok || v.encoder == b {
@@ -1075,9 +1101,9 @@ impl StudioApp {
                 }
             }
             let size = scaled(cam, v.scale);
-            if v.format.codec() == Some(Codec::H264) && !Codec::H264.fits(size.0, size.1) {
-                ui.colored_label(Color32::from_rgb(240, 110, 90), tr!("H.264 : 3840 × 2160 au maximum.", "H.264: 3840 × 2160 at most."));
-                if ui.button(tr!("Passer en AV1 (jusqu'à 8K)", "Switch to AV1 (up to 8K)")).clicked() {
+            if let Some(c) = v.format.codec().filter(|c| !c.fits(size.0, size.1)) {
+                ui.colored_label(Color32::from_rgb(240, 110, 90), c.too_large());
+                if ui.button(tr!("Passer en AV1", "Switch to AV1")).clicked() {
                     v.format = VideoFormat::Av1;
                     if !Codec::Av1.supports(v.mode) {
                         v.mode = RateMode::Vbr1;
@@ -1149,6 +1175,7 @@ impl StudioApp {
                         ui.label("CRF");
                         let crf = match codec {
                             Codec::H264 => &mut v.crf_h264,
+                            Codec::Hevc => &mut v.crf_hevc,
                             Codec::Av1 => &mut v.crf_av1,
                         };
                         ui.add(egui::Slider::new(crf, lo..=hi)).on_hover_text(tr!("Plus bas = meilleure qualité, fichier plus lourd", "Lower = better quality, larger file"));
@@ -2226,7 +2253,7 @@ impl StudioApp {
         let (a, _) = self.export_range();
         let (mut w, mut h) = self.video_size();
         let job = match v.format {
-            VideoFormat::H264 | VideoFormat::Av1 => {
+            VideoFormat::H264 | VideoFormat::Hevc | VideoFormat::Av1 => {
                 // 4:2:0 : dimensions paires
                 w &= !1;
                 h &= !1;
@@ -2308,6 +2335,7 @@ impl StudioApp {
         self.export.current = None;
         self.export.size = None;
         self.export.pending = None;
+        self.export.rendering = None;
         self.renderer.release_export_target();
         if let Some(mut ex) = self.export.exporter.take() {
             // le fil termine ce qu'il a reçu : vidéo partielle, ou images déjà écrites
@@ -2389,22 +2417,28 @@ impl StudioApp {
         self.motion_start(&mut items, f, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
         let lines = if self.export.grid { self.ground_grid() } else { Lines::default() };
         let s = self.export.supersample.max(1);
-        let rgba = self.renderer.render_image(view.view_proj(w as f32 / h as f32), view.eye, &items, &lines, w, h, s);
-        drop(items);
+        // l'image précédente n'est reprise qu'une fois celle-ci lancée : la carte graphique ne l'attend pas
+        let job = self.renderer.start_image(view.view_proj(aspect), view.eye, &items, &lines, w, h, s);
+        let last = k + 1 >= self.export.count;
+        let mut done: Vec<Vec<u8>> = self.export.rendering.replace(job).map(|j| self.renderer.finish_image(j)).into_iter().collect();
+        if last {
+            done.extend(self.export.rendering.take().map(|j| self.renderer.finish_image(j)));
+        }
         // l'aperçu montre l'image rendue (quelques fois par seconde)
-        if self.export.open && self.export.preview.at.is_none_or(|t| t.elapsed() > Duration::from_millis(250)) {
+        let show = self.export.open && self.export.preview.at.is_none_or(|t| t.elapsed() > Duration::from_millis(250));
+        if let Some(rgba) = done.last().filter(|_| show) {
             let (pw, ph) = self.export.preview.want;
-            let (small, sw, sh) = shrink(&rgba, w, h, pw.max(64), ph.max(64));
+            let (small, sw, sh) = shrink(rgba, w, h, pw.max(64), ph.max(64));
             self.set_preview(ctx, &small, sw, sh);
             self.export.preview.key = None;
         }
-        self.export.pending = Some(rgba);
-        if k + 1 >= self.export.count {
+        if last {
             self.export.current = None;
             self.export.size = None;
             self.renderer.release_export_target();
-            // envoyer la dernière image puis fermer l'entrée
-            if let (Some(ex), Some(img)) = (&self.export.exporter, self.export.pending.take()) {
+            // envoyer les dernières images puis fermer l'entrée
+            for img in done {
+                let Some(ex) = &self.export.exporter else { break };
                 if let Err(e) = ex.push_blocking(img) {
                     self.fail_export(e);
                     return;
@@ -2415,6 +2449,7 @@ impl StudioApp {
             }
             self.export.message = if self.export.two_pass { tr!("Encodage en deux passes…", "Two-pass encoding…").into() } else { tr!("Finalisation…", "Finishing…").into() };
         } else {
+            self.export.pending = done.pop();
             self.export.current = Some(k + 1);
         }
         self.scene.evaluate(self.frame);
@@ -2432,6 +2467,7 @@ impl StudioApp {
         self.export.current = None;
         self.export.size = None;
         self.export.pending = None;
+        self.export.rendering = None;
         self.renderer.release_export_target();
     }
 
