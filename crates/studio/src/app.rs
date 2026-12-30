@@ -9,6 +9,8 @@ mod help_ui;
 mod impacts_ui;
 mod markers;
 mod shots_ui;
+mod speed_graph;
+mod speed_library_ui;
 mod travel_ui;
 mod update_ui;
 
@@ -671,6 +673,8 @@ pub struct StudioApp {
     shots_start: i32,
     /// aperçu du plan de la caméra prédéfinie (fenêtre ouverte), pas encore écrit
     shot_preview: Option<shots_ui::ShotPreview>,
+    /// courbes de vitesse enregistrées, pour la caméra prédéfinie
+    speed_library: speed_library_ui::SpeedLibrary,
     help: help_ui::HelpState,
 
     // animations du jeu
@@ -1030,6 +1034,7 @@ impl StudioApp {
             shots_open: false,
             shots_start: 0,
             shot_preview: None,
+            speed_library: Default::default(),
             help: Default::default(),
             left_tab: LeftTab::Models,
             network: None,
@@ -7026,13 +7031,19 @@ impl eframe::App for StudioApp {
         // les étapes d'annulation retiennent la cadence de leurs clés
         self.scene.timeline.fps = self.fps;
         self.poll_loader();
-        // fichiers .fbx glissés sur la fenêtre : import d'animation
+        // fichiers glissés sur la fenêtre : animations .fbx, courbes de vitesse .pscurve
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         for p in dropped {
             if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("fbx")) {
                 self.import_fbx(p);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::speed_library::EXT)) {
+                self.import_speed_curve(&p);
             } else {
-                self.status = trf!("{} : seuls les .fbx (animations) se déposent ici", "{}: only .fbx files (animations) can be dropped here", p.display());
+                self.status = trf!(
+                    "{} : seuls les .fbx (animations) et les .pscurve (courbes de vitesse) se déposent ici",
+                    "{}: only .fbx (animations) and .pscurve (speed curves) files can be dropped here",
+                    p.display()
+                );
             }
         }
         self.sync_lighting();

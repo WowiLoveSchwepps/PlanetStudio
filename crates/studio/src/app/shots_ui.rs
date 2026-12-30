@@ -2,9 +2,11 @@
 //! travelling, grue) ou un plan fixe, on règle le cadrage, et « OK » écrit les clés sur la
 //! caméra de prise, ciblées sur le personnage sélectionné.
 
+use super::speed_graph::speed_graph;
+use super::speed_library_ui::speed_library_ui;
 use super::StudioApp;
 use crate::anim::CamTrack;
-use crate::shots::{self, Framing, Height, Move, ShotSettings, Side};
+use crate::shots::{self, Framing, Height, Move, ShotSettings, Side, Speed};
 use eframe::egui::{self, Color32, RichText};
 
 const ACCENT: Color32 = Color32::from_rgb(90, 200, 255);
@@ -60,7 +62,7 @@ impl StudioApp {
             }
             return;
         }
-        let before = self.config.shots;
+        let before = self.config.shots.clone();
         let subject = self.shot_subject_id();
         let subject_name = subject.and_then(|id| self.scene.actor(id)).map(|a| a.name.clone());
         let mut start = self.shots_start;
@@ -72,17 +74,22 @@ impl StudioApp {
         let subj = subject.and_then(|id| shots::subject(&self.scene, id));
         let preview_end = self.shot_preview.as_ref().filter(|p| p.track.is_some()).map(|p| p.end);
         let timeline_end = self.end;
+        // tête de lecture dans le plan montré, de 0 (début) à 1 (fin)
+        let now = preview_end.filter(|e| *e > start).map(|e| (self.frame - start as f32) / (e - start) as f32);
         let mut open = true;
         let mut apply = false;
         let mut cancel = false;
         let mut clear = false;
         let mut play = false;
+        let mut import = None;
+        // écran trop bas pour tout montrer : le contenu défile, OK reste accessible
+        let height = ctx.screen_rect().height() - 60.0;
         egui::Window::new(tr!("🎞 Caméra prédéfinie", "🎞 Preset camera"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .default_width(380.0)
-            .show(ctx, |ui| {
+            .show(ctx, |ui| egui::ScrollArea::vertical().max_height(height).min_scrolled_height(height).show(ui, |ui| {
                 let s = &mut self.config.shots;
 
                 // ---- 1. personnage
@@ -231,15 +238,27 @@ impl StudioApp {
                         ui.end_row();
                         ui.label(tr!("Vitesse", "Speed"));
                         ui.horizontal(|ui| {
-                            ui.selectable_value(&mut s.ease, true, tr!("douce", "eased"))
-                                .on_hover_text(tr!("Démarre et s'arrête doucement", "Starts and stops smoothly"));
-                            ui.selectable_value(&mut s.ease, false, tr!("constante", "constant"))
-                                .on_hover_text(tr!("Même vitesse du début à la fin : idéal pour une vidéo qui boucle", "Same speed from start to end: ideal for a looping video"));
+                            for speed in Speed::ALL {
+                                ui.selectable_value(&mut s.speed, speed, speed.label()).on_hover_text(speed.hint());
+                            }
                         });
                         ui.end_row();
                     }
                 });
                 if s.choice.is_some() {
+                    if let Some(curve) = speed_graph(ui, &s.curve(), s.secs, now) {
+                        s.speed = Speed::Custom;
+                        s.speed_curve = curve;
+                    }
+                    ui.label(
+                        RichText::new(tr!(
+                            "Glisser un point · clic : en ajouter un · clic droit : l'enlever",
+                            "Drag a point · click: add one · right click: remove it"
+                        ))
+                        .weak(),
+                    );
+                    import = speed_library_ui(ui, s, &mut self.speed_library, &mut self.status);
+                    ui.add_space(4.0);
                     ui.checkbox(&mut s.follow, tr!("Suivre le personnage s'il bouge (danse, marche)", "Follow the character if it moves (dance, walk)"));
                     ui.checkbox(&mut s.replace, tr!("Effacer les anciennes clés de caméra", "Erase the old camera keys")).on_hover_text(
                         tr!(
@@ -328,7 +347,10 @@ impl StudioApp {
                 {
                     clear = true;
                 }
-            });
+            }));
+        if let Some(file) = import {
+            self.import_speed_curve(&file);
+        }
         if self.config.shots != before {
             self.config.save();
         }
@@ -366,7 +388,7 @@ impl StudioApp {
             }
             return;
         };
-        let s = self.config.shots;
+        let s = self.config.shots.clone();
         let start = self.shots_start;
         let same = self.shot_preview.as_ref().filter(|p| p.settings == s && p.start == start && p.subject == id);
         if let Some(p) = same {
@@ -398,7 +420,7 @@ impl StudioApp {
     /// Piste de la caméra de prise avec le plan (mouvement animé, ou cadrage fixe si `mv` est
     /// `None`) à partir de l'image `start`, et la dernière image du plan. Ne modifie pas le projet.
     fn build_shot(&mut self, id: u64, mv: Option<Move>, start: i32) -> Option<(CamTrack, i32)> {
-        let s: ShotSettings = self.config.shots;
+        let s = self.config.shots.clone();
         self.scene.evaluate(start as f32);
         let Some(first) = shots::subject(&self.scene, id) else {
             self.scene.evaluate(self.frame);
@@ -441,7 +463,7 @@ impl StudioApp {
         }
         self.playing = false;
         self.shot_preview = None;
-        let s: ShotSettings = self.config.shots;
+        let s = self.config.shots.clone();
         let start = self.shots_start;
         self.set_frame(start as f32);
         // la même piste que l'aperçu

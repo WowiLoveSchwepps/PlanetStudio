@@ -41,6 +41,8 @@ mod scene;
 mod shots;
 mod particles;
 mod skins;
+mod speed_curve;
+mod speed_library;
 mod sound;
 mod sky;
 mod taskbar;

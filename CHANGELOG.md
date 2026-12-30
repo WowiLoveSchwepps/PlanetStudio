@@ -15,6 +15,8 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Export: the queue can mix projects and maps, and takes new videos while one is exporting
 - Export: the progress also shows on the app's icon in the Windows taskbar, even with the window minimized; once the exports are over, it turns red if one failed while you were away
 - Preset camera: the side can now be set in degrees, next to the list (front, back, profile…)
+- Preset camera: draw the camera's speed over time on a graph, point by point, or pick the new "bursts" speed
+- Preset camera: save your speed curves under a name and share them as files; open one you received with "Import" or by dropping it on the window
 - Impacts: right-clicking a surface now shows its material (metal, rock, dirt, snow…) and offers the marks the game leaves on it, in every size
 - Impacts: "Again" adapts to the surface: a bullet hole in metal becomes one in rock on a rock, at the closest size
 

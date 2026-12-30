@@ -8,8 +8,9 @@
 use crate::anim::{CamKey, CamTrack, Interp};
 use crate::camera::ViewParams;
 use crate::scene::Scene;
+use crate::speed_curve::SpeedCurve;
 use glam::Vec3;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 /// Mouvement de caméra autour du personnage.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,8 +182,55 @@ impl Side {
     }
 }
 
+/// Vitesse de la caméra au fil du mouvement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Speed {
+    Eased,
+    Constant,
+    Bursts,
+    /// la courbe réglée à la souris, `ShotSettings::speed_curve`
+    Custom,
+}
+
+impl Speed {
+    pub const ALL: [Speed; 4] = [Speed::Eased, Speed::Constant, Speed::Bursts, Speed::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Speed::Eased => tr!("douce", "eased"),
+            Speed::Constant => tr!("constante", "constant"),
+            Speed::Bursts => tr!("par élans", "bursts"),
+            Speed::Custom => tr!("perso", "custom"),
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Speed::Eased => tr!("Démarre et s'arrête doucement", "Starts and stops smoothly"),
+            Speed::Constant => tr!("Même vitesse du début à la fin : idéal pour une vidéo qui boucle", "Same speed from start to end: ideal for a looping video"),
+            Speed::Bursts => tr!("Trois élans de plus en plus faibles, avec un ralenti entre chaque", "Three bursts, each weaker than the last, slowing down in between"),
+            Speed::Custom => tr!("Votre courbe : modifier le graphique d'une autre vitesse la remplace", "Your own curve: editing the graph of another speed replaces it"),
+        }
+    }
+}
+
+/// Lit la vitesse d'un plan, ou l'ancien réglage `ease` (vrai : douce, faux : constante).
+fn speed_or_ease<'de, D: Deserializer<'de>>(d: D) -> Result<Speed, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored {
+        Ease(bool),
+        Speed(Speed),
+    }
+    Ok(match Stored::deserialize(d)? {
+        Stored::Ease(true) => Speed::Eased,
+        Stored::Ease(false) => Speed::Constant,
+        Stored::Speed(s) => s,
+    })
+}
+
 /// Réglages des plans, enregistrés dans la configuration.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ShotSettings {
     /// mouvement choisi (`None` : plan fixe)
@@ -198,8 +246,10 @@ pub struct ShotSettings {
     pub clockwise: bool,
     /// durée d'un plan animé, en secondes
     pub secs: f32,
-    /// départ et arrivée en douceur (sinon vitesse constante, pour une boucle)
-    pub ease: bool,
+    #[serde(alias = "ease", deserialize_with = "speed_or_ease")]
+    pub speed: Speed,
+    /// courbe de `Speed::Custom`
+    pub speed_curve: SpeedCurve,
     /// la caméra suit le personnage s'il se déplace
     pub follow: bool,
     /// remplace toute l'animation de la caméra (sinon : insère le plan à l'image courante,
@@ -226,7 +276,8 @@ impl Default for ShotSettings {
             side_deg: 0.0,
             clockwise: false,
             secs: 8.0,
-            ease: true,
+            speed: Speed::Eased,
+            speed_curve: SpeedCurve::eased(),
             follow: true,
             replace: true,
             dist_manual: false,
@@ -253,6 +304,16 @@ impl ShotSettings {
             self.dist_m.clamp(MIN_DIST, MAX_DIST)
         } else {
             auto_distance(self.framing, subj, fov)
+        }
+    }
+
+    /// Courbe de la vitesse choisie.
+    pub fn curve(&self) -> SpeedCurve {
+        match self.speed {
+            Speed::Eased => SpeedCurve::eased(),
+            Speed::Constant => SpeedCurve::constant(),
+            Speed::Bursts => SpeedCurve::bursts(),
+            Speed::Custom => self.speed_curve.clone(),
         }
     }
 
@@ -380,7 +441,7 @@ pub fn subject(scene: &Scene, id: u64) -> Option<Subject> {
     })
 }
 
-/// Pose de la caméra à l'avancement `u` (0 → 1, déjà adouci) d'un mouvement, ou cadrage
+/// Pose de la caméra à l'avancement `u` (0 → 1, part du trajet déjà faite) d'un mouvement, ou cadrage
 /// fixe (`mv` = `None`). `facing` : orientation du personnage au début du plan (la caméra
 /// tourne dans le monde, pas avec lui). `fov` en degrés.
 pub fn pose(mv: Option<Move>, s: &ShotSettings, subj: &Subject, facing: f32, u: f32, fov: f32) -> ViewParams {
@@ -410,22 +471,37 @@ pub fn pose(mv: Option<Move>, s: &ShotSettings, subj: &Subject, facing: f32, u: 
     ViewParams { eye, target: aim, fov_deg: fov }
 }
 
-/// Avancement adouci : accélère sur le premier quart, vitesse constante, freine sur le
-/// dernier quart (sans à-coup : l'accélération part de zéro).
-fn ease(t: f32) -> f32 {
-    const A: f32 = 0.25;
-    let t = t.clamp(0.0, 1.0);
-    let vmax = 1.0 / (1.0 - A);
-    let ramp = |t: f32| {
-        let x = t / A;
-        vmax * A * (x * x * x - x * x * x * x * 0.5)
-    };
-    if t < A {
-        ramp(t)
-    } else if t > 1.0 - A {
-        1.0 - ramp(1.0 - t)
-    } else {
-        vmax * (A * 0.5 + t - A)
+/// Écart toléré entre la caméra jouée et le trajet voulu : d'une image à la suivante, en fraction
+/// du pas moyen (vitesse), et sur sa position, en fraction du trajet (un tour reste rond).
+const MAX_STEP_DRIFT: f32 = 0.1;
+const MAX_PATH_DRIFT: f32 = 3e-4;
+
+/// Ajoute des clés à `frames` (images de 0 à `n`) là où la spline s'écarterait du trajet voulu.
+/// `travel` : part du trajet faite à chaque image ; `sweep` : rotation totale, en degrés ;
+/// `interp` : mode de la clé d'une image.
+fn refine(frames: &mut Vec<i32>, travel: &[f32], sweep: f32, interp: impl Fn(i32) -> Interp) {
+    // le même mouvement sur dix mètres, en arc ou en ligne droite, joué par la vraie spline
+    const LENGTH: f32 = 10.0;
+    let turn = sweep.to_radians();
+    let path: Vec<Vec3> = travel
+        .iter()
+        .map(|&u| if turn > 0.0 { Vec3::new((turn * u).sin(), 0.0, (turn * u).cos()) * (LENGTH / turn) } else { Vec3::X * (u * LENGTH) })
+        .collect();
+    let max_step = LENGTH / (travel.len() - 1) as f32 * MAX_STEP_DRIFT;
+    loop {
+        let key = |&f: &i32| CamKey { frame: f, eye: path[f as usize].to_array(), target: [0.0; 3], fov_deg: 40.0, interp: interp(f) };
+        let track = CamTrack { keys: frames.iter().map(key).collect(), ..Default::default() };
+        let gap: Vec<Vec3> = path.iter().enumerate().map(|(f, p)| track.pose(f as f32).0 - *p).collect();
+        let drifts = |f: i32| {
+            let (now, next) = (gap[f as usize], gap[f as usize + 1]);
+            next.length() > LENGTH * MAX_PATH_DRIFT || next.distance(now) > max_step
+        };
+        let mids: Vec<i32> = frames.windows(2).filter(|w| w[1] - w[0] > 1 && (w[0]..w[1]).any(drifts)).map(|w| (w[0] + w[1]) / 2).collect();
+        if mids.is_empty() {
+            return;
+        }
+        frames.extend(mids);
+        frames.sort_unstable();
     }
 }
 
@@ -433,35 +509,42 @@ fn ease(t: f32) -> f32 {
 /// personnage à cette image (le même partout si la caméra ne le suit pas).
 pub fn plan(mv: Move, s: &ShotSettings, start: i32, fps: f32, fov: f32, mut subject_at: impl FnMut(i32) -> Subject) -> Vec<CamKey> {
     let n = ((s.secs.max(0.1) * fps.max(1.0)).round() as i32).max(2);
-    let end = start + n;
-    // ≤ 10° de rotation par segment (le cercle reste rond), et des clés assez serrées
+    let curve = s.curve();
+    let travel: Vec<f32> = (0..=n).map(|f| curve.travel(f as f32 / n as f32)).collect();
+    // ≤ 10° de rotation par segment en moyenne (le cercle reste rond), et des clés assez serrées
     // pour suivre un personnage qui bouge
     let by_angle = (mv.sweep() / 10.0).ceil() as i32;
     let by_time = (n as f32 / if s.follow { 6.0 } else { 15.0 }).ceil() as i32;
     let segs = by_angle.max(by_time).max(4).min(n);
-    let mut frames: Vec<i32> = (0..=segs).map(|i| start + (i as f32 * n as f32 / segs as f32).round() as i32).collect();
-    if !s.ease && n >= 4 {
-        // vitesse constante jusqu'aux bords : un segment linéaire d'une image à chaque bout
-        frames.push(start + 1);
-        frames.push(end - 1);
+    let mut frames: Vec<i32> = (0..=segs).map(|i| (i as f32 * n as f32 / segs as f32).round() as i32).collect();
+    // déjà lancée au premier instant, ou encore au dernier : un segment linéaire d'une image à ce
+    // bout, sinon la spline y démarre et s'y arrête en douceur
+    let (moving_in, moving_out) = curve.moving_at_ends();
+    if moving_in {
+        frames.push(1);
+    }
+    if moving_out {
+        frames.push(n - 1);
     }
     frames.sort_unstable();
     frames.dedup();
+    let interp = |f: i32| {
+        if (moving_in && f == 0) || (moving_out && f == n - 1) {
+            Interp::Linear
+        } else {
+            Interp::Smooth
+        }
+    };
+    // « douce » et « constante » varient assez lentement pour s'en passer
+    if matches!(s.speed, Speed::Bursts | Speed::Custom) {
+        refine(&mut frames, &travel, mv.sweep(), interp);
+    }
     let facing = subject_at(start).facing;
     frames
         .into_iter()
         .map(|f| {
-            let t = (f - start) as f32 / n as f32;
-            let u = if s.ease { ease(t) } else { t };
-            let v = pose(Some(mv), s, &subject_at(f), facing, u, fov);
-            let linear = !s.ease && (f == start || f == end - 1);
-            CamKey {
-                frame: f,
-                eye: v.eye.to_array(),
-                target: v.target.to_array(),
-                fov_deg: v.fov_deg,
-                interp: if linear { Interp::Linear } else { Interp::Smooth },
-            }
+            let v = pose(Some(mv), s, &subject_at(start + f), facing, travel[f as usize], fov);
+            CamKey { frame: start + f, eye: v.eye.to_array(), target: v.target.to_array(), fov_deg: v.fov_deg, interp: interp(f) }
         })
         .collect()
 }
@@ -627,7 +710,7 @@ mod tests {
 
     #[test]
     fn orbit_is_a_round_full_turn() {
-        let s = ShotSettings { ease: false, follow: false, ..Default::default() };
+        let s = ShotSettings { speed: Speed::Constant, follow: false, ..Default::default() };
         let subj = soldier();
         let keys = plan(Move::Orbit360, &s, 10, 30.0, 40.0, |_| subj);
         assert_eq!(keys.first().unwrap().frame, 10);
@@ -658,7 +741,7 @@ mod tests {
     /// Vitesse constante : un recul avance du même pas à chaque image, bords compris.
     #[test]
     fn constant_pull_out_is_linear() {
-        let s = ShotSettings { ease: false, secs: 11.0, ..Default::default() };
+        let s = ShotSettings { speed: Speed::Constant, secs: 11.0, ..Default::default() };
         let subj = soldier();
         let t = track(plan(Move::PullOut, &s, 0, 30.0, 40.0, |_| subj));
         let mean = t.pose(0.0).0.distance(t.pose(330.0).0) / 330.0;
@@ -666,6 +749,73 @@ mod tests {
             let step = t.pose(f as f32).0.distance(t.pose(f as f32 + 1.0).0);
             assert!((step - mean).abs() < mean * 0.01, "image {f} : {step} au lieu de {mean}");
         }
+    }
+
+    /// Réglages d'un plan qui suit cette courbe.
+    fn custom(points: &[[f32; 2]], follow: bool, secs: f32) -> ShotSettings {
+        ShotSettings { speed: Speed::Custom, speed_curve: points.to_vec().into(), follow, secs, ..Default::default() }
+    }
+
+    /// À chaque image, la caméra jouée va à la vitesse dessinée, et un tour reste rond.
+    #[test]
+    fn camera_follows_the_speed_curve() {
+        let subj = soldier();
+        let aim = subj.aim(Framing::Full);
+        let spiky = [[0.0, 0.0], [0.45, 0.05], [0.5, 1.0], [0.55, 0.0], [0.8, 0.0], [1.0, 0.6]];
+        for points in [SpeedCurve::bursts().points(), &spiky] {
+            for (follow, secs) in [(false, 8.0), (true, 8.0), (false, 1.0), (true, 30.0)] {
+                let s = custom(points, follow, secs);
+                let n = (secs * 30.0) as i32;
+                let curve = s.curve();
+                for mv in Move::ALL {
+                    let t = track(plan(mv, &s, 5, 30.0, 40.0, |_| subj));
+                    let wanted = |f: i32| pose(Some(mv), &s, &subj, 0.0, curve.travel(f as f32 / n as f32), 40.0).eye;
+                    let length: f32 = (0..n).map(|f| wanted(f).distance(wanted(f + 1))).sum();
+                    // les clés ne se resserrent qu'où il le faut
+                    assert!(secs < 8.0 || t.keys.len() < n as usize / 3, "{mv:?} {secs} s : {} clés", t.keys.len());
+                    for f in 0..n {
+                        let (a, b) = (t.pose((5 + f) as f32).0, t.pose((6 + f) as f32).0);
+                        let (step, want) = (a.distance(b), wanted(f).distance(wanted(f + 1)));
+                        assert!((step - want).abs() < length / n as f32 * 0.15, "{mv:?} {secs} s, image {f} : {step} au lieu de {want}");
+                        // à mi-chemin entre deux images aussi (flou de mouvement), sauf pour un tour
+                        // d'une seconde : 100° d'une image à l'autre ne peuvent pas rester ronds
+                        let mid = t.pose(5.5 + f as f32).0;
+                        if mv.sweep() > 0.0 && mv != Move::Spiral && secs > 1.0 {
+                            let r = wanted(0).distance(aim);
+                            assert!((mid.distance(aim) - r).abs() < r * 4e-3, "{mv:?} {secs} s, image {f} : {}", mid.distance(aim) / r);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Les vitesses d'avant la courbe gardent leur nombre de clés.
+    #[test]
+    fn plain_speeds_need_no_extra_keys() {
+        let subj = soldier();
+        let count = |mv, speed, follow| plan(mv, &ShotSettings { speed, follow, ..Default::default() }, 0, 30.0, 40.0, |_| subj).len();
+        for (speed, ends) in [(Speed::Eased, 0), (Speed::Constant, 2)] {
+            assert_eq!(count(Move::Orbit360, speed, true), 41 + ends);
+            assert_eq!(count(Move::Orbit360, speed, false), 37 + ends);
+            assert_eq!(count(Move::PushIn, speed, true), 41 + ends);
+        }
+    }
+
+    /// Une configuration d'avant la courbe garde sa vitesse douce ou constante.
+    #[test]
+    fn old_settings_keep_their_speed() {
+        for (ease, speed) in [(true, Speed::Eased), (false, Speed::Constant)] {
+            let mut old = serde_json::to_value(ShotSettings { speed: Speed::Bursts, secs: 3.0, ..Default::default() }).unwrap();
+            let map = old.as_object_mut().unwrap();
+            map.retain(|k, _| !k.starts_with("speed"));
+            map.insert("ease".into(), ease.into());
+            let s: ShotSettings = serde_json::from_value(old).unwrap();
+            assert_eq!((s.speed, s.secs), (speed, 3.0));
+        }
+        let s = custom(&[[0.0, 0.5], [0.3, 1.0], [1.0, 0.0]], true, 4.0);
+        let json = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<ShotSettings>(&json).unwrap(), s);
     }
 
     #[test]
