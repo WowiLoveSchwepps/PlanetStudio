@@ -303,6 +303,8 @@ recoil and the impact on what is hit (scenery, ground or another character).
 - The key can be dragged, clicked to find its settings, or deleted with a right click. Settings:
   frame, number of shots, rate, spread, speed, recoil, material hit, tracer. All of it can be
   undone, is saved with the project and appears in photos and videos.
+- The material hit is found from the scenery, as for the [impacts](#impacts) (the change applies to
+  new shots: older ones keep the material they were saved with).
 - The effects, the fire rate and the recoil animation are the game's. The recoil is added to any
   pose, and the left hand stays on the gun. When several bursts of one soldier overlap, only the
   last one started moves the body.
@@ -325,9 +327,18 @@ recoil and the impact on what is hit (scenery, ground or another character).
 **Impacts**: the same right click, on any scenery surface (ground, wall,
 roof, rock), adds one of the game's impacts: bullet holes by material (concrete, metal, wood,
 glass, dirt…), explosion and grenade scorches, knife cuts, vehicle tread marks (aligned with the
-click direction), blown snow. The 70 impacts are grouped by family with their size; "Again"
-adds the last one again, "✖ Remove this impact" removes the one under the cursor, and the
-Scenery menu counts them and removes them all at once. Each impact gets a random frame and
+click direction), blown snow.
+
+The menu first says what the surface is made of ("Surface: Metal"), then offers the bullet holes and
+knife cuts the game leaves on that material, one button per size. The material is the one the game
+itself uses: one per object, and one per square meter of ground. Most walls are metal for the game,
+even when they look like concrete; hover the name to see the object and what the game says about it.
+Below, all 70 impacts remain available whatever the surface, grouped by family with their size.
+"Again" adds the last one again: if it was made for its surface, it adapts to the new one (a hole in
+metal becomes a hole in rock). "✖ Remove this impact" removes the one under the cursor, and the
+Scenery menu counts them and removes them all at once.
+
+Each impact gets a random frame and
 rotation, as in the game, stays stuck to the scenery, can be undone (Ctrl+Z) and is saved with
 the project. Rendering follows the game's `ProjDecal` shader: projection in a box, color and
 relief from the `DecalSheet` atlas, fading at the box edges, with distance and at grazing
@@ -342,9 +353,9 @@ heard, in the view and in videos. Steps are read from the motion of the feet, so
 game's animations, the automatic walk, Mixamo imports, dances and hand-made poses.
 - The pace picks the sound: walk, run (from 2.5 m/s) or landing when both feet come down together. A
   MAX has its own footsteps, depending on its empire.
-- So does the ground: the map's soil on the terrain (dirt, grass or snow), shallow water, metal in
-  buildings and without scenery. The "🔊" menu can force another ground (metal grate, rock, ice,
-  wood…), set the footstep volume and turn footsteps off.
+- So does what is under the foot, as in the game: the object (metal, metal grate, rock, wood…), the
+  square meter of terrain (dirt, grass, rock, snow…) or shallow water; metal without scenery. The
+  "🔊" menu can force one ground everywhere, set the footstep volume and turn footsteps off.
 - The footstep volume (200% by default) also applies to exports: at 100%, the game's own, a walk can
   barely be heard.
 
@@ -493,7 +504,8 @@ game's maps:
   the vehicles' Auraxium trims (`*_Attachment_LitTrim*_Auraxium`: Prowler, Sunderer, Galaxy,
   quad…) get the same metal. Biolabs are shown without the end-of-year
   (Auraximas) decoration that the 2019 files still have. To bring it back on one of them (gold ribs,
-  snow inside), right-click it and tick "❄ Snowy Biolab (Auraximas)": it is saved with the project.
+  snow inside), right-click the Biolab itself (dome, feet, floor…, not the ground around it) and tick
+  "❄ Snowy Biolab (Auraximas)": it is saved with the project.
 - **Tank treads** (`TankTread` material: Prowler, Vanguard, Lightning, Colossus): they roll as
   the vehicle moves along its position keys, forward or backward, without slipping on the
   ground; sliding sideways does not turn them.
@@ -830,14 +842,16 @@ The 🚁 menu at the top of the view sets speed, mouse sensitivity, inertia and 
   background (it is only 256×128 pixels, too blurry for a backdrop).
 - Sound: only gunfire, its impacts and footsteps are heard (no vehicles, ambience, rocket flight or MAX
   servos). A character floating above the ground or sinking into it makes no footsteps. On the spot, a
-  run may sound like a walk. The ground is a guess: a road or a rock in the terrain sounds like the rest
-  of the map, and any scenery object sounds like metal.
+  run may sound like a walk. The game does not state the material of some objects (cargo containers,
+  catwalks of modular walls): following its table, bullets leave metal holes there but footsteps sound
+  like dirt.
   No game table links a weapon to its sound: it is deduced from its family, empire and fire rate, so
   it may be that of a similar weapon. The echo is part of the game's sounds, not of the place, and no
   obstacle muffles the sound. A distant sound does not arrive late: it stays in step with the image.
 - Shots: the client does not say which effects a weapon uses, so they are deduced from its name.
   Bullet speed and spread are studio values, and the muzzle light is stronger than the game's, which
-  would not be visible. The ground material is guessed per map. "Turn and shoot here" only turns the
+  would not be visible. Beyond the loading radius (1 km at most), the ground material is unknown: it is
+  the map's usual one. "Turn and shoot here" only turns the
   body around the vertical: for a target high up or at the soldier's feet, adjust the pose.
 - Camos only apply to character materials that have a camo slot and a relief map; vehicles are not
   covered. A camo or decal change does not go through Undo / redo. The decal cannot be moved (no

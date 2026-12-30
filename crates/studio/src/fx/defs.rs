@@ -312,6 +312,11 @@ impl FxDefs {
         id.map(|&i| self.composite(Some(i), "")).unwrap_or_default()
     }
 
+    /// Matières qui ont leur propre ligne pour ce projectile (les autres prennent `DEFAULT`).
+    pub fn impact_materials(&self, name: &str) -> impl Iterator<Item = &str> {
+        self.impacts.get(&name.to_ascii_lowercase()).into_iter().flat_map(|m| m.keys()).map(String::as_str)
+    }
+
     /// Socket `bone` (minuscules) d'un modèle, s'il existe.
     pub fn find_socket(&self, models: &[&str], bone: &str) -> Option<Mat4> {
         models.iter().find_map(|m| self.sockets.get(&m.to_ascii_lowercase())?.get(bone)).copied()

@@ -321,9 +321,10 @@ et impacts suivent, avec la cadence et les effets du jeu.
 ### Ajouter des impacts
 
 Clic droit sur le sol, un mur ou un rocher : trous de balles, brûlures d'explosion, coups de couteau,
-traces de chenilles… 70 impacts du jeu.
+traces de chenilles… 70 impacts du jeu. Le menu nomme la surface (métal, roche, terre…) et propose
+d'abord les impacts que le jeu y laisse.
 
-![Menu des impacts et traces au sol](docs/img/fr/impacts.webp)
+![Menu des impacts et trous dans un mur métallique](docs/img/fr/impacts.webp)
 
 [En détail](docs/guide.fr.md#impacts)
 

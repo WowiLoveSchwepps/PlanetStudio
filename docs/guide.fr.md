@@ -317,6 +317,8 @@ traçantes, recul, et l'impact sur ce qui est touché (décor, sol ou autre pers
 - La clé se glisse, se clique pour retrouver ses réglages et se supprime d'un clic droit. Réglages :
   image, nombre de coups, cadence, dispersion, vitesse, recul, matière touchée, traçante. Tout
   s'annule, s'enregistre avec le projet et se retrouve dans les photos et les vidéos.
+- La matière touchée est lue dans le décor, comme pour les [impacts](#impacts) (cela vaut pour les
+  nouveaux tirs : les anciens gardent la matière enregistrée avec eux).
 - Les effets, la cadence et l'animation de recul sont ceux du jeu. Le recul s'ajoute à n'importe
   quelle pose, et la main gauche reste sur l'arme. Si plusieurs rafales d'un même soldat se
   chevauchent, seule la dernière partie fait bouger le corps.
@@ -339,9 +341,18 @@ traçantes, recul, et l'impact sur ce qui est touché (décor, sol ou autre pers
 **Impacts** : le même clic droit, sur n'importe quelle surface du décor (sol,
 mur, toit, rocher), pose un impact du jeu : impacts de balles selon la matière (béton, métal,
 bois, verre, terre…), brûlures d'explosion et de grenade, entailles de couteau, traces de chenilles
-des véhicules (alignées sur la direction du clic), neige soufflée. Les 70 impacts sont rangés par
-famille avec leur taille ; « Encore » repose le dernier, « ✖ Retirer cet impact » enlève celui
-qui est sous le curseur, et le menu Décor les compte et les retire tous d'un coup. Chaque impact
+des véhicules (alignées sur la direction du clic), neige soufflée.
+
+Le menu dit d'abord de quoi est faite la surface (« Surface : Métal »), puis propose les trous de
+balles et les entailles que le jeu laisse sur cette matière, un bouton par taille. La matière est
+celle dont se sert le jeu : une par objet, et une par mètre carré de terrain. Pour lui, la plupart des
+murs sont en métal, même s'ils ressemblent à du béton ; survole le nom pour voir l'objet et ce que le
+jeu en dit. Dessous, les 70 impacts restent disponibles quelle que soit la surface, rangés par famille
+avec leur taille. « Encore » repose le dernier : s'il allait avec sa surface, il s'adapte à la nouvelle
+(un trou dans le métal devient un trou dans la roche). « ✖ Retirer cet impact » enlève celui qui est
+sous le curseur, et le menu Décor les compte et les retire tous d'un coup.
+
+Chaque impact
 reçoit une vignette et une rotation au hasard, comme dans le jeu, reste collé au décor, s'annule
 (Ctrl+Z) et s'enregistre avec le projet. Le rendu reprend le shader `ProjDecal` du jeu :
 projection dans une boîte, couleur et relief de la planche `DecalSheet`, effacement en bord de
@@ -357,9 +368,10 @@ dans la vue et dans les vidéos. Les pas sont lus sur le mouvement des pieds : i
 animations du jeu, la marche automatique, les imports Mixamo, les danses et les poses faites à la main.
 - L'allure choisit le bruit : marche, course (à partir de 2,5 m/s) ou atterrissage quand les deux
   pieds se posent ensemble. Un MAX a ses propres pas, selon son empire.
-- Le sol aussi : celui de la carte sur le terrain (terre, herbe ou neige), l'eau peu profonde, le
-  métal dans les bâtiments et sans décor. Le menu « 🔊 » permet d'imposer un autre sol (grille
-  métallique, roche, glace, bois…), de régler le volume des pas et de les couper.
+- Ce qui est sous le pied aussi, comme dans le jeu : l'objet (métal, grille métallique, roche,
+  bois…), le mètre carré de terrain (terre, herbe, roche, neige…) ou l'eau peu profonde ; du métal
+  sans décor. Le menu « 🔊 » permet d'imposer un même sol partout, de régler le volume des pas et de
+  les couper.
 - Le volume des pas (200 % par défaut) vaut aussi pour les exports : à 100 %, celui du jeu, une
   marche s'entend à peine.
 
@@ -510,8 +522,9 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
   réglages, et les garnitures Auraxium des véhicules (`*_Attachment_LitTrim*_Auraxium` : Prowler,
   Sunderer, Galaxy, quad…) ont le même métal. Les Biolabs sont montrés sans
   la décoration de fin d'année (Auraximas) que les fichiers de 2019 ont encore. Pour la remettre sur
-  l'un d'eux (nervures en or, neige à l'intérieur), clic droit dessus puis « ❄ Biolab enneigé
-  (Auraximas) » : le choix est enregistré avec le projet.
+  l'un d'eux (nervures en or, neige à l'intérieur), clic droit sur le Biolab lui-même (dôme, pieds,
+  sol intérieur…, pas le terrain autour) puis « ❄ Biolab enneigé (Auraximas) » : le choix est
+  enregistré avec le projet.
 - **Chenilles des chars** (matériau `TankTread` : Prowler, Vanguard, Lightning, Colossus) :
   elles défilent quand le véhicule se déplace d'une clé de position à l'autre, en marche avant
   comme en marche arrière, sans patiner sur le sol ; un glissement de côté ne les fait pas
@@ -859,14 +872,16 @@ verticale (enregistrées dans la configuration).
   panorama en fond (il ne fait que 256×128 pixels, trop flou pour un décor).
 - Son : seuls les tirs, leurs impacts et les pas s'entendent (ni véhicules, ni ambiance, ni sifflement
   des roquettes, ni moteurs des MAX). Un personnage qui flotte au-dessus du sol ou s'y enfonce n'a pas
-  de bruits de pas. Sur place, une course peut sonner comme une marche. Le sol est deviné : une route ou
-  un rocher du terrain sonne comme le reste de la carte, et tout objet du décor comme du métal. Aucune table du jeu ne relie une arme à son bruit : il est déduit de sa famille, de
+  de bruits de pas. Sur place, une course peut sonner comme une marche. Le jeu ne
+  précise pas la matière de certains objets (conteneurs, passerelles des murs modulaires) : selon sa
+  table, une balle y laisse un trou de métal mais un pas y sonne comme sur de la terre. Aucune table du jeu ne relie une arme à son bruit : il est déduit de sa famille, de
   son empire et de sa cadence, et peut donc être celui d'une arme voisine. L'écho est celui des sons
   du jeu, pas du lieu, et aucun obstacle n'étouffe le son. Un son lointain n'arrive pas en retard :
   il reste calé sur l'image.
 - Tirs : le client ne dit pas quels effets utilise une arme, ils sont donc déduits de son nom. La
   vitesse des balles et la dispersion sont des valeurs du studio, et la lumière du flash est plus
-  forte que celle du jeu, qui ne se verrait pas. La matière du sol est devinée selon la carte. « Se
+  forte que celle du jeu, qui ne se verrait pas. Au-delà du rayon de chargement (1 km au
+  plus), la matière du sol est inconnue : c'est celle, habituelle, de la carte. « Se
   tourner et tirer ici » ne tourne le corps qu'autour de la verticale : pour une cible en hauteur ou
   aux pieds du soldat, retouchez la pose.
 - Les camouflages ne s'appliquent qu'aux matériaux de personnage qui ont un emplacement de

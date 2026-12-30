@@ -327,6 +327,7 @@ mod tests {
             equip_slot: None,
             covered_slots: Vec::new(),
             effects: Vec::new(),
+            material: None,
         })
     }
 

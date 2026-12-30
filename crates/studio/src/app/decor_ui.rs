@@ -194,9 +194,12 @@ impl StudioApp {
         }
     }
 
-    /// Partie « Biolab » du menu du clic droit, si le point cliqué (x, z du jeu) est dans l'un
-    /// d'eux ; rend vrai quand le menu doit se fermer.
-    pub(super) fn biolab_menu(&mut self, ui: &mut egui::Ui, at: [f32; 2]) -> bool {
+    /// Partie « Biolab » du menu du clic droit, si l'objet cliqué (au point `at`, x, z du jeu) est
+    /// une pièce de l'un d'eux ; rend vrai quand le menu doit se fermer.
+    pub(super) fn biolab_menu(&mut self, ui: &mut egui::Ui, object: Option<&str>, at: [f32; 2]) -> bool {
+        if !object.is_some_and(crate::decor::is_biolab_part) {
+            return false;
+        }
         let Some(biolab) = crate::decor::biolab_at(&self.decor.biolabs, at[0], at[1]) else { return false };
         let Some(mut s) = self.decor.applied.clone() else { return false };
         ui.separator();

@@ -347,6 +347,17 @@ struct SceneMenu {
     impact: Result<impacts_ui::ImpactSpot, String>,
     /// rayon du clic (départ, direction), pour y tirer
     ray: (Vec3, Vec3),
+    /// pas encore affiché
+    fresh: bool,
+}
+
+/// Échap ou un clic hors du menu le ferme. Dans l'image où il s'ouvre (`fresh`), l'appui est encore
+/// celui qui l'ouvre : un clic bref tient dans une seule image d'un décor lourd.
+fn menu_dismissed(ctx: &egui::Context, menu: Rect, fresh: bool) -> bool {
+    ctx.input(|i| {
+        let outside = i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !menu.contains(p));
+        i.key_pressed(egui::Key::Escape) || (outside && !fresh)
+    })
 }
 
 /// Durée et course maximales d'un clic droit qui ouvre le menu (au-delà : visée libre).
@@ -606,7 +617,7 @@ pub struct StudioApp {
     decal_filter: String,
     /// impacts du jeu (`ProjDecal`), le dernier posé, et le compteur de leurs tirages
     impact_catalog: crate::impacts::Catalog,
-    impact_last: Option<String>,
+    impact_last: Option<crate::impacts::Last>,
     impact_seed: u64,
     gizmo: GizmoMode,
     drag: Option<DragKind>,
@@ -3651,6 +3662,7 @@ impl StudioApp {
                         spot: self.ground_spot(&vp, m, size, view.eye),
                         impact: self.impact_spot(&vp, m, size),
                         ray: crate::camera::ray(&vp, m, size),
+                        fresh: true,
                     });
                 }
             }
@@ -4101,6 +4113,7 @@ impl StudioApp {
     /// Menu du clic droit dans la vue.
     fn scene_menu_ui(&mut self, ctx: &egui::Context) {
         let Some(menu) = self.scene_menu.clone() else { return };
+        self.scene_menu.as_mut().unwrap().fresh = false;
         let desc = {
             let human = self.soldier_faction < 3;
             let mut parts = vec![FACTIONS[self.soldier_faction].to_string()];
@@ -4130,16 +4143,13 @@ impl StudioApp {
                     egui::RichText::new(trf!("{desc} (réglages de « Créer un soldat »)", "{desc} (“Create a soldier” settings)")).small().weak(),
                 );
                 if let Ok(s) = &menu.impact {
-                    done |= self.biolab_menu(ui, [s.pos.x, s.pos.z]);
+                    done |= self.biolab_menu(ui, s.object.as_deref(), [s.pos.x, s.pos.z]);
                 }
                 done |= self.gunfire_menu(ui, menu.ray);
                 done |= self.impact_menu(ui, &menu.impact);
             });
         });
-        let r = area.response.rect;
-        let close = ctx.input(|i| {
-            i.key_pressed(egui::Key::Escape) || (i.pointer.any_pressed() && i.pointer.interact_pos().is_some_and(|p| !r.contains(p)))
-        });
+        let close = menu_dismissed(ctx, area.response.rect, menu.fresh);
         if let Some(place) = add {
             self.scene_menu = None;
             self.add_soldier_at(Some(place));
@@ -7574,6 +7584,28 @@ fn clip_tree_ui(
         if r.double_clicked() {
             *double = Some(leaf.idx);
         }
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    /// L'appui qui ouvre le menu ne le ferme pas, où que l'écran l'ait repoussé ; le suivant, hors du
+    /// menu, si.
+    #[test]
+    fn the_opening_click_does_not_close_the_menu() {
+        let ctx = egui::Context::default();
+        let menu = Rect::from_min_size(Pos2::new(100.0, 100.0), EVec2::new(200.0, 80.0));
+        let closes = |pos: Pos2, fresh: bool| {
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() };
+            let events = vec![egui::Event::PointerMoved(pos), button(true), button(false)];
+            let mut closed = false;
+            let _ = ctx.run(egui::RawInput { events, ..Default::default() }, |ctx| closed = menu_dismissed(ctx, menu, fresh));
+            closed
+        };
+        let (inside, outside) = (Pos2::new(150.0, 120.0), Pos2::new(150.0, 400.0));
+        assert_eq!([closes(outside, true), closes(outside, false), closes(inside, false)], [false, true, false]);
     }
 }
 

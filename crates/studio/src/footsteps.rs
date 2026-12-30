@@ -10,6 +10,7 @@
 //! relevés autour de lui : la lecture, par tranches, et l'export, d'un bloc, trouvent les mêmes.
 
 use crate::fx::{self, defs::FxDefs};
+use crate::gunfire;
 use crate::relief::Footing;
 use crate::scene::{Actor, Attachment, Scene};
 use crate::sound::{Clip, Clips, Ear, Voice};
@@ -70,7 +71,9 @@ impl Steps {
     /// À lire hors du fil de l'interface.
     pub fn load(game: &GameData) -> Steps {
         let defs = fx::definitions(game);
-        let soldier = [WALK_ROW, RUN_ROW, LAND_ROW].into_iter().flat_map(|row| GROUNDS.map(|g| defs.impact(row, g.0).sounds)).flatten();
+        let table = &defs;
+        let on = |row| table.impact_materials(row).flat_map(move |m| table.impact(row, m).sounds);
+        let soldier = [WALK_ROW, RUN_ROW, LAND_ROW].into_iter().flat_map(on);
         let max = ["TR", "NC", "VS"].into_iter().flat_map(|f| [Gait::Walk, Gait::Run, Gait::Land].map(|g| max_event(&defs, f, g))).flatten();
         let ids: BTreeSet<u32> = soldier.chain(max).collect();
         let files: BTreeSet<&str> = ids.iter().flat_map(|i| defs.sounds.files(*i)).collect();
@@ -120,8 +123,8 @@ enum Gait {
 
 /// Le sol sous les pieds.
 pub struct Floor<'a> {
-    /// décor affiché : son relief et la matière de son terrain ; sinon la grille, à y = 0
-    pub decor: Option<(Footing, &'static str)>,
+    /// décor affiché : son relief et sa carte ; sinon la grille, à y = 0
+    pub decor: Option<(Footing, String)>,
     pub water: &'a [WaterPlane],
     /// matière imposée (nom du jeu) ; vide : selon le décor
     pub material: &'a str,
@@ -136,17 +139,16 @@ impl Floor<'_> {
         }
     }
 
-    fn material(&self, p: Vec3) -> &str {
+    /// Matière sous un pied posé en `p` : celle de l'objet ou de la case du terrain qui le porte.
+    fn material(&self, p: Vec3) -> String {
         if !self.material.is_empty() {
-            return self.material;
+            return self.material.into();
         }
-        let Some((f, soil)) = &self.decor else { return GROUNDS[0].0 };
+        let Some((f, zone)) = &self.decor else { return GROUNDS[0].0.into() };
         if crate::wake::water_level(self.water, glam::Vec2::new(p.x, p.z), p.y).is_some_and(|y| y > p.y + 0.01) {
-            return "WATERSHALLOW";
+            return "WATERSHALLOW".into();
         }
-        // au ras du terrain : le sol de la carte ; sinon un bâtiment ou un objet
-        let on_soil = f.relief.height(p.x, p.z).is_some_and(|y| (y - f.ground - p.y).abs() < 0.15);
-        if on_soil { soil } else { "METAL" }
+        f.underfoot(p).map_or(gunfire::ground_material(zone).into(), |hit| gunfire::table_material(&hit, zone))
     }
 }
 
@@ -293,7 +295,7 @@ pub fn sounds_between(scene: &mut Scene, lib: &Steps, floor: &Floor, trace: &mut
             let pos = trace.stance(scene, w, floor, k, fps).feet[foot].pos;
             let secs = k as f64 / TICKS;
             let ear = ear(scene, secs as f32 * fps);
-            for (i, id) in lib.events(w, gait, floor.material(pos)).into_iter().enumerate() {
+            for (i, id) in lib.events(w, gait, &floor.material(pos)).into_iter().enumerate() {
                 let seed = w.id << 40 ^ (k as u64) << 4 ^ (foot as u64) << 3 ^ i as u64;
                 lib.defs.sounds.play(&lib.clips, id, secs, pos, &ear, seed, &mut out);
             }
@@ -312,6 +314,7 @@ pub fn ringing(frame: f32, fps: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::relief::{Object, Relief, Soil, SolidMesh};
 
     /// Marche régulière : chaque pied levé la moitié du temps, l'autre décalé d'un demi-cycle.
     fn walker(period: f32, speed: f32, moving: bool, together: bool) -> impl FnMut(i64) -> Stance {
@@ -381,6 +384,13 @@ mod tests {
                 println!("{g:?} {m} : {n:?}");
                 assert!(!n.is_empty());
             }
+            // toute matière du décor s'entend, avec l'un des bruits que propose le menu
+            let offered = GROUNDS.map(|m| lib.events(&soldier(None), g, m.0));
+            for m in gunfire::MATERIALS.iter().map(|m| m.0).chain(["DEFAULT"]) {
+                let sound = lib.events(&soldier(None), g, m);
+                assert!(offered.contains(&sound), "{g:?} {m}");
+                assert!(sound.iter().all(|&i| lib.defs.sounds.files(i).iter().any(|f| lib.clips.contains_key(*f))), "{g:?} {m}");
+            }
             for f in ["TR", "NC", "VS"] {
                 assert_eq!(lib.events(&soldier(Some(f)), g, "METAL").len(), 1, "MAX {f} {g:?}");
             }
@@ -434,25 +444,77 @@ mod tests {
         assert!(wrong[0] * 10 < all[0]);
     }
 
-    /// Terrain à y = 0, dalle d'un bâtiment 1 m plus haut pour x > 0.
+    /// Terrain à y = 0 (de la glace pour z < 0, rien de précisé ailleurs), dalle d'un bâtiment 1 m
+    /// plus haut pour x > 0, en bois, puis sans matière précise pour x > 5.
     #[test]
     fn material_under_the_feet() {
         let square = |x0: f32, x1: f32, y: f32| [Vec3::new(x0, y, -9.0), Vec3::new(x1, y, -9.0), Vec3::new(x1, y, 9.0), Vec3::new(x0, y, 9.0)];
-        let slab = square(0.0, 9.0, 101.0);
-        let solids = vec![[slab[0], slab[2], slab[1]], [slab[0], slab[3], slab[2]]];
+        let mut solids = SolidMesh::default();
+        for (k, (x0, x1, material)) in [(0.0, 5.0, "WOOD"), (5.0, 9.0, "DEFAULT")].into_iter().enumerate() {
+            let s = square(x0, x1, 101.0);
+            solids.tris.extend([[s[0], s[2], s[1]], [s[0], s[3], s[2]]]);
+            solids.owner.extend([k as u16; 2]);
+            solids.objects.push(Object { asset: format!("{k}.adr"), material: Some(material.into()) });
+        }
+        let soil = Soil { names: vec!["ice".into()], tiles: HashMap::from([((-1, -1), vec![0; 4096])]), ..Default::default() };
         let terrain = (square(-9.0, 9.0, 100.0).to_vec(), vec![0, 1, 2, 0, 2, 3]);
-        let relief = Arc::new(crate::relief::Relief::new(vec![(18.0, vec![terrain])], solids).unwrap());
-        let decor = || Some((Footing { relief: relief.clone(), ground: 100.0, max_slope: 90.0 }, "SNOW"));
+        let relief = Arc::new(Relief::new(vec![(18.0, vec![terrain])], solids).unwrap().with_soil(soil));
+        let decor = || Some((Footing { relief: relief.clone(), ground: 100.0, max_slope: 90.0 }, "Esamir".to_string()));
         let mut floor = Floor { decor: decor(), water: &[], material: "" };
         let (soil, slab) = (Vec3::new(-3.0, 0.0, 1.0), Vec3::new(3.0, 1.0, 1.0));
         assert!(floor.height(soil, 0.0).unwrap().abs() < 1e-3 && (floor.height(slab, 1.0).unwrap() - 1.0).abs() < 1e-3);
-        assert_eq!((floor.material(soil), floor.material(slab)), ("SNOW", "METAL"));
+        // la glace que dit le jeu, la neige habituelle de la carte où il ne dit rien
+        assert_eq!((floor.material(Vec3::new(-3.0, 0.0, -1.0)), floor.material(soil)), ("ICE".into(), "SNOW".into()));
+        // sur la dalle : l'objet ; dessous : toujours le terrain
+        assert_eq!((floor.material(slab), floor.material(slab - Vec3::Y)), ("WOOD".into(), "SNOW".into()));
+        assert_eq!(floor.material(Vec3::new(7.0, 1.0, 1.0)), "DEFAULT");
         // hors du décor chargé : pas de sol, pas de pas
         assert_eq!(floor.height(Vec3::X * 50.0, 0.0), None);
-        floor.material = "WOOD";
-        assert_eq!(floor.material(soil), "WOOD");
+        floor.material = "GRASS";
+        assert_eq!(floor.material(soil), "GRASS");
         let studio = Floor { decor: None, water: &[], material: "" };
-        assert_eq!((studio.height(soil, 0.0), studio.material(soil)), (Some(0.0), "METAL"));
+        assert_eq!((studio.height(soil, 0.0), studio.material(soil)), (Some(0.0), "METAL".into()));
+    }
+
+    /// Sur de vrais décors, partout où l'on peut poser le pied : la matière est celle que voit un
+    /// rayon tiré d'en haut (celle des impacts), et la table des pas la connaît.
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn real_places_have_their_materials() {
+        let game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let defs = fx::definitions(&game);
+        let known: BTreeSet<&str> = defs.impact_materials(RUN_ROW).collect();
+        for (zone, x, z) in [("Indar", -336.0, -866.0), ("Amerish", 128.0, 128.0), ("Esamir", 82.0, -2490.0), ("Hossin", 487.0, 2782.0)] {
+            let settings = crate::decor::DecorSettings { zone: zone.into(), center: [x, z], radius: 150.0, ..Default::default() };
+            let (a, b) = Default::default();
+            let data = crate::decor::load(&game, &settings, &Default::default(), &a, &b).unwrap();
+            let f = Footing { relief: data.relief.unwrap(), ground: data.settings.ground.unwrap(), max_slope: 90.0 };
+            let floor = Floor { decor: Some((f.clone(), zone.into())), water: &[], material: "" };
+            let (mut found, mut objects, mut apart, mut n) = (std::collections::BTreeMap::new(), std::collections::BTreeMap::new(), 0, 0);
+            for (i, j, feet) in (-60..60).flat_map(|i| (-60..60).flat_map(move |j| [0.0, 4.0, 12.0].map(|y| (i, j, y)))) {
+                let (x, z) = (i as f32 * 2.0 + 0.3, j as f32 * 2.0 + 0.7);
+                let Some(y) = floor.height(Vec3::new(x, 0.0, z), feet) else { continue };
+                let p = Vec3::new(x, y, z);
+                let hit = f.underfoot(p).unwrap();
+                assert!((hit.point.y - y).abs() < 2e-3, "{zone} {p} {hit:?}");
+                let seen = f.ray_surface(p + Vec3::Y * 0.05, -Vec3::Y, 1.0);
+                n += 1;
+                if seen.is_none_or(|s| (s.object, s.material) != (hit.object.clone(), hit.material.clone())) {
+                    apart += 1;
+                }
+                let m = floor.material(p);
+                if let Some(o) = hit.object {
+                    *objects.entry(format!("{m} {o}")).or_insert(0) += 1;
+                }
+                *found.entry(m).or_insert(0) += 1;
+            }
+            let strange: Vec<_> = found.keys().filter(|m| !known.contains(m.as_str())).collect();
+            let mut objects: Vec<_> = objects.into_iter().map(|(o, n)| (n, o)).collect();
+            objects.sort_by(|a, b| b.cmp(a));
+            objects.truncate(12);
+            println!("{zone} : {n} points, {apart} vus autrement, {found:?}, hors de la table {strange:?}\n  {objects:?}");
+            assert!(n > 10_000 && found.len() >= 3 && apart * 100 < n);
+        }
     }
 
     /// Un soldat qui marche tout seul d'une clé à l'autre, à plat puis sur des pentes : la lecture et
@@ -482,7 +544,7 @@ mod tests {
                     let p = |x: f32, z: f32| Vec3::new(x, a * z + 100.0, z);
                     let corners = vec![p(-20.0, -20.0), p(20.0, -20.0), p(20.0, 20.0), p(-20.0, 20.0)];
                     let relief = crate::relief::Relief::new(vec![(40.0, vec![(corners, vec![0, 1, 2, 0, 2, 3])])], Vec::new()).unwrap();
-                    (Footing { relief: Arc::new(relief), ground: 100.0, max_slope: 35.0 }, "GRASS")
+                    (Footing { relief: Arc::new(relief), ground: 100.0, max_slope: 35.0 }, "Amerish".to_string())
                 });
                 scene.ground = decor.as_ref().map(|d| d.0.clone());
                 let floor = Floor { decor, water: &[], material: "" };

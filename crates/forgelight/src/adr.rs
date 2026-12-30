@@ -25,6 +25,10 @@ pub struct Adr {
     /// effets composites joués en continu sur l'acteur (`<EffectList><Effect type="compositeEffect"
     /// name="EFX_PlantBulbs_1"/>`) : lueurs, fumées, insectes autour d'un objet du décor
     pub effects: Vec<String>,
+    /// matière de l'objet entier (`<MaterialType type="METAL"/>`) : ce que le jeu fait d'un tir ou
+    /// d'un pas dessus. `DEFAULT` ou absente sur beaucoup d'objets : une balle y laisse alors un trou de
+    /// métal, mais un pas y sonne comme sur de la terre
+    pub material: Option<String>,
 }
 
 impl Adr {
@@ -59,6 +63,7 @@ impl Adr {
                         adr.effects.push(s.into())
                     }
                 }
+                "MaterialType" => adr.material = n.attribute("type").filter(|s| !s.is_empty()).map(String::from),
                 "CoveredSlots" => {
                     if let Some(s) = n.attribute("name").filter(|s| !s.is_empty()) {
                         adr.covered_slots.push(s.into())
@@ -76,15 +81,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn effect_list() {
+    fn effects_and_material() {
         let xml = r#"<ActorRuntime>
     <Base fileName="Hossin_Props_SwampBulbs02_LOD0.dme" paletteName="Hossin_Props_SwampBulbs02_Lod0.dma" />
     <EffectList>
         <Effect toolName="fx" type="compositeEffect" name="EFX_PlantBulbs_1" id="5071" />
     </EffectList>
+    <MaterialType type="WOOD" />
 </ActorRuntime>"#;
         let adr = Adr::parse(xml.as_bytes()).unwrap();
         assert_eq!(adr.effects, ["EFX_PlantBulbs_1"]);
         assert_eq!(adr.base_model.as_deref(), Some("Hossin_Props_SwampBulbs02_LOD0.dme"));
+        assert_eq!(adr.material.as_deref(), Some("WOOD"));
+        let empty = Adr::parse(br#"<ActorRuntime><MaterialType type="" /></ActorRuntime>"#).unwrap();
+        assert_eq!(empty.material, None);
     }
 }

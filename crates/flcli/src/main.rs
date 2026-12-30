@@ -783,12 +783,11 @@ fn main() -> Result<()> {
                     .collect();
                 let head = if t.blend_dds.len() >= 128 { String::from_utf8_lossy(&t.blend_dds[84..88]).to_string() } else { "-".into() };
                 println!(
-                    "tuile x {} y {} : {} octets ({head}), fin {} octets {:02x?}, écosystèmes {names:?}",
+                    "tuile x {} y {} : {} octets ({head}), palette des matières {:?}, écosystèmes {names:?}",
                     t.x,
                     t.y,
                     t.blend_dds.len(),
-                    t.tail.len(),
-                    &t.tail[..t.tail.len().min(24)]
+                    t.palette
                 );
                 if t.blend_dds.is_empty() {
                     continue;
@@ -823,8 +822,8 @@ fn main() -> Result<()> {
                     }
                     if cnt > 0.0 {
                         let f = |a: [f64; 4]| a.map(|v| (v / cnt) as u32);
-                        let pos = t.tail.iter().position(|&e| e as u32 == te.eco);
-                        println!("      éco {:>2} (fin #{pos:?}) {cnt:>6} plantes : {:?}  transposé {:?}", te.eco, f(acc[0]), f(acc[1]));
+                        let pos = t.palette.iter().position(|&e| e as u32 == te.eco);
+                        println!("      éco {:>2} (matière {pos:?}) {cnt:>6} plantes : {:?}  transposé {:?}", te.eco, f(acc[0]), f(acc[1]));
                     }
                 }
                 let out = format!("melange_{name}_{}_{}.png", t.x, t.y);
