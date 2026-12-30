@@ -471,6 +471,17 @@ to the next.
 - **Image tab**: the current frame, as PNG, JPEG (adjustable quality), TIFF, WebP, BMP or TGA;
   file name, automatic numbering so nothing is overwritten, size as a multiple of the shot
   format (×2 by default), post-processing and render quality in the window.
+- **Working during an export**: a video export runs in the background, in a second windowless
+  PlanetStudio. It keeps the project, the scenery and the settings as they were when you clicked
+  Export: you can go on editing, or open another project, without changing the video. The status
+  bar shows the progress; click it to open the window and stop the export. The view is less smooth
+  meanwhile, and the export needs graphics memory for a second copy of the scene. Closing
+  PlanetStudio during an export asks first. A stopped export keeps the frames already rendered; in 2-pass
+  VBR they still go through both passes, unless you click "Abandon" (no video is written then, nor when
+  PlanetStudio is closed).
+- **Queue**: the "Queue" button sets a video aside, "Export next" starts it as soon as the current one is
+  done. The queue can mix projects and maps; exports run one at a time. It is not kept when
+  PlanetStudio closes.
 - **Sound** of gunfire and footsteps (Options section, on by default): a 192 kbit/s stereo AAC track in MP4 files,
   encoded by Windows (or by ffmpeg when it encodes the video); a `.wav` file next to an image
   sequence. A GIF has no sound, and a range with nothing to hear gives a video with no audio track. If

@@ -401,6 +401,10 @@ pub fn encode(
             _ => Ok(()),
         }
     })();
+    if write.is_err() {
+        // image illisible ou export abandonné : rien à terminer
+        let _ = child.kill();
+    }
     drop(stdin);
     let status = child.wait().context("attente de ffmpeg")?;
     let log = errors.join().unwrap_or_default();

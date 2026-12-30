@@ -101,6 +101,11 @@ fn main() -> eframe::Result<()> {
         }
         return Ok(());
     }
+    // processus lancé par l'application pour un export vidéo
+    if args.first().map(String::as_str) == Some(app::export_job::ARG) {
+        app::export_job::run();
+        return Ok(());
+    }
     let options = eframe::NativeOptions {
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: wgpu_options(),

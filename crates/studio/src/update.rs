@@ -340,6 +340,15 @@ fn old_exe(exe: &Path) -> PathBuf {
     exe.with_extension("exe.old")
 }
 
+/// Vrai une fois une mise à jour installée : l'exécutable en place n'est plus celui qui tourne.
+static REPLACED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Exécutable de la version qui tourne, même si une mise à jour vient de prendre sa place.
+pub fn running_exe() -> std::io::Result<PathBuf> {
+    let exe = std::env::current_exe()?;
+    Ok(if REPLACED.load(Ordering::Relaxed) { old_exe(&exe) } else { exe })
+}
+
 fn cleanup_old() {
     if let Ok(exe) = std::env::current_exe() {
         let _ = std::fs::remove_file(old_exe(&exe));
@@ -410,7 +419,9 @@ fn download_and_install(rel: &Release, progress: &DownloadProgress) -> Result<()
     progress.stage.store(2, Ordering::Relaxed);
     let new_exe = exe.with_extension("exe.new");
     extract_exe(&archive, &new_exe)?;
-    swap_exe(&exe, &new_exe)
+    swap_exe(&exe, &new_exe)?;
+    REPLACED.store(true, Ordering::Relaxed);
+    Ok(())
 }
 
 fn extract_exe(archive: &Path, target: &Path) -> Result<()> {

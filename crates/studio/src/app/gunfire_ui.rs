@@ -190,7 +190,7 @@ impl StudioApp {
 
     /// Fait entendre les tirs et les pas pendant la lecture, depuis la caméra affichée.
     pub(super) fn sound_tick(&mut self) {
-        if !self.playing || self.export.busy() {
+        if !self.playing {
             self.gun.player.stop();
             return;
         }

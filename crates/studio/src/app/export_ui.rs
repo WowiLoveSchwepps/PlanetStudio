@@ -2,12 +2,13 @@
 //! réglages à gauche, aperçu de la caméra de prise à droite (transport, repères
 //! d'entrée et de sortie), résumé et bouton d'export en bas.
 
+use super::export_job::{Event, JobSpec, Worker};
 use super::{post_fx_controls, projects_dir, StudioApp};
-use crate::export::{self, Exporter, ImageFormat, Job, VideoFormat};
+use crate::export::{self, ImageFormat, VideoFormat};
 use crate::ffmpeg::{self, Backend, Ffmpeg};
 use crate::post::PostFx;
 use crate::render::Lines;
-use crate::video::{Codec, FrameRate, RateMode, Speed, VideoParams};
+use crate::video::{Codec, FrameRate, RateMode, Speed};
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, Vec2};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -131,7 +132,7 @@ impl Default for VideoSettings {
 }
 
 impl VideoSettings {
-    fn crf(&self, codec: Codec) -> u8 {
+    pub fn crf(&self, codec: Codec) -> u8 {
         match codec {
             Codec::H264 => self.crf_h264,
             Codec::Hevc => self.crf_hevc,
@@ -272,35 +273,9 @@ pub(super) struct ExportState {
     pub open: bool,
     /// repères d'entrée et de sortie (images de la timeline, incluses), enregistrés dans le projet
     pub marks: Option<(i32, i32)>,
-    exporter: Option<Exporter>,
-    /// image rendue en attente d'une place dans la file du fil d'écriture
-    pending: Option<Vec<u8>>,
-    /// image lancée sur la carte graphique, reprise une fois la suivante lancée
-    rendering: Option<crate::render::ImageJob>,
-    started: Option<Instant>,
-    /// prochaine image à rendre (indice dans l'export)
-    current: Option<usize>,
-    count: usize,
-    /// image de la timeline de l'image 0, et pas entre deux images exportées
-    first: f64,
-    step: f64,
-    /// taille, suréchantillonnage et grille de l'export en cours (figés à son lancement)
-    size: Option<(u32, u32)>,
-    supersample: u32,
-    grid: bool,
-    two_pass: bool,
-    /// clé des vitesses d'encodage de l'export en cours (codec et vitesse), et pixels par image
-    speed_key: String,
-    pixels: f64,
-    /// étape du fil d'écriture vue à la dernière mise à jour, et l'instant où elle a commencé
-    stage: usize,
-    stage_at: Option<Instant>,
-    /// images écrites à la dernière mise à jour, et l'instant où ce nombre a changé
-    done_at: Option<(usize, Instant)>,
-    /// durée mesurée de la première passe
-    pass1_secs: Option<f32>,
-    format: Option<VideoFormat>,
-    output: PathBuf,
+    /// exports demandés, dans l'ordre, et celui qui tourne dans son processus
+    queue: Vec<QueueItem>,
+    run: Option<Run>,
     message: String,
     error: bool,
     drag: Option<Drag>,
@@ -311,9 +286,11 @@ pub(super) struct ExportState {
     download_error: Option<String>,
     /// après un téléchargement : choisir le meilleur encodeur une fois ffmpeg essayé
     pick_encoder: bool,
-    /// exports mis en file d'attente, et la file en cours d'export
-    queue: Vec<QueueItem>,
-    queue_run: Option<QueueRun>,
+    /// fermeture de l'application demandée pendant un export : question posée, puis acceptée
+    closing: bool,
+    /// un export a échoué pendant cette question : l'application reste ouverte pour le dire
+    close_failed: bool,
+    close_ok: bool,
     /// question posée quand le fichier à exporter existe déjà
     conflict: Option<Conflict>,
 }
@@ -344,32 +321,19 @@ fn video_file(v: &VideoSettings, name: &str) -> String {
     }
 }
 
-/// Ce qui fait l'image d'un export, mémorisé à son ajout dans la file d'attente : scène
-/// (acteurs et leur animation, clés de caméra, soleil, ambiance), éclairage, post-traitement,
-/// particules, grille, fréquence et plage de la timeline. Le décor (carte) n'en fait pas partie.
-#[derive(Clone)]
-struct ProjectState {
-    scene: crate::scene::Snapshot,
-    lighting: crate::environment::Lighting,
-    post_fx: PostFx,
-    particles: crate::particles::Particles,
-    grid_yaw: f32,
-    grid_origin: Vec3,
-    fps: f32,
-    start: i32,
-    end: i32,
-    marks: Option<(i32, i32)>,
-}
-
-/// Export en file d'attente.
+/// Export demandé : le projet et les réglages sont figés à son ajout.
 struct QueueItem {
     /// fichier produit (nom seul)
     file: String,
     details: String,
-    state: ProjectState,
     video: VideoSettings,
     dir: String,
+    /// vidé une fois l'export lancé
+    job: Option<Box<JobSpec>>,
+    track: Track,
     status: QueueStatus,
+    /// à lancer dès que le précédent est fini (sinon : attend « Exporter la file »)
+    go: bool,
     /// l'utilisateur a accepté d'écraser le fichier existant
     overwrite: bool,
 }
@@ -383,16 +347,41 @@ enum QueueStatus {
     Stopped,
 }
 
-/// File d'attente en cours d'export.
-struct QueueRun {
-    /// export en cours (indice dans la file)
-    current: Option<usize>,
-    /// projet et réglages de l'utilisateur, remis à la fin
-    restore: ProjectState,
-    video: VideoSettings,
-    dir: String,
-    started: Instant,
-    stop: bool,
+/// Avancement d'un export, d'après les nouvelles de son processus.
+#[derive(Clone)]
+struct Track {
+    format: VideoFormat,
+    count: usize,
+    two_pass: bool,
+    /// clé des vitesses d'encodage (codec et vitesse), et pixels par image
+    speed_key: String,
+    pixels: f64,
+    /// lancement du processus, puis début du rendu (une fois le projet chargé)
+    launched: Instant,
+    started: Option<Instant>,
+    /// images rendues, puis passées par le fil d'écriture dans l'étape en cours
+    rendered: usize,
+    done: usize,
+    /// étape du fil d'écriture, et l'instant où elle a commencé
+    stage: usize,
+    stage_at: Option<Instant>,
+    /// instant où `done` a changé
+    done_at: Option<Instant>,
+    /// durée mesurée de la première passe
+    pass1_secs: Option<f32>,
+}
+
+/// Export en cours, dans son processus.
+struct Run {
+    worker: Worker,
+    /// résultat annoncé (le processus se termine juste après)
+    result: Option<QueueStatus>,
+    note: Option<String>,
+    stopping: bool,
+    /// second arrêt : même les 2 passes sont abandonnées
+    abandoned: bool,
+    /// après un arrêt : les images rendues sont écrites
+    partial: bool,
 }
 
 /// Recherche de ffmpeg (en arrière-plan, à la première ouverture de la fenêtre).
@@ -405,12 +394,13 @@ enum FfmpegState {
 }
 
 impl ExportState {
-    pub fn busy(&self) -> bool {
-        self.current.is_some() || self.exporter.is_some()
+    pub fn running(&self) -> bool {
+        self.run.is_some()
     }
 
-    pub fn queue_running(&self) -> bool {
-        self.queue_run.is_some()
+    /// Export en cours (ou qui vient de finir).
+    fn current(&self) -> Option<&QueueItem> {
+        self.queue.iter().find(|q| q.status == QueueStatus::Running)
     }
 
     /// Lance la recherche de ffmpeg si besoin et en relève le résultat.
@@ -604,23 +594,6 @@ fn ratio_label(w: u32, h: u32) -> String {
     }
 }
 
-/// Réduit une image (plus proche voisin) pour l'aperçu.
-fn shrink(rgba: &[u8], w: u32, h: u32, max_w: u32, max_h: u32) -> (Vec<u8>, u32, u32) {
-    let s = (max_w as f32 / w as f32).min(max_h as f32 / h as f32).min(1.0);
-    let (ow, oh) = (((w as f32 * s) as u32).max(1), ((h as f32 * s) as u32).max(1));
-    let mut out = vec![0u8; (ow * oh * 4) as usize];
-    for y in 0..oh {
-        let sy = (y as u64 * h as u64 / oh as u64) as u32;
-        for x in 0..ow {
-            let sx = (x as u64 * w as u64 / ow as u64) as u32;
-            let i = ((sy * w + sx) * 4) as usize;
-            let o = ((y * ow + x) * 4) as usize;
-            out[o..o + 4].copy_from_slice(&rgba[i..i + 4]);
-        }
-    }
-    (out, ow, oh)
-}
-
 /// Titre de section, à la manière des panneaux d'Adobe.
 fn section(ui: &mut egui::Ui, title: &str, open: bool, add: impl FnOnce(&mut egui::Ui)) {
     egui::CollapsingHeader::new(egui::RichText::new(title).strong().size(14.0))
@@ -751,7 +724,7 @@ impl StudioApp {
     }
 
     /// Taille de la vidéo exportée.
-    fn video_size(&self) -> (u32, u32) {
+    pub(super) fn video_size(&self) -> (u32, u32) {
         scaled(self.shot_format(), self.config.export.video.scale)
     }
 
@@ -774,12 +747,12 @@ impl StudioApp {
         self.config.export.tab = tab;
     }
 
-    fn export_rate(&self) -> FrameRate {
+    pub(super) fn export_rate(&self) -> FrameRate {
         self.config.export.video.rate.unwrap_or_else(|| FrameRate::from_fps(self.fps))
     }
 
     /// Images de la timeline exportées (incluses).
-    fn export_range(&self) -> (i32, i32) {
+    pub(super) fn export_range(&self) -> (i32, i32) {
         let v = &self.config.export.video;
         match v.range {
             RangeMode::Full => (self.start, self.end),
@@ -789,7 +762,7 @@ impl StudioApp {
     }
 
     /// Nombre d'images exportées et pas entre elles (en images de la timeline).
-    fn export_frames(&self) -> (usize, f64) {
+    pub(super) fn export_frames(&self) -> (usize, f64) {
         let (a, b) = self.export_range();
         let span = (b - a + 1).max(1) as f64;
         let step = self.fps.max(0.1) as f64 / self.export_rate().fps();
@@ -800,7 +773,7 @@ impl StudioApp {
         }
     }
 
-    fn ground_grid(&self) -> Lines {
+    pub(super) fn ground_grid(&self) -> Lines {
         let mut lines = Lines::default();
         let n = 40;
         let h = n as f32 * 0.5;
@@ -840,6 +813,10 @@ impl StudioApp {
         if v.range == RangeMode::Custom && v.custom.1 < v.custom.0 {
             e.push(tr!("La fin de la plage doit être après son début.", "The end of the range must be after its start.").into());
         }
+        if !self.pending.is_empty() || self.decor.loading {
+            // l'export part d'une copie du projet : elle doit être complète
+            e.push(tr!("Chargement du projet en cours…", "Loading the project…").into());
+        }
         if self.config.export.dir.trim().is_empty() {
             e.push(tr!("Choisissez un dossier de sortie.", "Choose an output folder.").into());
         }
@@ -847,9 +824,6 @@ impl StudioApp {
     }
 
     pub(super) fn export_ui(&mut self, ctx: &egui::Context) {
-        if self.export.queue_running() {
-            self.queue_modal(ctx);
-        }
         if !self.export.open {
             self.export.conflict = None;
             return;
@@ -872,7 +846,7 @@ impl StudioApp {
         }
         let mut open = true;
         let before = self.config.export.clone();
-        let busy = self.export.busy();
+        let busy = self.export.running();
         egui::Window::new(tr!("Exporter", "Export"))
             .id(egui::Id::new("export_window"))
             .open(&mut open)
@@ -882,7 +856,7 @@ impl StudioApp {
                 ui.horizontal(|ui| {
                     let tab = &mut self.config.export.tab;
                     let message = &mut self.export.message;
-                    ui.add_enabled_ui(!busy, |ui| {
+                    ui.scope(|ui| {
                         for (t, label) in [(ExportTab::Video, tr!("🎬  Vidéo", "🎬  Video")), (ExportTab::Image, "🖼  Image")] {
                             let text = egui::RichText::new(label).size(15.0);
                             if ui.add(egui::Button::new(text).selected(*tab == t).min_size(Vec2::new(110.0, 28.0))).clicked() && *tab != t {
@@ -898,7 +872,7 @@ impl StudioApp {
                 ui.separator();
                 // la fenêtre tient dans l'écran, résumé et bouton d'export compris
                 let screen = ctx.screen_rect().size();
-                let footer = if busy { 150.0 } else { 104.0 };
+                let footer = if busy { 215.0 } else { 104.0 };
                 let body_h = (screen.y - footer - 150.0).clamp(320.0, 640.0);
                 let preview_w = (screen.x - 520.0).clamp(420.0, 760.0);
                 ui.horizontal_top(|ui| {
@@ -911,10 +885,10 @@ impl StudioApp {
                             .max_height(body_h)
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
-                                ui.add_enabled_ui(!busy, |ui| match self.config.export.tab {
+                                match self.config.export.tab {
                                     ExportTab::Video => self.video_settings_ui(ui),
                                     ExportTab::Image => self.image_settings_ui(ui),
-                                });
+                                }
                             });
                     });
                     // séparateur de hauteur fixe (celui d'egui prendrait toute la hauteur de l'écran)
@@ -931,9 +905,7 @@ impl StudioApp {
         if !open {
             self.export.open = false;
             self.export.preview = Preview::default();
-            if !self.export.busy() {
-                self.renderer.release_export_target();
-            }
+            self.renderer.release_export_target();
         }
         if self.config.export != before {
             let ptr_down = ctx.input(|i| i.pointer.any_down());
@@ -1363,7 +1335,6 @@ impl StudioApp {
     // -------------------------------------------------------------- aperçu
 
     fn preview_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, body_h: f32) {
-        let busy = self.export.busy();
         let video = self.config.export.tab == ExportTab::Video;
         let (ow, oh) = self.out_size();
         let aspect = ow as f32 / oh as f32;
@@ -1383,9 +1354,7 @@ impl StudioApp {
         // rendu de l'aperçu à la taille affichée (pas plus que l'image exportée ni que 1280 px)
         let s = (img.width() * ppp / ow as f32).min(img.height() * ppp / oh as f32).min(1.0).min(1280.0 / ow as f32);
         self.export.preview.want = (((ow as f32 * s) as u32).max(16), ((oh as f32 * s) as u32).max(16));
-        if !busy {
-            self.update_preview(ctx);
-        }
+        self.update_preview(ctx);
         match &self.export.preview.tex {
             Some(tex) => {
                 painter.image(tex.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
@@ -1395,29 +1364,16 @@ impl StudioApp {
             }
         }
         painter.rect_stroke(img, 0.0, Stroke::new(1.0_f32, Color32::from_gray(70)), egui::StrokeKind::Outside);
-        let info = if busy {
-            let what = match self.export.current {
-                Some(k) => trf!("Export en cours : image {} / {}", "Exporting: frame {} / {}", k + 1, self.export.count),
-                None => tr!("Encodage en cours…", "Encoding…").into(),
-            };
-            match self.eta() {
-                Eta::Total(rest) => trf!("{what}  ·  fin dans {}", "{what}  ·  done in {}", fmt_dur(rest)),
-                _ => what,
-            }
-        } else {
-            trf!("Aperçu  ·  {ow} × {oh}  ·  image {}", "Preview  ·  {ow} × {oh}  ·  frame {}", self.cur_frame())
-        };
+        let info = trf!("Aperçu  ·  {ow} × {oh}  ·  image {}", "Preview  ·  {ow} × {oh}  ·  frame {}", self.cur_frame());
         let galley_pos = img.min + Vec2::new(6.0, 6.0);
         let text_rect = painter.text(galley_pos, egui::Align2::LEFT_TOP, &info, egui::FontId::proportional(12.0), Color32::TRANSPARENT);
         painter.rect_filled(text_rect.expand(4.0), 3.0, Color32::from_black_alpha(150));
         painter.text(galley_pos, egui::Align2::LEFT_TOP, info, egui::FontId::proportional(12.0), Color32::from_gray(230));
 
         ui.add_space(6.0);
-        ui.add_enabled_ui(!busy, |ui| {
-            self.scrubber_ui(ui, video);
-            ui.add_space(4.0);
-            self.transport_ui(ui, video);
-        });
+        self.scrubber_ui(ui, video);
+        ui.add_space(4.0);
+        self.transport_ui(ui, video);
     }
 
     /// Refait l'aperçu quand l'image, le cadrage ou le post-traitement change (et deux fois
@@ -1617,7 +1573,7 @@ impl StudioApp {
     // -------------------------------------------------------------- bas de fenêtre
 
     fn footer_ui(&mut self, ui: &mut egui::Ui) {
-        let busy = self.export.busy();
+        let busy = self.export.running();
         let video = self.config.export.tab == ExportTab::Video;
         let dir = self.config.export.dir.trim().to_string();
         let errors = if video { self.video_errors() } else { Vec::new() };
@@ -1672,38 +1628,44 @@ impl StudioApp {
         }
         ui.add_space(4.0);
         ui.horizontal(|ui| {
-            if busy {
-                if ui.add(egui::Button::new(tr!("■  Arrêter", "■  Stop")).min_size(Vec2::new(120.0, 30.0))).clicked() {
-                    self.stop_export();
-                }
-            } else {
-                let label = if video { tr!("▶  Exporter", "▶  Export") } else { tr!("📸  Enregistrer l'image", "📸  Save image") };
-                let btn = egui::Button::new(egui::RichText::new(label).strong().size(15.0).color(Color32::WHITE))
-                    .fill(ui.visuals().selection.bg_fill)
-                    .min_size(Vec2::new(190.0, 32.0));
-                if ui.add_enabled(errors.is_empty(), btn).clicked() {
-                    if video {
-                        self.request_export(false);
-                    } else {
-                        self.take_photo();
-                        self.export.message = self.status.clone();
-                        self.export.error = self.status.starts_with(tr!("Erreur", "Error"));
-                    }
-                }
+            let label = match (video, busy) {
+                (false, _) => tr!("📸  Enregistrer l'image", "📸  Save image"),
+                (true, false) => tr!("▶  Exporter", "▶  Export"),
+                (true, true) => tr!("▶  Exporter à la suite", "▶  Export next"),
+            };
+            let btn = egui::Button::new(egui::RichText::new(label).strong().size(15.0).color(Color32::WHITE))
+                .fill(ui.visuals().selection.bg_fill)
+                .min_size(Vec2::new(190.0, 32.0));
+            let tip = tr!(
+                "L'export garde le projet tel qu'il est maintenant : continuez à le modifier, ou ouvrez-en un autre",
+                "The export keeps the project as it is now: go on changing it, or open another one"
+            );
+            let r = ui.add_enabled(errors.is_empty(), btn);
+            let r = if video { r.on_hover_text(tip) } else { r };
+            if r.clicked() {
                 if video {
-                    let add = egui::Button::new(tr!("➕ File d'attente", "➕ Queue")).min_size(Vec2::new(0.0, 32.0));
-                    let tip = "Garde ce plan (caméra, animation, éclairage) avec ces réglages d'export : \
-                               modifiez ensuite le projet et ajoutez-en d'autres, puis exportez toute la file";
-                    if ui.add_enabled(errors.is_empty(), add).on_hover_text(tip).clicked() {
-                        self.request_export(true);
-                    }
-                    let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting).count();
-                    if waiting > 0 {
-                        let run = egui::Button::new(egui::RichText::new(trf!("⏭  Exporter la file ({waiting})", "⏭  Export the queue ({waiting})")).strong())
-                            .min_size(Vec2::new(0.0, 32.0));
-                        if ui.add(run).on_hover_text(tr!("Exporte les vidéos en attente l'une après l'autre", "Exports the queued videos one after another")).clicked() {
-                            self.queue_start();
-                        }
+                    self.request_export(false);
+                } else {
+                    self.take_photo();
+                    self.export.message = self.status.clone();
+                    self.export.error = self.status.starts_with(tr!("Erreur", "Error"));
+                }
+            }
+            if video {
+                let add = egui::Button::new(tr!("➕ File d'attente", "➕ Queue")).min_size(Vec2::new(0.0, 32.0));
+                let tip = tr!(
+                    "Garde ce plan (projet et réglages d'export) sans le lancer : ajoutez-en d'autres, puis exportez toute la file",
+                    "Keeps this shot (project and export settings) without starting it: add more, then export the whole queue"
+                );
+                if ui.add_enabled(errors.is_empty(), add).on_hover_text(tip).clicked() {
+                    self.request_export(true);
+                }
+                let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting && !q.go).count();
+                if waiting > 0 {
+                    let run = egui::Button::new(egui::RichText::new(trf!("⏭  Exporter la file ({waiting})", "⏭  Export the queue ({waiting})")).strong())
+                        .min_size(Vec2::new(0.0, 32.0));
+                    if ui.add(run).on_hover_text(tr!("Exporte les vidéos en attente l'une après l'autre", "Exports the queued videos one after another")).clicked() {
+                        self.queue_start();
                     }
                 }
             }
@@ -1719,25 +1681,37 @@ impl StudioApp {
     }
 
     fn progress_ui(&mut self, ui: &mut egui::Ui) {
-        let total = self.export.count.max(1);
-        let elapsed = self.export.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-        let rendered = self.export.current.unwrap_or(total);
+        let Some(q) = self.export.current() else { return };
+        let t = &q.track;
+        let total = t.count.max(1);
+        let stopping = self.export.run.as_ref().is_some_and(|r| r.stopping);
+        ui.horizontal(|ui| {
+            ui.label(egui::RichText::new(&q.file).strong());
+            ui.label(egui::RichText::new(&q.details).small().weak());
+        });
+        let Some(started) = t.started else {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(if stopping { tr!("Arrêt en cours…", "Stopping…") } else { tr!("Chargement du projet…", "Loading the project…") });
+            });
+            self.stop_button(ui, stopping);
+            return;
+        };
+        let elapsed = started.elapsed().as_secs_f32();
+        let (rendered, done) = (t.rendered, t.done);
         ui.add(egui::ProgressBar::new(rendered as f32 / total as f32).text(trf!("Rendu : image {rendered} / {total}", "Rendering: frame {rendered} / {total}")));
-        if let Some(ex) = &self.export.exporter {
-            let done = ex.progress.done.load(Ordering::Relaxed);
-            let stage = ex.progress.stage.load(Ordering::Relaxed);
-            let rate = if elapsed > 0.5 { done as f32 / elapsed } else { 0.0 };
-            let what = match (self.export.format, stage) {
-                (Some(VideoFormat::Gif), _) => trf!("GIF : image {done} / {total}", "GIF: frame {done} / {total}"),
-                (Some(VideoFormat::Sequence), _) => trf!("Écriture : image {done} / {total}", "Writing: frame {done} / {total}"),
-                (_, 1) => trf!("Mise de côté pour les 2 passes : {done} / {total}", "Staging for the 2 passes: {done} / {total}"),
-                (_, 2) => trf!("Passe 1 / 2 (analyse) : {done} / {total}", "Pass 1 / 2 (analysis): {done} / {total}"),
-                (_, 3) => trf!("Passe 2 / 2 (encodage) : {done} / {total}", "Pass 2 / 2 (encoding): {done} / {total}"),
-                _ => trf!("Encodage : {done} / {total} ({} images/s)", "Encoding: {done} / {total} ({} fps)", fr_num(rate as f64, 1)),
-            };
-            ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(what));
-        }
-        let text = match self.eta() {
+        let rate = if elapsed > 0.5 { done as f32 / elapsed } else { 0.0 };
+        let what = match (t.format, t.stage) {
+            (VideoFormat::Gif, _) => trf!("GIF : image {done} / {total}", "GIF: frame {done} / {total}"),
+            (VideoFormat::Sequence, _) => trf!("Écriture : image {done} / {total}", "Writing: frame {done} / {total}"),
+            (_, 1) => trf!("Mise de côté pour les 2 passes : {done} / {total}", "Staging for the 2 passes: {done} / {total}"),
+            (_, 2) => trf!("Passe 1 / 2 (analyse) : {done} / {total}", "Pass 1 / 2 (analysis): {done} / {total}"),
+            (_, 3) => trf!("Passe 2 / 2 (encodage) : {done} / {total}", "Pass 2 / 2 (encoding): {done} / {total}"),
+            _ => trf!("Encodage : {done} / {total} ({} images/s)", "Encoding: {done} / {total} ({} fps)", fr_num(rate as f64, 1)),
+        };
+        ui.add(egui::ProgressBar::new(done as f32 / total as f32).text(what));
+        let text = match self.eta(t) {
+            _ if stopping => tr!("Arrêt en cours : le fichier se termine avec les images déjà rendues…", "Stopping: finishing the file with the frames already rendered…").into(),
             Eta::Total(rest) => trf!("⏱ Temps restant : {}", "⏱ Time left: {}", fmt_dur(rest)),
             Eta::RenderOnly(rest) => trf!(
                 "⏱ Rendu terminé dans {}, puis 2 passes d'encodage (durée estimée dès la 1re passe)",
@@ -1747,27 +1721,64 @@ impl StudioApp {
             Eta::Unknown => tr!("⏱ Estimation du temps restant…", "⏱ Estimating the time left…").into(),
         };
         ui.label(egui::RichText::new(text).strong());
-        ui.ctx().request_repaint_after(Duration::from_millis(100));
+        self.stop_button(ui, stopping);
     }
 
-    /// Clé des vitesses d'encodage mémorisées pour une passe (1 ou 2) de l'export en cours.
-    fn speed_key(&self, pass: u8) -> String {
-        format!("{}:{pass}", self.export.speed_key)
+    /// Bouton d'arrêt de l'export en cours, et de ceux qui devaient suivre.
+    fn stop_button(&mut self, ui: &mut egui::Ui, stopping: bool) {
+        let more = self.export.queue.iter().any(|q| q.status == QueueStatus::Waiting && q.go);
+        let abandoned = self.export.run.as_ref().is_some_and(|r| r.abandoned);
+        let two_pass = self.export.current().is_some_and(|q| q.track.two_pass && q.track.started.is_some());
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!stopping, egui::Button::new(tr!("■  Arrêter", "■  Stop"))).clicked() {
+                self.stop_export(false);
+            }
+            if stopping && two_pass {
+                let tip = tr!("N'attend pas les 2 passes : la vidéo n'est pas écrite", "Does not wait for the 2 passes: the video is not written");
+                if ui.add_enabled(!abandoned, egui::Button::new(tr!("✖  Abandonner", "✖  Abandon"))).on_hover_text(tip).clicked() {
+                    self.abandon_export();
+                }
+            }
+            if more && ui.button(tr!("■  Arrêter la file", "■  Stop the queue")).clicked() {
+                self.stop_export(true);
+            }
+        });
+    }
+
+    /// Avancement dans la barre d'état ; un clic ouvre la fenêtre d'export.
+    pub(super) fn export_status_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(q) = self.export.current() else { return };
+        let t = &q.track;
+        let mut text = if t.started.is_none() {
+            trf!("🎬 {} : chargement…", "🎬 {}: loading…", q.file)
+        } else {
+            // les 2 passes suivent le rendu : trois étapes de même poids
+            let part = t.done as f32 / t.count.max(1) as f32;
+            let part = if t.two_pass { (t.stage.saturating_sub(1) as f32 + part) / 3.0 } else { part };
+            format!("🎬 {} : {:.0} %", q.file, part * 100.0)
+        };
+        if let Eta::Total(rest) = self.eta(t) {
+            text += &trf!(" · fin dans {}", " · done in {}", fmt_dur(rest));
+        }
+        if ui.small_button(text).on_hover_text(tr!("Ouvrir la fenêtre d'export", "Open the export window")).clicked() {
+            self.open_export(ExportTab::Video);
+        }
+        ui.separator();
     }
 
     /// Durée prévue d'une passe d'après les vitesses mesurées lors d'exports précédents.
-    fn known_pass_secs(&self, pass: u8) -> Option<f32> {
-        let mpx = self.config.export.encode_speeds.get(&self.speed_key(pass)).copied().filter(|v| *v > 0.0)?;
-        Some((self.export.count as f64 * self.export.pixels / 1e6 / mpx as f64) as f32)
+    fn known_pass_secs(&self, t: &Track, pass: u8) -> Option<f32> {
+        let mpx = self.config.export.encode_speeds.get(&format!("{}:{pass}", t.speed_key)).copied().filter(|v| *v > 0.0)?;
+        Some((t.count as f64 * t.pixels / 1e6 / mpx as f64) as f32)
     }
 
     /// Mémorise la vitesse d'une passe qui vient de se terminer (moyennée avec la précédente).
-    fn learn_pass_speed(&mut self, pass: u8, secs: f32) {
-        if secs < 1.0 || self.export.count < 10 {
+    fn learn_pass_speed(&mut self, t: &Track, pass: u8, secs: f32) {
+        if secs < 1.0 || t.count < 10 {
             return;
         }
-        let mpx = (self.export.count as f64 * self.export.pixels / 1e6 / secs as f64) as f32;
-        let key = self.speed_key(pass);
+        let mpx = (t.count as f64 * t.pixels / 1e6 / secs as f64) as f32;
+        let key = format!("{}:{pass}", t.speed_key);
         let v = match self.config.export.encode_speeds.get(&key) {
             Some(old) if *old > 0.0 => (old + mpx) / 2.0,
             _ => mpx,
@@ -1776,102 +1787,44 @@ impl StudioApp {
         self.config.save();
     }
 
-    /// Suit les changements d'étape du fil d'écriture (durée de chaque passe).
-    fn track_stage(&mut self) {
-        let Some(ex) = &self.export.exporter else { return };
-        let done = ex.progress.done.load(Ordering::Relaxed);
-        if self.export.done_at.is_none_or(|(n, _)| n != done) {
-            self.export.done_at = Some((done, Instant::now()));
-        }
-        let stage = ex.progress.stage.load(Ordering::Relaxed);
-        if stage == self.export.stage {
-            return;
-        }
-        let now = Instant::now();
-        if self.export.stage == 2 && stage == 3 {
-            let secs = self.export.stage_at.map(|t| (now - t).as_secs_f32());
-            self.export.pass1_secs = secs;
-            if let Some(s) = secs {
-                self.learn_pass_speed(1, s);
-            }
-        }
-        self.export.stage = stage;
-        self.export.stage_at = Some(now);
-    }
-
     /// Temps restant de l'export en cours, d'après la vitesse depuis le début de chaque étape.
-    fn eta(&self) -> Eta {
-        let total = self.export.count.max(1);
-        let elapsed = self.export.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-        let Some(ex) = &self.export.exporter else { return Eta::Unknown };
-        let done = ex.progress.done.load(Ordering::Relaxed).min(total);
+    fn eta(&self, t: &Track) -> Eta {
+        let total = t.count.max(1);
+        let Some(started) = t.started else { return Eta::Unknown };
+        let elapsed = started.elapsed().as_secs_f32();
+        let done = t.done.min(total);
         // reste d'une étape commencée depuis `secs` et arrivée à `done` images
-        let since = self.export.done_at.filter(|(n, _)| *n == done).map_or(0.0, |(_, t)| t.elapsed().as_secs_f32());
+        let since = t.done_at.map_or(0.0, |at| at.elapsed().as_secs_f32());
         let rest = |secs: f32, done: usize| time_left(secs, since, done, total);
-        if !self.export.two_pass {
+        if !t.two_pass {
             // rendu et écriture vont de pair : la vitesse de bout de chaîne fait foi
             return rest(elapsed, done).map_or(Eta::Unknown, Eta::Total);
         }
-        let in_stage = self.export.stage_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(elapsed);
-        match self.export.stage {
+        let in_stage = t.stage_at.map(|t| t.elapsed().as_secs_f32()).unwrap_or(elapsed);
+        match t.stage {
             // rendu (images mises de côté), puis les 2 passes
             0 | 1 => {
                 let Some(render) = rest(elapsed, done) else { return Eta::Unknown };
-                match self.known_pass_secs(1) {
-                    Some(p1) => Eta::Total(render + p1 + self.known_pass_secs(2).unwrap_or(p1)),
+                match self.known_pass_secs(t, 1) {
+                    Some(p1) => Eta::Total(render + p1 + self.known_pass_secs(t, 2).unwrap_or(p1)),
                     None => Eta::RenderOnly(render),
                 }
             }
             2 => {
-                let p1 = rest(in_stage, done).or_else(|| self.known_pass_secs(1).map(|s| (s - in_stage).max(0.0)));
+                let p1 = rest(in_stage, done).or_else(|| self.known_pass_secs(t, 1).map(|s| (s - in_stage).max(0.0)));
                 let Some(p1) = p1 else { return Eta::Unknown };
                 // seconde passe : vitesse connue, sinon aussi longue que la première
-                let p2 = self.known_pass_secs(2).unwrap_or(in_stage + p1);
+                let p2 = self.known_pass_secs(t, 2).unwrap_or(in_stage + p1);
                 Eta::Total(p1 + p2)
             }
             _ => {
                 let p2 = rest(in_stage, done).or_else(|| {
-                    let s = self.known_pass_secs(2).or(self.export.pass1_secs)?;
+                    let s = self.known_pass_secs(t, 2).or(t.pass1_secs)?;
                     Some((s - in_stage).max(0.0))
                 });
                 p2.map_or(Eta::Unknown, Eta::Total)
             }
         }
-    }
-
-    // -------------------------------------------------------------- file d'attente
-
-    fn capture_state(&self) -> ProjectState {
-        ProjectState {
-            scene: self.scene.snapshot(),
-            lighting: self.lighting.clone(),
-            post_fx: self.post_fx,
-            particles: self.particles.clone(),
-            grid_yaw: self.grid_yaw,
-            grid_origin: self.grid_origin,
-            fps: self.fps,
-            start: self.start,
-            end: self.end,
-            marks: self.export.marks,
-        }
-    }
-
-    fn apply_state(&mut self, s: &ProjectState) {
-        self.scene.replace(&s.scene);
-        self.lighting = s.lighting.clone();
-        self.post_fx = s.post_fx;
-        self.particles = s.particles.clone();
-        self.grid_yaw = s.grid_yaw;
-        self.grid_origin = s.grid_origin;
-        self.fps = s.fps;
-        self.start = s.start;
-        self.end = s.end;
-        self.export.marks = s.marks;
-        self.scene.evaluate(self.frame);
-        // panorama, particules et post-traitement envoyés au rendu tout de suite : le premier
-        // export de la file est rendu dans cette même image
-        self.sync_lighting();
-        self.force_render = true;
     }
 
     /// Vrai si une vidéo nommée `name` remplacerait un fichier du dossier de sortie.
@@ -1882,7 +1835,12 @@ impl StudioApp {
     /// Vrai si un export en attente dans la file porte déjà ce nom, au même endroit.
     fn queue_has(&self, name: &str) -> bool {
         let (dir, format) = (self.config.export.dir.trim(), self.config.export.video.format);
-        self.export.queue.iter().any(|q| q.dir == dir && q.video.format == format && video_name(&q.video).eq_ignore_ascii_case(name))
+        self.export.queue.iter().any(|q| {
+            matches!(q.status, QueueStatus::Waiting | QueueStatus::Running)
+                && q.dir == dir
+                && q.video.format == format
+                && video_name(&q.video).eq_ignore_ascii_case(name)
+        })
     }
 
     /// Bouton « Exporter » (ou « File d'attente ») : si le fichier existe déjà, on demande d'abord.
@@ -1903,11 +1861,7 @@ impl StudioApp {
         if let Some(n) = name {
             self.config.export.video.name = n;
         }
-        if queue {
-            self.queue_add(overwrite);
-        } else {
-            self.start_export();
-        }
+        self.queue_add(!queue, overwrite);
         if self.config.export.video.name != kept {
             self.config.export.video.name = kept;
             self.config.save();
@@ -1985,8 +1939,9 @@ impl StudioApp {
         }
     }
 
-    /// Met l'export réglé en file d'attente, avec l'état actuel du projet.
-    fn queue_add(&mut self, overwrite: bool) {
+    /// Ajoute l'export réglé, avec une copie du projet tel qu'il est ; `go` : à lancer dès que
+    /// possible, sinon il attend « Exporter la file ».
+    fn queue_add(&mut self, go: bool, overwrite: bool) {
         if let Some(e) = self.video_errors().first() {
             self.export.message = e.clone();
             self.export.error = true;
@@ -1994,7 +1949,7 @@ impl StudioApp {
         }
         let mut video = self.config.export.video.clone();
         let dir = self.config.export.dir.trim().to_string();
-        // deux exports de la file n'écrivent jamais le même fichier : film, film_2, film_3...
+        // deux exports demandés n'écrivent jamais le même fichier : film, film_2, film_3...
         // (ni un fichier déjà là, sauf accord)
         let base = video_name(&video);
         let mut name = base.clone();
@@ -2012,138 +1967,270 @@ impl StudioApp {
         let (w, h) = self.video_size();
         let rate = self.export_rate();
         let (a, b) = self.export_range();
-        let what = match video.format.codec() {
+        let codec = video.format.codec();
+        let what = match codec {
             Some(c) => format!("{} · {}", video.format.label(), video.encoder.short(c)),
             None => video.format.label().to_string(),
         };
         let details = trf!("{what}  ·  {w} × {h}  ·  {} i/s  ·  images {a} à {b} ({count})", "{what}  ·  {w} × {h}  ·  {} fps  ·  frames {a} to {b} ({count})", rate.label());
+        let job = match self.job_spec(self.export.ffmpeg().map(|f| f.exe.clone())) {
+            Ok(j) => j,
+            Err(e) => {
+                self.export.message = trf!("Erreur : {e:#}", "Error: {e:#}");
+                self.export.error = true;
+                return;
+            }
+        };
+        let track = Track {
+            format: video.format,
+            count,
+            two_pass: codec.is_some() && video.mode == RateMode::Vbr2 && video.encoder.true_two_pass(),
+            speed_key: match video.encoder {
+                Backend::Builtin => format!("{codec:?}:{:?}", video.speed),
+                b => format!("{codec:?}:{:?}:{b:?}", video.speed),
+            },
+            pixels: w as f64 * h as f64,
+            launched: Instant::now(),
+            started: None,
+            rendered: 0,
+            done: 0,
+            stage: 0,
+            stage_at: None,
+            done_at: None,
+            pass1_secs: None,
+        };
         video.name = name;
-        let state = self.capture_state();
-        self.export.queue.push(QueueItem { file, details, state, video, dir, status: QueueStatus::Waiting, overwrite });
-        let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting).count();
-        self.export.message = trf!("Ajouté à la file d'attente ({waiting} en attente). Vous pouvez modifier le projet et en ajouter d'autres.", "Added to the queue ({waiting} waiting). You can change the project and add more.");
+        self.export.queue.push(QueueItem { file, details, video, dir, job: Some(Box::new(job)), track, status: QueueStatus::Waiting, go, overwrite });
+        self.config.save();
         self.export.error = false;
+        self.export.message = if !go {
+            let waiting = self.export.queue.iter().filter(|q| q.status == QueueStatus::Waiting).count();
+            trf!("Ajouté à la file d'attente ({waiting} en attente). Vous pouvez modifier le projet et en ajouter d'autres.", "Added to the queue ({waiting} waiting). You can change the project and add more.")
+        } else if self.export.running() {
+            tr!("Cet export suivra celui qui est en cours.", "This export will follow the one in progress.").into()
+        } else {
+            tr!("Vous pouvez continuer à travailler, ou ouvrir un autre projet.", "You can go on working, or open another project.").into()
+        };
     }
 
     /// Exporte les exports en attente, l'un après l'autre.
     fn queue_start(&mut self) {
-        if self.export.busy() || self.export.queue_run.is_some() {
-            return;
+        for q in &mut self.export.queue {
+            q.go |= q.status == QueueStatus::Waiting;
         }
-        if !self.export.queue.iter().any(|q| q.status == QueueStatus::Waiting) {
-            return;
-        }
-        self.export.queue_run = Some(QueueRun {
-            current: None,
-            restore: self.capture_state(),
-            video: self.config.export.video.clone(),
-            dir: self.config.export.dir.clone(),
-            started: Instant::now(),
-            stop: false,
-        });
-        self.queue_next();
     }
 
-    /// Lance le prochain export en attente, ou termine la file.
-    fn queue_next(&mut self) {
-        loop {
-            let Some(run) = &self.export.queue_run else { return };
-            if run.stop {
-                break;
+    /// Arrête l'export en cours ; `all` : ceux qui devaient suivre restent en attente.
+    fn stop_export(&mut self, all: bool) {
+        if all {
+            for q in &mut self.export.queue {
+                q.go = false;
             }
-            let Some(i) = self.export.queue.iter().position(|q| q.status == QueueStatus::Waiting) else { break };
-            if let Some(run) = &mut self.export.queue_run {
-                run.current = Some(i);
-            }
-            let q = &mut self.export.queue[i];
-            // fichier apparu depuis l'ajout à la file : numéroté, personne n'est là pour répondre
-            let (name, folder) = (video_name(&q.video), PathBuf::from(&q.dir));
-            let exists = |n: &str| folder.join(video_file(&q.video, n)).exists();
-            if !q.overwrite && exists(&name) {
-                let name = export::numbered_name(&name, exists);
-                q.file = video_file(&q.video, &name);
-                q.video.name = name;
-            }
-            q.status = QueueStatus::Running;
-            let (state, video, dir) = (q.state.clone(), q.video.clone(), q.dir.clone());
-            self.apply_state(&state);
-            self.config.export.video = video;
-            self.config.export.dir = dir;
-            self.config.export.tab = ExportTab::Video;
-            self.start_export();
-            if self.export.busy() {
+        }
+        if let Some(r) = &mut self.export.run {
+            // déjà en cours d'arrêt : c'est la file qu'on arrête
+            if r.stopping {
                 return;
             }
-            // lancement impossible (dossier, réglages) : on passe au suivant
-            self.export.queue[i].status = QueueStatus::Failed(self.export.message.clone());
+            r.stopping = true;
+            r.worker.stop();
         }
-        self.queue_finish();
     }
 
-    /// À chaque image : l'export en cours de la file est fini, on passe au suivant.
-    fn queue_tick(&mut self) {
-        let Some(run) = &self.export.queue_run else { return };
-        if self.export.busy() {
-            return;
+    /// Abandonne l'encodage en 2 passes d'un export déjà arrêté : la vidéo n'est pas écrite.
+    fn abandon_export(&mut self) {
+        if let Some(r) = self.export.run.as_mut().filter(|r| r.stopping && !r.abandoned) {
+            r.abandoned = true;
+            r.worker.stop();
         }
-        if let Some(q) = run.current.and_then(|i| self.export.queue.get_mut(i)) {
-            if q.status == QueueStatus::Running {
-                q.status = if self.export.error {
-                    QueueStatus::Failed(self.export.message.clone())
-                } else {
-                    QueueStatus::Done(self.export.output.display().to_string())
-                };
+    }
+
+    /// À chaque image : relève les nouvelles de l'export en cours, puis lance le suivant.
+    pub(super) fn export_tick(&mut self, ctx: &egui::Context) {
+        while let Some(e) = self.export.run.as_ref().and_then(|r| r.worker.events.try_recv().ok()) {
+            self.export_event(e);
+        }
+        while self.export.run.is_none() {
+            let Some(i) = self.export.queue.iter().position(|q| q.status == QueueStatus::Waiting && q.go) else { break };
+            self.export_launch(i, ctx);
+        }
+        if self.export.running() {
+            // le décompte avance entre deux nouvelles
+            ctx.request_repaint_after(Duration::from_millis(500));
+        }
+    }
+
+    fn export_launch(&mut self, i: usize, ctx: &egui::Context) {
+        let q = &mut self.export.queue[i];
+        // fichier apparu depuis l'ajout à la file : numéroté, personne n'est là pour répondre
+        let (name, folder) = (video_name(&q.video), PathBuf::from(&q.dir));
+        let exists = |n: &str| folder.join(video_file(&q.video, n)).exists();
+        if !q.overwrite && exists(&name) {
+            let name = export::numbered_name(&name, exists);
+            q.file = video_file(&q.video, &name);
+            q.video.name = name;
+        }
+        let Some(mut job) = q.job.take() else {
+            q.status = QueueStatus::Stopped;
+            return;
+        };
+        job.video = q.video.clone();
+        q.track.launched = Instant::now();
+        match Worker::spawn(&job, ctx) {
+            Ok(worker) => {
+                q.status = QueueStatus::Running;
+                self.export.run = Some(Run { worker, result: None, note: None, stopping: false, abandoned: false, partial: false });
+            }
+            Err(e) => {
+                self.export.message = trf!("Erreur : {e:#}", "Error: {e:#}");
+                self.export.error = true;
+                self.status = self.export.message.clone();
+                q.status = QueueStatus::Failed(format!("{e:#}"));
             }
         }
-        self.queue_next();
     }
 
-    /// Fin de la file : le projet et les réglages de l'utilisateur reviennent.
-    fn queue_finish(&mut self) {
-        let Some(run) = self.export.queue_run.take() else { return };
-        self.apply_state(&run.restore);
-        self.config.export.video = run.video;
-        self.config.export.dir = run.dir;
-        self.config.save();
-        let q = &self.export.queue;
-        let done = q.iter().filter(|q| matches!(q.status, QueueStatus::Done(_))).count();
-        let failed = q.iter().filter(|q| matches!(q.status, QueueStatus::Failed(_))).count();
-        let mut msg = if run.stop {
-            trf!("File d'attente arrêtée après {} : {done} export(s) terminé(s)", "Queue stopped after {}: {done} export(s) finished", fmt_dur(run.started.elapsed().as_secs_f32()))
-        } else {
-            trf!("✔ File d'attente terminée en {} : {done} export(s)", "✔ Queue finished in {}: {done} export(s)", fmt_dur(run.started.elapsed().as_secs_f32()))
-        };
-        if failed > 0 {
-            msg += &trf!(", {failed} en échec", ", {failed} failed");
+    fn export_event(&mut self, e: Event) {
+        let Some(run) = &mut self.export.run else { return };
+        let Some(i) = self.export.queue.iter().position(|q| q.status == QueueStatus::Running) else { return };
+        let q = &mut self.export.queue[i];
+        let now = Instant::now();
+        match e {
+            Event::Started => {
+                q.track.started = Some(now);
+                q.track.stage_at = Some(now);
+            }
+            Event::Progress { rendered, done, stage } => {
+                let t = &mut q.track;
+                t.rendered = rendered;
+                if t.done != done || t.stage != stage {
+                    t.done_at = Some(now);
+                }
+                t.done = done;
+                if t.stage != stage {
+                    let pass1 = (t.stage == 2 && stage == 3).then(|| t.stage_at.map(|a| (now - a).as_secs_f32())).flatten();
+                    t.stage = stage;
+                    t.stage_at = Some(now);
+                    if let Some(s) = pass1 {
+                        t.pass1_secs = Some(s);
+                        // arrêté en route, la passe n'a traité qu'une partie des images
+                        if !run.stopping {
+                            let t = t.clone();
+                            self.learn_pass_speed(&t, 1, s);
+                        }
+                    }
+                }
+            }
+            Event::Done { path, note } => {
+                run.result = Some(QueueStatus::Done(path.display().to_string()));
+                run.note = note;
+            }
+            Event::Stopped { file } => {
+                run.result = Some(QueueStatus::Stopped);
+                run.partial = file;
+            }
+            Event::Failed(e) => run.result = Some(QueueStatus::Failed(e)),
+            Event::Closed => {
+                let mut run = self.export.run.take().unwrap();
+                let result = run.result.take().unwrap_or_else(|| QueueStatus::Failed(run.worker.crash()));
+                let t = q.track.clone();
+                let file = q.file.clone();
+                q.status = result.clone();
+                self.export_finished(&file, &t, result, run.partial, run.note);
+            }
         }
-        self.export.message = msg;
-        self.export.error = failed > 0;
+    }
+
+    fn export_finished(&mut self, file: &str, t: &Track, result: QueueStatus, partial: bool, note: Option<String>) {
+        let secs = fmt_dur(t.launched.elapsed().as_secs_f32());
+        self.export.error = matches!(result, QueueStatus::Failed(_));
+        self.export.close_failed |= self.export.error;
+        self.export.message = match result {
+            QueueStatus::Done(path) => {
+                if t.two_pass && t.stage == 3 {
+                    if let Some(at) = t.stage_at {
+                        self.learn_pass_speed(t, 2, at.elapsed().as_secs_f32());
+                    }
+                }
+                let note = note.map(|n| format!("  ·  ⚠ {n}")).unwrap_or_default();
+                if t.format == VideoFormat::Sequence {
+                    trf!("✔ {} images écrites en {secs} dans {path}", "✔ {} images written in {secs} to {path}", t.count)
+                } else {
+                    trf!("✔ Écrit en {secs} : {path}", "✔ Written in {secs}: {path}") + &note
+                }
+            }
+            QueueStatus::Failed(e) => trf!("Erreur d'export de {file} : {e}", "Error while exporting {file}: {e}"),
+            // arrêté pendant le chargement, ou abandonné : rien n'est écrit
+            _ if !partial => trf!("Export de {file} arrêté.", "Export of {file} stopped."),
+            _ if t.format == VideoFormat::Sequence => tr!("Arrêté : les images déjà rendues sont écrites.", "Stopped: the frames already rendered are written.").into(),
+            _ => tr!("Arrêté : le fichier contient les images déjà rendues.", "Stopped: the file contains the frames already rendered.").into(),
+        };
         self.status = self.export.message.clone();
     }
 
-    /// Arrête l'export en cours et la file.
-    fn queue_stop(&mut self) {
-        if let Some(run) = &mut self.export.queue_run {
-            run.stop = true;
-            if let Some(q) = run.current.and_then(|i| self.export.queue.get_mut(i)) {
-                if q.status == QueueStatus::Running {
-                    q.status = QueueStatus::Stopped;
-                }
+    /// Fermeture de l'application pendant un export : il s'arrêterait avec elle, on demande d'abord.
+    pub(super) fn export_close_modal(&mut self, ctx: &egui::Context) {
+        if ctx.input(|i| i.viewport().close_requested()) && self.export.running() && !self.export.close_ok {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if !self.export.closing {
+                self.export.close_failed = false;
             }
+            self.export.closing = true;
         }
-        self.stop_export();
+        if !self.export.closing {
+            return;
+        }
+        if !self.export.running() {
+            // fini pendant la question
+            self.export.closing = false;
+            if self.export.close_failed {
+                // personne n'était peut-être là : l'erreur doit se voir
+                self.restart_after_exit = false;
+                self.open_export(ExportTab::Video);
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+        let two_pass = self.export.current().is_some_and(|q| q.track.two_pass);
+        let modal = egui::Modal::new(egui::Id::new("export_close")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading(tr!("Un export est en cours", "An export is running"));
+            ui.label(if two_pass {
+                tr!(
+                    "Fermer PlanetStudio l'abandonne : une vidéo en 2 passes n'est écrite qu'à la fin.",
+                    "Closing PlanetStudio abandons it: a 2-pass video is only written at the end."
+                )
+            } else {
+                tr!(
+                    "Fermer PlanetStudio l'arrête : le fichier ne contiendra que les images déjà rendues.",
+                    "Closing PlanetStudio stops it: the file will only contain the frames already rendered."
+                )
+            });
+            ui.label(tr!(
+                "Laissez cette fenêtre ouverte pour que l'application se ferme toute seule à la fin de l'export.",
+                "Leave this window open and the application closes by itself when the export is done."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let stop = egui::RichText::new(tr!("Arrêter et fermer", "Stop and close")).color(Color32::from_rgb(240, 110, 90));
+                (ui.button(tr!("Continuer à travailler", "Keep working")).clicked(), ui.button(stop).clicked())
+            })
+            .inner
+        });
+        let (keep, stop) = modal.inner;
+        if stop {
+            self.export.closing = false;
+            self.export.close_ok = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        } else if keep || modal.should_close() {
+            self.export.closing = false;
+            self.restart_after_exit = false;
+        }
     }
 
-    /// Fermeture de l'application pendant la file : arrêt et retour au projet de l'utilisateur.
-    pub(super) fn queue_abort(&mut self) {
-        if self.export.queue_run.is_some() {
-            self.queue_stop();
-            self.queue_finish();
-        }
-    }
-
-    /// Liste de la file ; `editable` : boutons pour retirer un export.
-    fn queue_list_ui(&mut self, ui: &mut egui::Ui, editable: bool) {
+    /// Liste des exports demandés.
+    fn queue_list_ui(&mut self, ui: &mut egui::Ui) {
         let mut remove = None;
         let accent = ui.visuals().selection.bg_fill;
         for (i, q) in self.export.queue.iter().enumerate() {
@@ -2159,7 +2246,7 @@ impl StudioApp {
                 ui.vertical(|ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(format!("{}.  {}", i + 1, q.file)).strong());
-                        if editable && q.status != QueueStatus::Running && ui.small_button("✖").on_hover_text(tr!("Retirer de la file", "Remove from the queue")).clicked() {
+                        if q.status != QueueStatus::Running && ui.small_button("✖").on_hover_text(tr!("Retirer de la file", "Remove from the queue")).clicked() {
                             remove = Some(i);
                         }
                     });
@@ -2193,290 +2280,25 @@ impl StudioApp {
         section(ui, tr!("File d'attente", "Queue"), true, |ui| {
             hint(
                 ui,
-                tr!("Chaque export garde le projet tel qu'il était à son ajout (caméra, animation, éclairage, \
-                 post-traitement) ; le décor (carte) reste celui du moment de l'export.", "Each export keeps the project as it was when added (camera, animation, lighting, post-processing); the scenery (map) stays the one at export time."),
+                tr!("Chaque export garde le projet tel qu'il était à son ajout, décor compris : vous pouvez le \
+                 modifier ou en ouvrir un autre.", "Each export keeps the project as it was when added, scenery included: you can change it or open another one."),
             );
             ui.add_space(2.0);
-            self.queue_list_ui(ui, true);
+            self.queue_list_ui(ui);
             let finished = self.export.queue.iter().any(|q| !matches!(q.status, QueueStatus::Waiting | QueueStatus::Running));
             ui.horizontal(|ui| {
                 if finished && ui.small_button(tr!("Retirer les terminés", "Remove finished")).clicked() {
-                    self.export.queue.retain(|q| q.status == QueueStatus::Waiting);
+                    self.export.queue.retain(|q| matches!(q.status, QueueStatus::Waiting | QueueStatus::Running));
                 }
                 if ui.small_button(tr!("Tout retirer", "Remove all")).clicked() {
-                    self.export.queue.clear();
+                    self.export.queue.retain(|q| q.status == QueueStatus::Running);
                 }
             });
         });
-    }
-
-    /// Fenêtre bloquante pendant la file : avancement et arrêt.
-    fn queue_modal(&mut self, ctx: &egui::Context) {
-        egui::Modal::new(egui::Id::new("export_queue_modal")).show(ctx, |ui| {
-            ui.set_width(620.0);
-            let n = self.export.queue.len();
-            let k = self.export.queue_run.as_ref().and_then(|r| r.current).map_or(0, |i| i + 1);
-            ui.heading(trf!("File d'attente : export {k} / {n}", "Queue: export {k} / {n}"));
-            ui.label(egui::RichText::new(tr!("Le projet est remis tel quel à la fin de la file.", "The project is restored as it was at the end of the queue.")).weak());
-            ui.separator();
-            egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| self.queue_list_ui(ui, false));
-            ui.separator();
-            if self.export.busy() {
-                self.progress_ui(ui);
-            }
-            ui.add_space(4.0);
-            if ui.add(egui::Button::new(tr!("■  Arrêter la file", "■  Stop the queue")).min_size(Vec2::new(150.0, 30.0))).clicked() {
-                self.queue_stop();
-            }
-        });
-        ctx.request_repaint_after(Duration::from_millis(100));
-    }
-
-    // -------------------------------------------------------------- export
-
-    pub(super) fn start_export(&mut self) {
-        let errors = self.video_errors();
-        if let Some(e) = errors.first() {
-            self.export.message = e.clone();
-            self.export.error = true;
-            return;
-        }
-        let dir = PathBuf::from(self.config.export.dir.trim());
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.export.message = trf!("Dossier invalide : {e}", "Invalid folder: {e}");
-            self.export.error = true;
-            return;
-        }
-        let v = self.config.export.video.clone();
-        let rate = self.export_rate();
-        let (count, step) = self.export_frames();
-        let (a, _) = self.export_range();
-        let (mut w, mut h) = self.video_size();
-        let job = match v.format {
-            VideoFormat::H264 | VideoFormat::Hevc | VideoFormat::Av1 => {
-                // 4:2:0 : dimensions paires
-                w &= !1;
-                h &= !1;
-                let codec = v.format.codec().unwrap();
-                let name = export::clean_name(&v.name, &["mp4"], "film");
-                let params = VideoParams {
-                    codec,
-                    width: w,
-                    height: h,
-                    rate,
-                    mode: v.mode,
-                    target_bps: (v.target_mbps * 1e6) as u32,
-                    max_bps: (v.max_mbps.max(v.target_mbps) * 1e6) as u32,
-                    crf: v.crf(codec),
-                    speed: v.speed,
-                };
-                let path = dir.join(format!("{name}.mp4"));
-                match (v.encoder, self.export.ffmpeg()) {
-                    (Backend::Builtin, _) => Job::Video { path, params },
-                    (backend, Some(ff)) => Job::Ffmpeg { path, params, exe: ff.exe.clone(), backend },
-                    (_, None) => {
-                        self.export.message = tr!("ffmpeg introuvable", "ffmpeg not found").into();
-                        self.export.error = true;
-                        return;
-                    }
-                }
-            }
-            VideoFormat::Gif => {
-                let name = export::clean_name(&v.name, &["gif"], "film");
-                Job::Gif { path: dir.join(format!("{name}.gif")), width: w, height: h, rate, repeat: v.gif_loop }
-            }
-            VideoFormat::Sequence => {
-                let base = export::clean_name(&v.name, &[], "image");
-                Job::Sequence { dir: dir.clone(), base, format: v.seq_format, quality: v.seq_quality, width: w, height: h }
-            }
-        };
-        self.export.output = match &job {
-            Job::Video { path, .. } | Job::Ffmpeg { path, .. } | Job::Gif { path, .. } => path.clone(),
-            Job::Sequence { dir, .. } => dir.clone(),
-        };
-        let track = if v.sound && v.format != VideoFormat::Gif { self.soundtrack(a as f32, count as f64 * step, rate) } else { None };
-        match Exporter::start(job, track) {
-            Ok(ex) => self.export.exporter = Some(ex),
-            Err(e) => {
-                self.export.message = trf!("Erreur : {e:#}", "Error: {e:#}");
-                self.export.error = true;
-                return;
-            }
-        }
-        self.config.save();
-        self.playing = false;
-        self.export.message.clear();
-        self.export.error = false;
-        self.export.format = Some(v.format);
-        self.export.two_pass = v.format.codec().is_some() && v.mode == RateMode::Vbr2 && v.encoder.true_two_pass();
-        self.export.speed_key = match v.encoder {
-            Backend::Builtin => format!("{:?}:{:?}", v.format.codec(), v.speed),
-            b => format!("{:?}:{:?}:{b:?}", v.format.codec(), v.speed),
-        };
-        self.export.pixels = w as f64 * h as f64;
-        self.export.stage = 0;
-        self.export.pass1_secs = None;
-        self.export.done_at = None;
-        self.export.started = Some(Instant::now());
-        self.export.stage_at = self.export.started;
-        self.export.count = count;
-        self.export.first = a as f64;
-        self.export.step = step;
-        self.export.current = Some(0);
-        self.export.grid = v.grid;
-        // qualité des exports avant de créer la cible (l'anticrénelage en dépend)
-        let q = self.export_quality();
-        q.apply(&mut self.renderer, self.lighting.shadows);
-        self.export.supersample = q.export_supersample();
-        self.export.size = Some((w, h));
-    }
-
-    fn stop_export(&mut self) {
-        self.export.current = None;
-        self.export.size = None;
-        self.export.pending = None;
-        self.export.rendering = None;
-        self.renderer.release_export_target();
-        if let Some(mut ex) = self.export.exporter.take() {
-            // le fil termine ce qu'il a reçu : vidéo partielle, ou images déjà écrites
-            ex.close_input();
-            self.export.message = match self.export.format {
-                Some(VideoFormat::Sequence) => tr!("Arrêté : les images déjà rendues sont écrites.", "Stopped: the frames already rendered are written.").into(),
-                _ => tr!("Arrêté : le fichier contiendra les images déjà rendues.", "Stopped: the file will contain the frames already rendered.").into(),
-            };
-            self.export.error = false;
-            std::thread::spawn(move || {
-                let _ = ex.finish();
-            });
-        }
-    }
-
-    /// Avance l'export d'une image par mise à jour (l'interface reste réactive).
-    pub(super) fn export_step(&mut self, ctx: &egui::Context) {
-        self.queue_tick();
-        self.track_stage();
-        // 1) image en attente d'une place dans la file du fil d'écriture
-        if let Some(img) = self.export.pending.take() {
-            let Some(ex) = &self.export.exporter else { return };
-            match ex.try_push(img) {
-                Ok(None) => {}
-                Ok(Some(img)) => {
-                    self.export.pending = Some(img);
-                    ctx.request_repaint_after(Duration::from_millis(10));
-                    return;
-                }
-                Err(e) => {
-                    self.fail_export(e);
-                    return;
-                }
-            }
-        }
-        // 2) toutes les images sont envoyées : attendre la fin de l'écriture
-        if self.export.current.is_none() {
-            if self.export.exporter.as_ref().is_some_and(|e| e.is_finished()) {
-                let ex = self.export.exporter.take().unwrap();
-                let secs = self.export.started.map(|t| t.elapsed().as_secs_f32()).unwrap_or(0.0);
-                let note = ex.progress.clone();
-                let r = ex.finish();
-                let note = note.note.lock().ok().and_then(|mut n| n.take()).map(|n| format!("  ·  ⚠ {n}")).unwrap_or_default();
-                if r.is_ok() && self.export.two_pass && self.export.stage == 3 {
-                    if let Some(t) = self.export.stage_at {
-                        self.learn_pass_speed(2, t.elapsed().as_secs_f32());
-                    }
-                }
-                self.export.error = r.is_err();
-                self.export.message = match (r, self.export.format) {
-                    (Ok(p), Some(VideoFormat::Sequence)) => {
-                        trf!("✔ {} images écrites en {secs:.0} s dans {}", "✔ {} images written in {secs:.0} s to {}", self.export.count, p.display())
-                    }
-                    (Ok(p), _) => trf!("✔ Écrit en {secs:.0} s : {}", "✔ Written in {secs:.0} s: {}", p.display()) + &note,
-                    (Err(e), _) => trf!("Erreur d'écriture : {e:#}", "Error while writing: {e:#}"),
-                };
-                self.status = self.export.message.clone();
-            } else if self.export.exporter.is_some() {
-                ctx.request_repaint_after(Duration::from_millis(100));
-            }
-            return;
-        }
-        // 3) rendu de l'image courante
-        let Some(k) = self.export.current else { return };
-        let Some((w, h)) = self.export.size else {
-            self.export.current = None;
-            return;
-        };
-        let f = (self.export.first + k as f64 * self.export.step) as f32;
-        self.prepare_gunfire_export();
-        self.scene.evaluate(f);
-        self.apply_lighting_at(f);
-        self.apply_gunfire(f);
-        let view = self.real_shot(f);
-        self.set_focus(&view);
-        self.follow_flora(Some(view.eye));
-        let mut items = self.draw_items(false);
-        let aspect = w as f32 / h as f32;
-        self.motion_start(&mut items, f, |a, f0| Some(a.real_shot(f0).view_proj(aspect)));
-        let lines = if self.export.grid { self.ground_grid() } else { Lines::default() };
-        let s = self.export.supersample.max(1);
-        // l'image précédente n'est reprise qu'une fois celle-ci lancée : la carte graphique ne l'attend pas
-        let job = self.renderer.start_image(view.view_proj(aspect), view.eye, &items, &lines, w, h, s);
-        let last = k + 1 >= self.export.count;
-        let mut done: Vec<Vec<u8>> = self.export.rendering.replace(job).map(|j| self.renderer.finish_image(j)).into_iter().collect();
-        if last {
-            done.extend(self.export.rendering.take().map(|j| self.renderer.finish_image(j)));
-        }
-        // l'aperçu montre l'image rendue (quelques fois par seconde)
-        let show = self.export.open && self.export.preview.at.is_none_or(|t| t.elapsed() > Duration::from_millis(250));
-        if let Some(rgba) = done.last().filter(|_| show) {
-            let (pw, ph) = self.export.preview.want;
-            let (small, sw, sh) = shrink(rgba, w, h, pw.max(64), ph.max(64));
-            self.set_preview(ctx, &small, sw, sh);
-            self.export.preview.key = None;
-        }
-        if last {
-            self.export.current = None;
-            self.export.size = None;
-            self.renderer.release_export_target();
-            // envoyer les dernières images puis fermer l'entrée
-            for img in done {
-                let Some(ex) = &self.export.exporter else { break };
-                if let Err(e) = ex.push_blocking(img) {
-                    self.fail_export(e);
-                    return;
-                }
-            }
-            if let Some(ex) = self.export.exporter.as_mut() {
-                ex.close_input();
-            }
-            self.export.message = if self.export.two_pass { tr!("Encodage en deux passes…", "Two-pass encoding…").into() } else { tr!("Finalisation…", "Finishing…").into() };
-        } else {
-            self.export.pending = done.pop();
-            self.export.current = Some(k + 1);
-        }
-        self.scene.evaluate(self.frame);
-        ctx.request_repaint();
-    }
-
-    fn fail_export(&mut self, e: anyhow::Error) {
-        // l'erreur du fil d'écriture est plus parlante que « l'export s'est arrêté »
-        let msg = match self.export.exporter.take().map(|ex| ex.finish()) {
-            Some(Err(inner)) => trf!("Erreur : {inner:#}", "Error: {inner:#}"),
-            _ => trf!("Erreur : {e:#}", "Error: {e:#}"),
-        };
-        self.export.message = msg;
-        self.export.error = true;
-        self.export.current = None;
-        self.export.size = None;
-        self.export.pending = None;
-        self.export.rendering = None;
-        self.renderer.release_export_target();
     }
 
     /// Photo : l'image courante vue par la caméra de prise, avec les réglages de l'onglet Image.
     pub(super) fn take_photo(&mut self) {
-        if self.export.busy() {
-            self.status = tr!("Un export est en cours : photo impossible pour l'instant", "An export is running: no photo for now").into();
-            return;
-        }
         let i = self.config.export.image.clone();
         let (w, h) = self.image_size();
         let dir = PathBuf::from(self.config.export.dir.trim());
