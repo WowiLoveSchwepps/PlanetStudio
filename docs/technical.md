@@ -81,9 +81,10 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
   at 30 frames/s.
 - Impacts: `--impact Scorch_Explosion_lg:12,-30` adds an impact on the scenery, straight below the
   studio point (x, z); `--impact NAME:x,y,z,dx,dy,dz` adds it where the ray from (x, y, z) in
-  direction (dx, dy, dz) hits a surface (repeatable option).
+  direction (dx, dy, dz) hits a surface (repeatable option). With `auto` as the name, it adds the
+  bullet hole the game leaves on the material hit; the object and its material are printed.
 - Shots: `--fire 0,1.4,30,5` makes the first weapon of the scene fire 5 shots at the studio point
-  (x, y, z) from frame 0; a fifth value sets the material hit (`METAL`…). The instant shown is that
+  (x, y, z) from frame 0; a fifth value replaces the material found there (`METAL`…). The instant shown is that
   of `--bake-frame` or `--time`, and `--video` renders the whole burst.
 - Footsteps: `--steps auto` adds them to `--video` (or `--steps SNOW` to force a ground).
 - Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
@@ -210,8 +211,17 @@ crates/studio       the editor (eframe/egui + wgpu)
   `<Definitions>` with `SubDef_Default`): 3,446 events with their files, volume, pitch, delay,
   distance crossfade and fire rate. `rolloffScale` is taken as the distance within which the sound
   keeps its full volume: an interpretation.
+- **Surface materials**: the game knows what a bullet hits from two places. Objects have one material
+  each, `<MaterialType type="ROCKGREY"/>` in their `.adr` (`DEFAULT` or empty on many walls: same
+  impacts as `METAL`); their `.cdt` collision files hold none. The terrain has one per square meter:
+  the PhysX height grid of the `.cnk0` gives a number per cell, the last block of the tile turns it
+  into an ecosystem, and the `.zone` gives the ecosystem's material (`dirtlightbrown`, `snow`…).
+  Checked against the blend maps on five continents: where one ecosystem clearly dominates, at least
+  98.9% of cells agree. The impact table (`7DC723168BB962CE`) then gives, for each projectile and
+  material, the decal, particles and sound.
 - **Footsteps**: the impact table also has `SFX_Footsteps` (run), `_Walk` and `_Land` rows, with one
-  event per material. The footstep marks in the animations (`Footsteps`, `LeftFoot`) are not used: the
+  event per material, the same in both versions of the game. `DEFAULT` gives the dirt step there,
+  while for bullets it gives the metal hole. The footstep marks in the animations (`Footsteps`, `LeftFoot`) are not used: the
   same motion is marked at different times depending on the weapon. A step is counted when the ankle,
   after rising more than 6 cm, comes back to its rest height: over 133 of the game's walk and run
   cycles, left and right always alternate.
@@ -652,8 +662,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   million on Amerish). Decompressed contents:
   - 16 tiles: x, y rank (absolute, in tiles: x follows world z, y world x), two u32, then their
     ecosystems (number, then a list of plants per flora layer of the ecosystem), an index, a DDS
-    image (ecosystem blend, see below) and a last block (the list of ecosystems, in another order,
-    not used);
+    image (ecosystem blend, see below) and a last block, the palette: one byte per PhysX material of
+    the tile, the number of its ecosystem (see "Surface materials");
   - a fine terrain mesh: vertices per side, height grid (4 bytes per point), indices (u16), 16-byte
     vertices (x, z from 0 to 64 in the tile, near and far height in 1/32 m, normal on 4 bytes,
     ground tint as B, G, R, A bytes) and one draw batch per tile (up to 5,120 triangles).

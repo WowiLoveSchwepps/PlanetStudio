@@ -22,8 +22,10 @@
 //!   [--decor ZONE:X,Z[,RAYON]] [--no-flora] [--no-terrain] [--decor-ground HAUTEUR] [--decor-shadow MÈTRES]
 //!   [--decor-shadow-far MÈTRES] (portée des ombres lointaines du décor, 0 : sans)
 //!   [--impact NOM:X,Z | NOM:X,Y,Z,DX,DY,DZ ...] (impact du jeu posé sur le décor, repère du studio :
-//!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface)
-//!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0 ;
+//!   lâché à la verticale du point, ou là où le rayon depuis X,Y,Z vers DX,DY,DZ touche une surface ;
+//!   NOM `auto` : le trou de balle que le jeu laisse sur la matière touchée)
+//!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0,
+//!   sur la matière qu'il touche ou celle donnée ;
 //!   l'instant rendu se choisit avec --bake-frame ou --time, les réglages sont ceux du bouton « Tirer »)
 //!   [--steps auto|MATIÈRE] (avec --video : bruits de pas, sur le sol du décor ou une matière du jeu)
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
@@ -694,7 +696,7 @@ pub fn run(args: &[String]) -> Result<()> {
                 let water = renderer.water_planes();
                 let decor = fire_decor.as_ref().map(|(relief, s)| {
                     let ground = s.ground.unwrap_or(0.0);
-                    (crate::relief::Footing { relief: relief.clone(), ground, max_slope: 90.0 }, crate::gunfire::ground_material(&s.zone))
+                    (crate::relief::Footing { relief: relief.clone(), ground, max_slope: 90.0 }, s.zone.clone())
                 });
                 let floor = Floor { decor, water: &water, material: if m == "auto" { "" } else { m } };
                 let steps = sounds_between(&mut scene, &Steps::load(&gd), &floor, &mut Trace::default(), 0.0, end, 30.0, |_, _| ear);
@@ -833,9 +835,12 @@ fn place_shot(
     let dir = (target - from).normalize_or(Vec3::Z);
     // sans décor : le sol du studio si le point y est, sinon une surface face au tireur
     let mut normal = if target.y.abs() < 0.01 { Vec3::Y } else { -dir };
+    let mut material = "METAL".to_string();
     if let Some((relief, s)) = decor {
         let footing = crate::relief::Footing { relief: relief.clone(), ground: s.ground.unwrap_or(0.0), max_slope: 90.0 };
-        (target, normal) = footing.ray_surface(from, dir, 3000.0).context("--fire : aucune surface touchée")?;
+        let hit = footing.ray_surface(from, dir, 3000.0).context("--fire : aucune surface touchée")?;
+        material = crate::gunfire::surface_material(&hit, &s.zone);
+        (target, normal) = (hit.point, hit.normal);
     }
     let mut b = Burst {
         id: 1,
@@ -845,7 +850,7 @@ fn place_shot(
         rate: w.rate,
         target: target.to_array(),
         normal: Some(normal.to_array()),
-        material: part.get(4).unwrap_or(&"METAL").to_string(),
+        material: part.get(4).map_or(material, |m| m.to_string()),
         spread: w.spread,
         speed: w.speed,
         tracer: true,
@@ -855,7 +860,7 @@ fn place_shot(
     scene.gunfire.push(b.clone());
     let mut arsenal = Arsenal::load(gd, needs(scene));
     b.rate = arsenal.rate(&asset, &w);
-    println!("tir : {asset} vers {target:.2} (normale {normal:.2}), {} coup(s), {} coups/min, {} m/s", b.shots, b.rate, b.speed);
+    println!("tir : {asset} vers {target:.2} (normale {normal:.2}, {}), {} coup(s), {} coups/min, {} m/s", b.material, b.shots, b.rate, b.speed);
     scene.gunfire = vec![b];
     renderer.set_shot_effects(&std::mem::take(&mut arsenal.effects));
     let clips = Kicks::load(&gd.load_network(crate::walk::NETWORK)?);
@@ -879,10 +884,10 @@ fn place_impacts(gd: &GameData, renderer: &mut Renderer, data: &crate::decor::De
     let relief = data.relief.clone().context("--impact : décor sans relief")?;
     let footing = crate::relief::Footing { relief, ground, max_slope: 90.0 };
     let origin = Vec3::new(s.center[0], ground, s.center[1]);
+    let table = crate::fx::definitions(gd);
     let mut list = Vec::new();
     for (k, a) in args.iter().enumerate() {
         let (name, nums) = a.split_once(':').context("--impact NOM:X,Z")?;
-        let def = catalog.get(name).with_context(|| format!("--impact : décalcomanie inconnue « {name} »"))?;
         let n = nums.split(',').count();
         let v = floats(nums, if n == 2 { 2 } else { 6 })?;
         let (o, d) = match v[..] {
@@ -890,7 +895,18 @@ fn place_impacts(gd: &GameData, renderer: &mut Renderer, data: &crate::decor::De
             [x, y, z, dx, dy, dz] => (Vec3::new(x, y, z), Vec3::new(dx, dy, dz).normalize_or(-Vec3::Y)),
             _ => unreachable!(),
         };
-        let (p, normal) = footing.ray_surface(o, d, 3000.0).with_context(|| format!("--impact {a} : aucune surface touchée"))?;
+        let hit = footing.ray_surface(o, d, 3000.0).with_context(|| format!("--impact {a} : aucune surface touchée"))?;
+        let material = crate::gunfire::surface_material(&hit, &s.zone);
+        println!("surface {} : {:?} → {material}", hit.object.as_deref().unwrap_or("terrain"), hit.material);
+        // `auto` : le trou de balle du jeu pour la matière touchée
+        let name = if name.eq_ignore_ascii_case("auto") {
+            let hole = table.impact(crate::impacts::Cause::Bullet.row(), &material).decals.first().cloned();
+            hole.with_context(|| format!("--impact {a} : le jeu ne laisse pas d'impact sur {material}"))?
+        } else {
+            name.to_string()
+        };
+        let def = catalog.get(&name).with_context(|| format!("--impact : décalcomanie inconnue « {name} »"))?;
+        let (p, normal) = (hit.point, hit.normal);
         println!("impact {} ({}) en {p:.2}, normale {normal:.2}", def.name, crate::impacts::label(def));
         list.push(Impact::new(def, &s.zone, p + origin, normal, d, k as u64 + 1));
     }

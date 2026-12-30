@@ -6,11 +6,16 @@
 //! met l'altitude `ground` du décor à y = 0 : y du studio = hauteur − `ground`. Ainsi le relief
 //! reste juste quand on règle la hauteur du sol à la main après le chargement.
 //!
+//! Le relief sait aussi de quelle matière est faite chaque surface, comme le jeu : celle de l'objet
+//! ([`Object`]), ou celle de la case d'un mètre du terrain ([`Soil`]). Elle décide de la marque et
+//! du bruit d'une balle, et du bruit d'un pas ; [`crate::gunfire::table_material`] en tire le nom de
+//! la table du jeu.
+//!
 //! Dans un bâtiment il y a plusieurs sols l'un au-dessus de l'autre (étages, marches) : le sol
 //! d'un personnage est la surface la plus haute jusqu'à [`STEP_UP`] au-dessus de ses pieds.
 
 use glam::{Vec2, Vec3};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 /// Pente maximale par défaut où un personnage peut se tenir (degrés).
@@ -176,8 +181,31 @@ impl Layer {
 /// la souris et la marche). Leur normale est recalculée à la demande : une grande base en
 /// compte plusieurs millions.
 struct Solids {
-    tris: Vec<[Vec3; 3]>,
+    mesh: SolidMesh,
     grid: Grid,
+}
+
+/// Un objet du décor : son acteur, et sa matière (`METAL`, `ROCKGREY`…) si le jeu la dit.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Object {
+    pub asset: String,
+    pub material: Option<String>,
+}
+
+/// Triangles des objets posés. Le jeu donne une seule matière par objet, il suffit donc de savoir
+/// auquel appartient chaque triangle : `owner`, rang dans `objects`, un par triangle.
+#[derive(Default)]
+pub struct SolidMesh {
+    pub tris: Vec<[Vec3; 3]>,
+    pub owner: Vec<u16>,
+    pub objects: Vec<Object>,
+}
+
+#[cfg(test)]
+impl From<Vec<[Vec3; 3]>> for SolidMesh {
+    fn from(tris: Vec<[Vec3; 3]>) -> Self {
+        SolidMesh { owner: vec![0; tris.len()], tris, objects: vec![Object::default()] }
+    }
 }
 
 /// Normale du triangle, tournée vers le haut.
@@ -191,43 +219,48 @@ fn up_normal(t: &[Vec3; 3]) -> Vec3 {
 }
 
 impl Solids {
-    fn new(tris: Vec<[Vec3; 3]>) -> Option<Self> {
-        // triangles dégénérés (moins d'un cm²) : ignorés
-        let tris: Vec<[Vec3; 3]> = tris.into_iter().filter(|t| (t[1] - t[0]).cross(t[2] - t[0]).length_squared() > 1e-8).collect();
-        let grid = Grid::new(&tris)?;
-        Some(Solids { tris, grid })
+    fn new(mut mesh: SolidMesh) -> Option<Self> {
+        // triangles dégénérés (moins d'un cm²) : ignorés, et leur objet avec eux
+        let keep = |t: &[Vec3; 3]| (t[1] - t[0]).cross(t[2] - t[0]).length_squared() > 1e-8;
+        let mut kept = mesh.tris.iter().map(keep);
+        mesh.owner.retain(|_| kept.next().unwrap_or(false));
+        mesh.tris.retain(keep);
+        let grid = Grid::new(&mesh.tris)?;
+        Some(Solids { mesh, grid })
     }
 
-    /// Surface la plus haute à la verticale du point, sans dépasser `top` : hauteur et normale.
-    fn surface(&self, x: f32, z: f32, top: f32) -> Option<(f32, Vec3)> {
+    /// Surface la plus haute à la verticale du point, sans dépasser `top` : hauteur, normale et rang
+    /// du triangle.
+    fn surface(&self, x: f32, z: f32, top: f32) -> Option<(f32, Vec3, u32)> {
         let c = self.grid.cell(x, z)?;
-        let mut best: Option<(f32, Vec3)> = None;
+        let mut best: Option<(f32, Vec3, u32)> = None;
         for &k in self.grid.ids(c) {
-            let t = &self.tris[k as usize];
-            let Some(h) = height_on(t, x, z).filter(|h| *h <= top && best.is_none_or(|(b, _)| *h > b)) else { continue };
+            let t = &self.mesh.tris[k as usize];
+            let Some(h) = height_on(t, x, z).filter(|h| *h <= top && best.is_none_or(|(b, ..)| *h > b)) else { continue };
             let n = up_normal(t);
             if n.y >= WALKABLE_COS {
-                best = Some((h, n));
+                best = Some((h, n, k));
             }
         }
         best
     }
 
-    /// Premier triangle touché par le rayon (o, d), jusqu'à `max_t` : distance et normale.
-    fn ray(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<(f32, Vec3)> {
+    /// Premier triangle touché par le rayon (o, d), jusqu'à `max_t` : distance, normale et rang.
+    fn ray(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<(f32, Vec3, u32)> {
         // on suit les cases traversées, dans l'ordre, par pas d'un quart de case
         let horiz = Vec2::new(d.x, d.z).length();
         let dt = if horiz > 1e-4 { BUCKET * 0.25 / horiz } else { max_t.max(1.0) };
         let mut seen = HashSet::new();
-        let mut best: Option<(f32, Vec3)> = None;
+        let mut best: Option<(f32, Vec3, u32)> = None;
         let mut t = 0.0;
-        while t <= max_t + dt && best.is_none_or(|(b, _)| t <= b + dt) {
+        while t <= max_t + dt && best.is_none_or(|(b, ..)| t <= b + dt) {
             let p = o + d * t;
             if let Some(c) = self.grid.cell(p.x, p.z).filter(|c| seen.insert(*c)) {
                 for &k in self.grid.ids(c) {
-                    if let Some(h) = ray_triangle(o, d, &self.tris[k as usize]).filter(|h| *h <= max_t) {
-                        if best.is_none_or(|(b, _)| h < b) {
-                            best = Some((h, up_normal(&self.tris[k as usize])));
+                    let tri = &self.mesh.tris[k as usize];
+                    if let Some(h) = ray_triangle(o, d, tri).filter(|h| *h <= max_t) {
+                        if best.is_none_or(|(b, ..)| h < b) {
+                            best = Some((h, up_normal(tri), k));
                         }
                     }
                 }
@@ -236,6 +269,52 @@ impl Solids {
         }
         best
     }
+
+    /// Objet auquel appartient le triangle `k`.
+    fn object(&self, k: u32) -> Option<&Object> {
+        self.mesh.objects.get(*self.mesh.owner.get(k as usize)? as usize)
+    }
+}
+
+/// Matières du sol autour du lieu, par cases d'un mètre : celles de la grille de collision du jeu
+/// (voir [`forgelight::flora`]). Rien au-delà du terrain proche.
+#[derive(Default)]
+pub struct Soil {
+    /// noms du jeu (`dirtlightbrown`, `grass`…)
+    pub names: Vec<String>,
+    /// tuiles de 64 m par leur rang (x, z) sur la carte : rang dans `names` de chacune de leurs
+    /// cases (rangées de x, z le long de chacune), [`Soil::NONE`] si elle n'en a pas
+    pub tiles: HashMap<(i32, i32), Vec<u8>>,
+    /// place sur la carte de l'origine du studio (x, z)
+    pub origin: Vec2,
+}
+
+impl Soil {
+    pub const NONE: u8 = u8::MAX;
+    /// Cases d'un mètre par côté de tuile.
+    pub const SIDE: usize = 64;
+
+    /// Matière au point (x, z du studio).
+    fn at(&self, x: f32, z: f32) -> Option<&str> {
+        let side = Self::SIDE as i32;
+        let (i, j) = ((x + self.origin.x).floor() as i32, (z + self.origin.y).floor() as i32);
+        let tile = self.tiles.get(&(i.div_euclid(side), j.div_euclid(side)))?;
+        let k = tile.get((i.rem_euclid(side) * side + j.rem_euclid(side)) as usize)?;
+        self.names.get(*k as usize).map(String::as_str)
+    }
+}
+
+/// Surface du décor touchée par un rayon, ou par un pied.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hit {
+    /// point touché (y du studio)
+    pub point: Vec3,
+    /// normale, tournée vers l'origine du rayon (vers le haut sous un pied)
+    pub normal: Vec3,
+    /// acteur touché, `None` pour le terrain
+    pub object: Option<String>,
+    /// matière telle que la nomment les fichiers du jeu, `None` s'ils ne la disent pas
+    pub material: Option<String>,
 }
 
 /// Sol à la verticale d'un point.
@@ -260,6 +339,7 @@ impl Surface {
 pub struct Relief {
     layers: Vec<Layer>,
     solids: Option<Solids>,
+    soil: Soil,
 }
 
 /// Maillage d'un niveau du terrain : (sommets, indices des triangles).
@@ -268,16 +348,21 @@ pub type ReliefMesh = (Vec<Vec3>, Vec<u32>);
 impl Relief {
     /// `layers` : (pas du maillage, maillages en x, z du studio et hauteur du monde), du plus
     /// précis au plus grossier. `solids` : triangles des objets, dans le même repère.
-    pub fn new(layers: Vec<(f32, Vec<ReliefMesh>)>, solids: Vec<[Vec3; 3]>) -> Option<Self> {
+    pub fn new(layers: Vec<(f32, Vec<ReliefMesh>)>, solids: impl Into<SolidMesh>) -> Option<Self> {
         let layers: Vec<Layer> = layers.iter().filter_map(|(step, meshes)| Layer::new(*step, meshes)).collect();
-        let solids = Solids::new(solids);
-        (!layers.is_empty() || solids.is_some()).then_some(Relief { layers, solids })
+        let solids = Solids::new(solids.into());
+        (!layers.is_empty() || solids.is_some()).then_some(Relief { layers, solids, soil: Soil::default() })
+    }
+
+    /// Avec les matières du sol.
+    pub fn with_soil(self, soil: Soil) -> Self {
+        Relief { soil, ..self }
     }
 
     #[cfg(test)]
     /// Nombre de triangles des objets.
     pub fn solid_triangles(&self) -> usize {
-        self.solids.as_ref().map_or(0, |s| s.tris.len())
+        self.solids.as_ref().map_or(0, |s| s.mesh.tris.len())
     }
 
     /// Hauteur du terrain (altitude du jeu) et pas du maillage qui la donne.
@@ -322,18 +407,31 @@ impl Relief {
     /// personnage sous la terre remonte dessus) ; un objet dessous l'emporte alors (une salle
     /// enterrée).
     pub fn surface(&self, x: f32, z: f32, top: f32) -> Option<Surface> {
+        self.surface_of(x, z, top).map(|s| s.0)
+    }
+
+    /// Voir [`Self::surface`] ; avec le triangle qui la porte, `None` pour le terrain.
+    fn surface_of(&self, x: f32, z: f32, top: f32) -> Option<(Surface, Option<u32>)> {
         let terrain = self.height(x, z);
         let solid = self.solids.as_ref().and_then(|s| s.surface(x, z, top));
         let on_solid = match (terrain, solid) {
-            (Some(t), Some((h, _))) => h >= t || t > top,
+            (Some(t), Some((h, ..))) => h >= t || t > top,
             (None, Some(_)) => true,
             _ => false,
         };
         if on_solid {
-            let (h, n) = solid?;
-            return Some(Surface::new(h, n));
+            let (h, n, k) = solid?;
+            return Some((Surface::new(h, n), Some(k)));
         }
-        Some(Surface::new(terrain?, self.normal(x, z).unwrap_or(Vec3::Y)))
+        Some((Surface::new(terrain?, self.normal(x, z).unwrap_or(Vec3::Y)), None))
+    }
+
+    /// De quoi est faite la surface au point (x, z) : l'acteur du triangle `solid` et sa matière, ou
+    /// `None` et celle du terrain.
+    fn made_of(&self, x: f32, z: f32, solid: Option<u32>) -> (Option<String>, Option<String>) {
+        let Some(k) = solid else { return (None, self.soil.at(x, z).map(String::from)) };
+        let on = self.solids.as_ref().and_then(|s| s.object(k));
+        (Some(on.map_or(String::new(), |o| o.asset.clone())), on.and_then(|o| o.material.clone()))
     }
 }
 
@@ -378,6 +476,14 @@ impl Footing {
     /// Hauteur du sol (y du studio), voir [`Self::surface`].
     pub fn ground_y(&self, x: f32, z: f32, feet: f32) -> Option<f32> {
         self.surface(x, z, feet).map(|s| s.height)
+    }
+
+    /// Ce que touche un pied posé en `p`, sur le sol que donne [`Self::ground_y`].
+    pub fn underfoot(&self, p: Vec3) -> Option<Hit> {
+        // (un millimètre de mieux : l'arrondi des altitudes)
+        let (s, solid) = self.relief.surface_of(p.x, p.z, p.y + self.ground + 1e-3)?;
+        let (object, material) = self.relief.made_of(p.x, p.z, solid);
+        Some(Hit { point: Vec3::new(p.x, s.height - self.ground, p.z), normal: s.normal, object, material })
     }
 
     /// Le point posé au sol (`p.y` : hauteur actuelle des pieds) ; inchangé hors du décor chargé ;
@@ -468,20 +574,22 @@ impl Footing {
     }
 
     /// Première surface que touche le rayon (o, d) jusqu'à `max_t` (terrain, sols, murs ; pas la
-    /// végétation) : le point (y du studio) et la normale, tournée vers l'origine du rayon.
-    pub fn ray_surface(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<(Vec3, Vec3)> {
+    /// végétation), et de quoi elle est faite.
+    pub fn ray_surface(&self, o: Vec3, d: Vec3, max_t: f32) -> Option<Hit> {
         let terrain = self.ray_terrain(o, d, max_t);
         let lift = Vec3::new(0.0, self.ground, 0.0);
         let solid = self.relief.solids.as_ref().and_then(|s| s.ray(o + lift, d, terrain.unwrap_or(max_t)));
-        let (t, n) = match (solid, terrain) {
-            (Some(hit), _) => hit,
+        let (t, n, solid) = match (solid, terrain) {
+            (Some((t, n, k)), _) => (t, n, Some(k)),
             (None, Some(t)) => {
                 let p = o + d * t;
-                (t, self.relief.normal(p.x, p.z).unwrap_or(Vec3::Y))
+                (t, self.relief.normal(p.x, p.z).unwrap_or(Vec3::Y), None)
             }
             (None, None) => return None,
         };
-        Some((o + d * t, if n.dot(d) > 0.0 { -n } else { n }))
+        let point = o + d * t;
+        let (object, material) = self.relief.made_of(point.x, point.z, solid);
+        Some(Hit { point, normal: if n.dot(d) > 0.0 { -n } else { n }, object, material })
     }
 
     /// Pieds posés là où le rayon de la souris (o, d) touche le sol, jusqu'à `max_t` ; `None`
@@ -492,7 +600,7 @@ impl Footing {
         let lift = Vec3::new(0.0, self.ground, 0.0);
         let solid = self.relief.solids.as_ref().and_then(|s| s.ray(o + lift, d, terrain.unwrap_or(max_t)));
         match (solid, terrain) {
-            (Some((t, n)), _) => {
+            (Some((t, n, _)), _) => {
                 let p = o + d * t;
                 if n.y >= WALKABLE_COS {
                     return Some(Vec3::new(p.x, self.ground_y(p.x, p.z, p.y + 0.01 - STEP_UP)?, p.z));
@@ -710,13 +818,73 @@ mod tests {
     #[test]
     fn ray_surface_hits_walls() {
         let f = building();
-        let (p, n) = f.ray_surface(Vec3::new(5.0, 1.0, 0.0), Vec3::X, 100.0).unwrap();
+        let at = |f: &Footing, o: Vec3, d: Vec3| f.ray_surface(o, d, 100.0).map(|h| (h.point, h.normal)).unwrap();
+        let (p, n) = at(&f, Vec3::new(5.0, 1.0, 0.0), Vec3::X);
         assert!(p.distance(Vec3::new(8.0, 1.0, 0.0)) < 1e-3 && n.distance(-Vec3::X) < 1e-3, "{p} {n}");
         // le même mur vu de l'autre côté
-        let (_, n) = f.ray_surface(Vec3::new(12.0, 1.0, 0.0), -Vec3::X, 100.0).unwrap();
+        let (_, n) = at(&f, Vec3::new(12.0, 1.0, 0.0), -Vec3::X);
         assert!(n.distance(Vec3::X) < 1e-3, "{n}");
         let slope = Footing { relief: Arc::new(plane(0.25, 10.0)), ground: 10.0, max_slope: 35.0 };
-        let (p, n) = slope.ray_surface(Vec3::new(0.0, 5.0, 0.0), -Vec3::Y, 100.0).unwrap();
+        let (p, n) = at(&slope, Vec3::new(0.0, 5.0, 0.0), -Vec3::Y);
         assert!(p.y.abs() < 1e-3 && n.distance(Vec3::new(-0.25, 1.0, 0.0).normalize()) < 1e-3, "{p} {n}");
+    }
+
+    /// Chaque surface dit de quoi elle est faite : l'objet touché (même quand des triangles
+    /// dégénérés ont été écartés avant lui), ou la case d'un mètre du terrain, à cheval sur deux
+    /// tuiles et loin de l'origine de la carte.
+    #[test]
+    fn surfaces_know_their_material() {
+        let object = |asset: &str, material: Option<&str>| Object { asset: asset.into(), material: material.map(String::from) };
+        let mut mesh = SolidMesh { objects: vec![object("Rock.adr", Some("ROCKGREY")), object("Wall.adr", None)], ..Default::default() };
+        let mut add = |tris: &[[Vec3; 3]], k: u16| {
+            mesh.tris.extend(tris);
+            mesh.owner.extend(tris.iter().map(|_| k));
+        };
+        add(&[[Vec3::ZERO; 3]; 3], 1);
+        add(&wall(8.0, 0.0, 3.0, -1.0, 1.0), 0);
+        add(&[[Vec3::ONE; 3]], 0);
+        add(&wall(-8.0, 0.0, 3.0, -1.0, 1.0), 1);
+        // origine du studio au coin de quatre tuiles : (-65 ; 128) est dans la tuile (-2, 2)
+        let mut tiles = HashMap::from([((-1, 2), vec![0; 4096]), ((-2, 2), vec![Soil::NONE; 4096])]);
+        tiles.get_mut(&(-2, 2)).unwrap()[63 * 64 + 5] = 1;
+        let soil = Soil { names: vec!["snow".into(), "ice".into()], tiles, origin: Vec2::new(-64.0, 128.0) };
+        let floor: Vec<Vec3> = slab(-9.0, 9.0, -9.0, 9.0, 0.0).into_iter().flatten().collect();
+        let relief = Relief::new(vec![(2.0, vec![(floor, (0..6).collect())])], mesh).unwrap().with_soil(soil);
+        let f = Footing { relief: Arc::new(relief), ground: 0.0, max_slope: 35.0 };
+        let on = |o: Vec3, d: Vec3| f.ray_surface(o, d, 100.0).map(|h| (h.object, h.material)).unwrap();
+        let (some, chest) = (|s: &str| Some(s.to_string()), Vec3::new(0.0, 1.0, 0.0));
+        assert_eq!(on(chest, Vec3::X), (some("Rock.adr"), some("ROCKGREY")));
+        assert_eq!(on(chest, -Vec3::X), (some("Wall.adr"), None));
+        let down = |x: f32, z: f32| on(Vec3::new(x, 1.0, z), -Vec3::Y);
+        assert_eq!(down(0.5, 5.5), (None, some("snow")));
+        assert_eq!(down(-0.5, 5.5), (None, some("ice")));
+        assert_eq!(down(-0.5, 6.5), (None, None));
+        assert_eq!(down(0.5, -5.5), (None, None));
+    }
+
+    /// Sous un pied : l'objet sur lequel il est posé, pas celui d'en dessous ni celui du dessus.
+    #[test]
+    fn a_foot_knows_what_it_stands_on() {
+        let object = |asset: &str| Object { asset: asset.into(), material: Some(asset.to_uppercase()) };
+        let mut mesh = SolidMesh { objects: vec![object("rug"), object("crate"), object("roof")], ..Default::default() };
+        // un tapis à 5 cm du terrain, une caisse posée dessus d'un côté, un toit
+        for (k, (x0, y)) in [(-4.0, 0.05), (0.0, 1.0), (-4.0, 3.0)].into_iter().enumerate() {
+            let tris = slab(x0, 4.0, -4.0, 4.0, y);
+            mesh.owner.extend(tris.iter().map(|_| k as u16));
+            mesh.tris.extend(tris);
+        }
+        let floor: Vec<Vec3> = slab(-9.0, 9.0, -9.0, 9.0, 0.0).into_iter().flatten().collect();
+        let relief = Relief::new(vec![(2.0, vec![(floor, (0..6).collect())])], mesh).unwrap();
+        let f = Footing { relief: Arc::new(relief), ground: 0.0, max_slope: 35.0 };
+        let on = |x: f32, feet: f32| {
+            let hit = f.underfoot(Vec3::new(x, f.ground_y(x, 1.0, feet).unwrap(), 1.0)).unwrap();
+            (hit.object.unwrap_or_default(), hit.point.y)
+        };
+        assert_eq!(on(-2.0, 0.0), ("rug".into(), 0.05));
+        assert_eq!(on(2.0, 1.0), ("crate".into(), 1.0));
+        assert_eq!(on(2.0, 0.0), ("rug".into(), 0.05));
+        assert_eq!(on(-2.0, 3.0), ("roof".into(), 3.0));
+        assert_eq!(on(7.0, 0.0), (String::new(), 0.0));
+        assert_eq!(f.underfoot(Vec3::X * 50.0), None);
     }
 }

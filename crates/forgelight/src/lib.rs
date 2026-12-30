@@ -195,6 +195,7 @@ impl GameData {
             model.equip_slot = adr.equip_slot;
             model.covered_slots = adr.covered_slots;
             model.effects = adr.effects;
+            model.material = adr.material;
             Ok(model)
         } else {
             self.load_dme_as(name, None, auraximas)

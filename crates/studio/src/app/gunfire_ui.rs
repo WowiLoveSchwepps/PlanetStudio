@@ -171,7 +171,7 @@ impl StudioApp {
     fn footstep_sounds(&mut self, from: f32, to: f32, ear: impl Fn(&crate::scene::Scene, f32) -> Ear) -> Vec<crate::sound::Voice> {
         let Some(lib) = self.gun.steps.as_ref().filter(|_| self.config.sound.steps) else { return Vec::new() };
         let decor = self.decor_origin().zip(self.decor.relief.clone()).map(|((zone, origin), relief)| {
-            (crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 }, gunfire::ground_material(&zone))
+            (crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 }, zone)
         });
         let water = if decor.is_some() { self.renderer.water_planes() } else { Vec::new() };
         let floor = crate::footsteps::Floor { decor, water: &water, material: &self.config.sound.steps_on };
@@ -276,8 +276,8 @@ impl StudioApp {
                         })
                         .response
                         .on_hover_text(tr!(
-                            "Matière sous les pas. Selon le décor : le sol de la carte, du métal dans les bâtiments et sans décor.",
-                            "Material under the feet. From the scenery: the map's soil, metal in buildings and without scenery."
+                            "Matière sous les pas. Selon le décor : celle du sol ou de l'objet sous le pied, comme dans le jeu ; du métal sans décor.",
+                            "Material under the feet. From the scenery: that of the ground or object under the foot, as in the game; metal without scenery."
                         ));
                 });
             });
@@ -308,12 +308,9 @@ impl StudioApp {
         if let Some((zone, origin)) = self.decor_origin() {
             if let Some(relief) = self.decor.relief.clone() {
                 let f = crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 };
-                if let Some((p, n)) = f.ray_surface(o, d, 3000.0) {
-                    best = p.distance(o);
-                    // au ras du terrain : le sol de la carte ; sinon un bâtiment ou un objet
-                    let soil = f.relief.height(p.x, p.z).is_some_and(|y| (y - origin.y - p.y).abs() < 0.15);
-                    let material = if soil { gunfire::ground_material(&zone) } else { "METAL" };
-                    aim = Aim { point: p, normal: Some(n), material: material.into() };
+                if let Some(hit) = f.ray_surface(o, d, 3000.0) {
+                    best = hit.point.distance(o);
+                    aim = Aim { point: hit.point, normal: Some(hit.normal), material: gunfire::surface_material(&hit, &zone) };
                 }
             }
         } else if d.y < -1e-4 && o.y > 0.0 {
@@ -514,7 +511,9 @@ impl StudioApp {
             ui.end_row();
             ui.label(tr!("Matière touchée", "Material hit"));
             egui::ComboBox::from_id_salt(("burst_material", b.id)).selected_text(gunfire::material_label(&b.material)).show_ui(ui, |ui| {
-                for (key, ..) in MATERIALS {
+                // (la matière lue dans le décor peut manquer à la liste : on doit pouvoir y revenir)
+                let own = Some(b.material.clone()).filter(|m| !MATERIALS.iter().any(|k| k.0.eq_ignore_ascii_case(m)));
+                for key in own.as_deref().into_iter().chain(MATERIALS.iter().map(|m| m.0)) {
                     ui.selectable_value(&mut b.material, key.to_string(), gunfire::material_label(key));
                 }
             });

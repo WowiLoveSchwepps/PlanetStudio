@@ -7,6 +7,21 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 [CHANGELOG.fr.md](CHANGELOG.fr.md). When publishing, rename that heading to the version number
 (`## 0.12.0`) in both files.
 
+## Unreleased
+
+### Features
+
+- Impacts: right-clicking a surface now shows its material (metal, rock, dirt, snow…) and offers the marks the game leaves on it, in every size
+- Impacts: "Again" adapts to the surface: a bullet hole in metal becomes one in rock on a rock, at the closest size
+
+### Bug fixes
+
+- Shots: a bullet that hits scenery leaves the mark, effect and sound of what it hits (rock, wood, glass, each kind of ground), no longer always those of metal or of the map's usual ground
+- Footsteps: each step sounds like what is under the foot (metal, grate, rock, wood, each kind of ground), no longer like metal on every object and the map's usual ground everywhere else
+- Biolabs: the "Snowy Biolab" box only shows when you right-click the Biolab itself, no longer the ground around it
+- Right-click menu: it no longer closes at once after a quick click in heavy scenery
+- Impacts: undoing while the right-click menu of an impact is open no longer crashes the app
+
 ## 0.12.0
 
 ### Features

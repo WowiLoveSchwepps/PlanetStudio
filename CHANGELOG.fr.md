@@ -7,6 +7,21 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 À la publication, « Non publié » devient le numéro de version (`## 0.12.0`), ici comme dans
 `CHANGELOG.md`.
 
+## Non publié
+
+### Nouveautés
+
+- Impacts : le clic droit sur une surface affiche sa matière (métal, roche, terre, neige…) et propose les impacts que le jeu y laisse, dans toutes les tailles
+- Impacts : « Encore » s'adapte à la surface : un trou de balle dans le métal devient un trou dans la roche sur un rocher, de la taille la plus proche
+
+### Corrections
+
+- Tirs : une balle qui touche le décor laisse l'impact, l'effet et le bruit de ce qu'elle touche (roche, bois, verre, chaque type de sol), et plus toujours ceux du métal ou du sol habituel de la carte
+- Pas : chaque pas a le bruit de ce qui est sous le pied (métal, grille, roche, bois, chaque type de sol), et plus celui du métal sur tous les objets et du sol habituel de la carte partout ailleurs
+- Biolabs : la case « Biolab enneigé » ne s'affiche que pour un clic droit sur le Biolab lui-même, plus sur le terrain autour
+- Menu du clic droit : il ne se referme plus aussitôt après un clic rapide dans un décor lourd
+- Impacts : annuler pendant que le menu du clic droit d'un impact est ouvert ne fait plus planter l'application
+
 ## 0.12.0
 
 ### Nouveautés

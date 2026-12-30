@@ -316,9 +316,10 @@ recoil and impacts all follow, with the fire rate and effects of the game.
 ### Add impacts
 
 Right click on the ground, a wall or a rock: bullet holes, explosion scorches, knife cuts, tread
-marks… 70 impacts from the game.
+marks… 70 impacts from the game. The menu names the surface (metal, rock, dirt…) and first offers the
+marks the game leaves on it.
 
-![Impact menu and marks on the ground](docs/img/en/impacts.webp)
+![Impact menu and marks on a metal wall](docs/img/en/impacts.webp)
 
 [More details](docs/guide.md#impacts)
 

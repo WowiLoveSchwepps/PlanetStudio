@@ -73,8 +73,9 @@ rayons du soleil et `--sun-rays 2` les renforce.
 l'instant de `--bake-frame` (ou `--time`), à 30 images/s. `--impact Scorch_Explosion_lg:12,-30` pose
 un impact sur le décor, à la verticale du point (x, z) du studio ; `--impact NOM:x,y,z,dx,dy,dz` le
 pose là où le rayon partant de (x, y, z) dans la direction (dx, dy, dz) touche une surface (option
-répétable). `--fire 0,1.4,30,5` fait tirer 5 coups à la première arme de la scène vers le point (x, y, z) du
-studio, à partir de l'image 0 ; une cinquième valeur donne la matière touchée (`METAL`…). L'instant montré
+répétable). Avec `auto` pour nom, c'est le trou de balle que le jeu laisse sur la matière touchée ; l'objet et
+sa matière sont affichés. `--fire 0,1.4,30,5` fait tirer 5 coups à la première arme de la scène vers le point (x, y, z) du
+studio, à partir de l'image 0 ; une cinquième valeur remplace la matière trouvée là (`METAL`…). L'instant montré
 est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. `--steps auto` ajoute à
 `--video` les bruits de pas (ou `--steps SNOW` pour imposer un sol). Sans asset, seul le décor est rendu. `--eye x,y,z`,
 `--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
@@ -202,8 +203,18 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   (`0018C90AB0F51B6B`, `<Definitions>` avec `SubDef_Default`) : 3 446 événements avec leurs fichiers,
   volume, hauteur, retard, fondu selon la distance et cadence. `rolloffScale` est compris comme la
   distance en deçà de laquelle le son garde son plein volume : une interprétation.
+- **Matières des surfaces** : le jeu sait ce que touche une balle grâce à deux endroits. Les objets ont
+  chacun une matière, `<MaterialType type="ROCKGREY"/>` dans leur `.adr` (`DEFAULT` ou vide sur beaucoup
+  de murs : mêmes impacts que `METAL`) ; leurs fichiers de collision `.cdt` n'en portent aucune. Le
+  terrain en a une par mètre carré : la grille de hauteurs PhysX du `.cnk0` donne un numéro par case, le
+  dernier bloc de la tuile en fait un écosystème, et le `.zone` donne la matière de l'écosystème
+  (`dirtlightbrown`, `snow`…). Vérifié contre les cartes de mélange de cinq continents : là où un
+  écosystème domine nettement, au moins 98,9 % des cases concordent. La table des impacts
+  (`7DC723168BB962CE`) donne ensuite, pour chaque projectile et chaque matière, la décalcomanie, les
+  particules et le son.
 - **Pas** : la table des impacts a aussi des lignes `SFX_Footsteps` (course), `_Walk` et `_Land`, avec
-  un événement par matière. Les marques de pas des animations (`Footsteps`, `LeftFoot`) ne servent
+  un événement par matière, les mêmes dans les deux versions du jeu. `DEFAULT` y donne le pas sur de la
+  terre, alors que pour les balles il donne le trou de métal. Les marques de pas des animations (`Footsteps`, `LeftFoot`) ne servent
   pas : un même mouvement est marqué à des instants différents selon l'arme. Un pas est compté quand la
   cheville, montée de plus de 6 cm, revient à sa hauteur de repos : sur 133 cycles de marche et de
   course du jeu, gauche et droite alternent toujours.
@@ -660,8 +671,9 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   sur Hossin, 55 millions sur Amerish). Contenu décompressé :
   - 16 tuiles : rang x, y (absolus, en tuiles : x suit le z du monde, y le x), deux u32, puis
     leurs écosystèmes (numéro, puis une liste de plantes par couche de flore de l'écosystème),
-    un index, une image DDS (mélange des écosystèmes, voir plus bas) et un dernier bloc (la liste
-    des écosystèmes, dans un autre ordre, non utilisée) ;
+    un index, une image DDS (mélange des écosystèmes, voir plus bas) et un dernier bloc, la palette :
+    un octet par matière PhysX de la tuile, le numéro de son écosystème (voir « Matières des
+    surfaces ») ;
   - un maillage fin du terrain : sommets par côté, grille de hauteurs (4 octets par point),
     indices (u16), sommets de 16 octets (x, z de 0 à 64 dans la tuile, hauteur proche et
     lointaine en 1/32 m, normale sur 4 octets, teinte du sol en octets B, V, R, A) et un lot de

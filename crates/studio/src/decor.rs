@@ -6,6 +6,7 @@
 //! la hauteur du sol ; sans lui, elle est estimée d'après les objets posés près du point. Elle
 //! se corrige à la main.
 
+use crate::relief::SolidMesh;
 use crate::render::DecorInstance;
 use anyhow::{Context, Result};
 use forgelight::zone::Zone;
@@ -178,6 +179,13 @@ const BIOLAB_RADIUS: f32 = 130.0;
 /// Biolab (centre de son dôme) où se trouve ce point du jeu (x, z).
 pub fn biolab_at(biolabs: &[[f32; 2]], x: f32, z: f32) -> Option<[f32; 2]> {
     biolabs.iter().copied().find(|b| (b[0] - x).hypot(b[1] - z) <= BIOLAB_RADIUS)
+}
+
+/// Vrai si cet objet du décor est une pièce de Biolab : dôme, plateforme, pieds, bacs et rochers de
+/// l'intérieur… Le jeu les nomme tous ainsi ; le terrain et les rochers autour des pieds, eux, n'en
+/// sont pas.
+pub fn is_biolab_part(actor: &str) -> bool {
+    actor.to_ascii_lowercase().contains("biolab")
 }
 
 /// Ambiance d'Indar de PlanetSideLocal, réglée à la main sur des captures du jeu (à 11 h 12) : un
@@ -410,7 +418,7 @@ pub fn load(
 ) -> Result<DecorData> {
     let (map, zone) = read_zone(game, &settings.zone, settings.old_map)?;
     let mut settings = settings.clone();
-    let terrain = if settings.terrain { load_terrain(map, &zone, &settings)? } else { TerrainParts::default() };
+    let mut terrain = if settings.terrain { load_terrain(map, &zone, &settings)? } else { TerrainParts::default() };
     if settings.ground.is_none() {
         settings.ground = Some(terrain.ground.or_else(|| estimate_ground(&zone, settings.center)).unwrap_or(0.0));
     }
@@ -496,6 +504,9 @@ pub fn load(
 
     // effets : leurs objets (hologrammes…) sont des modèles comme les autres
     let mut effects = crate::fx::load(map, &zone, &settings);
+    // (table des impacts du jeu des armes, si la carte vient de l'autre : lue ici, en arrière-plan,
+    // plutôt qu'au premier clic droit sur le décor)
+    crate::fx::definitions(game);
     // (le ciel, donc son vent, ne suit pas toujours le jeu de la carte : voir `sky`)
     effects.wind = crate::sky::particle_wind(game, &settings.zone);
     let force = crate::render::DecorLight::textures_force(game.recent().is_some());
@@ -572,7 +583,8 @@ pub fn load(
         effects.ground = crate::fx::Ground::new(settings.radius.max(200.0), pts.map(|v| Vec3::from(v.position) - origin));
     }
     // (les instances ne sont encore que les objets : le terrain n'y est pas)
-    let relief = terrain_relief(&terrain.quads, origin, solid_triangles(&models, &instances, origin)).map(std::sync::Arc::new);
+    let soil = crate::relief::Soil { origin: glam::Vec2::new(origin.x, origin.z), ..std::mem::take(&mut terrain.soil) };
+    let relief = terrain_relief(&terrain.quads, origin, solid_triangles(&models, &instances, origin)).map(|r| std::sync::Arc::new(r.with_soil(soil)));
     textures.extend(terrain.details);
     for t in terrain.quads {
         // le terrain lointain aussi fait de l'ombre : au soleil rasant, celle d'une montagne porte loin
@@ -937,6 +949,8 @@ pub struct TerrainParts {
     pub ground: Option<f32>,
     /// quarts proches dessinés avec le maillage fin
     pub fine: FineQuads,
+    /// matières du sol du terrain proche
+    pub soil: crate::relief::Soil,
 }
 
 /// Carte de normales d'un quart, rangée comme un `_N` (X dans A, Y dans G) mais en repère du
@@ -1323,6 +1337,7 @@ fn terrain_model(name: &str, texture: &str, normal: Option<&str>, mesh: forgelig
         equip_slot: None,
         covered_slots: Vec::new(),
         effects: Vec::new(),
+        material: None,
     }
 }
 
@@ -1374,6 +1389,7 @@ fn blend_layers(game: &GameData, zone: &Zone, zone_name: &str, out: &mut Terrain
 /// `.cnk3` au-delà jusqu'à [`terrain_reach`]. Le terrain est découpé en cellules de 512 m qui sont entièrement d'un
 /// niveau ou de l'autre (pas de recouvrement).
 pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<TerrainParts> {
+    use crate::relief::Soil;
     use forgelight::terrain::{chunk_name, chunk_tiles, Chunk};
     let h = &zone.header;
     let (x_start, z_start) = (h.start_x as f32 * h.tile_size, h.start_y as f32 * h.tile_size);
@@ -1415,6 +1431,17 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
     let zone_name = &s.zone;
     let near: Vec<(i32, i32)> = jobs.keys().filter(|k| k.0 == 1).map(|k| (k.1, k.2)).collect();
     let fine = FineQuads::find(game, zone_name, &near);
+    // matière de chaque écosystème (celle que PhysX rend au jeu) : rang de son nom. Quelques-uns,
+    // hérités d'une carte jamais sortie, n'en ont pas de vraie
+    let mut soil_names: Vec<String> = Vec::new();
+    let mut soil_of: std::collections::HashMap<u32, u8> = Default::default();
+    for e in zone.ecos.iter().filter(|e| !e.physics.is_empty() && !e.physics.eq_ignore_ascii_case("defaultMaterial")) {
+        let k = soil_names.iter().position(|n| n.eq_ignore_ascii_case(&e.physics)).unwrap_or_else(|| {
+            soil_names.push(e.physics.clone());
+            soil_names.len() - 1
+        });
+        soil_of.insert(e.index, k as u8);
+    }
     let results: Vec<(TerrainParts, Option<f32>)> = jobs
         .par_iter()
         .map(|(&(lod, a, b), quads)| {
@@ -1441,6 +1468,11 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
             };
             fine.settle(&mut tiles);
             let mut parts = TerrainParts::default();
+            for t in &tiles {
+                // (`x` de la tuile suit le z du monde, `y` le x)
+                let cells = t.cells.iter().map(|&c| t.eco_of(c).and_then(|e| soil_of.get(&e).copied()).unwrap_or(Soil::NONE));
+                parts.soil.tiles.insert((t.y, t.x), cells.collect());
+            }
             let mut ground = None;
             for &q in quads.iter().filter(|&&q| q < chunk.quads.len()) {
                 let quad = &chunk.quads[q];
@@ -1523,9 +1555,10 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
             (parts, ground)
         })
         .collect();
-    let mut out = TerrainParts { fine, ..Default::default() };
+    let mut out = TerrainParts { fine, soil: Soil { names: soil_names, ..Default::default() }, ..Default::default() };
     for (p, g) in results {
         out.quads.extend(p.quads);
+        out.soil.tiles.extend(p.soil.tiles);
         out.ground = out.ground.or(g);
     }
     blend_layers(game, zone, &s.zone, &mut out);
@@ -1555,7 +1588,7 @@ pub fn load_terrain(game: &GameData, zone: &Zone, s: &DecorSettings) -> Result<T
 
 /// Relief du terrain chargé : le proche (un sommet tous les 2 m), puis le lointain (8 m). x et z
 /// passent dans le repère du studio, la hauteur reste celle du jeu (voir [`crate::relief`]).
-fn terrain_relief(quads: &[TerrainQuad], origin: Vec3, solids: Vec<[Vec3; 3]>) -> Option<crate::relief::Relief> {
+fn terrain_relief(quads: &[TerrainQuad], origin: Vec3, solids: SolidMesh) -> Option<crate::relief::Relief> {
     let meshes = |near: bool| -> Vec<crate::relief::ReliefMesh> {
         quads
             .iter()
@@ -1572,23 +1605,31 @@ fn terrain_relief(quads: &[TerrainQuad], origin: Vec3, solids: Vec<[Vec3; 3]>) -
 }
 
 /// Triangles des objets posés où un personnage peut se tenir (bâtiments, escaliers, rochers,
-/// caisses ; pas la végétation), en x, z du studio et hauteur du monde (voir [`crate::relief`]).
-fn solid_triangles(models: &[(String, Arc<Model>)], instances: &[DecorInstance], origin: Vec3) -> Vec<[Vec3; 3]> {
-    let by_name: std::collections::HashMap<&str, &Model> = models.iter().map(|(n, m)| (n.as_str(), m.as_ref())).collect();
+/// caisses ; pas la végétation), en x, z du studio et hauteur du monde (voir [`crate::relief`]),
+/// et la matière de chaque objet.
+fn solid_triangles(models: &[(String, Arc<Model>)], instances: &[DecorInstance], origin: Vec3) -> SolidMesh {
+    let by_name: std::collections::HashMap<&str, (u16, &Model)> = models.iter().enumerate().map(|(k, (n, m))| (n.as_str(), (k as u16, m.as_ref()))).collect();
+    let objects = models
+        .iter()
+        .map(|(n, m)| crate::relief::Object { asset: n.strip_suffix(AURAXIMAS).unwrap_or(n).to_string(), material: m.material.clone() })
+        .collect();
     // la matrice d'une instance mène au studio (sol du décor à y = 0) : on remet l'altitude
     let lift = Vec3::new(0.0, origin.y, 0.0);
-    instances
+    let (tris, owner) = instances
         .par_iter()
         .filter(|i| !is_flora(&i.asset) && !i.asset.starts_with("terrain/"))
-        .flat_map_iter(|i| {
+        .filter_map(|i| Some((i, by_name.get(i.asset.as_str())?)))
+        .flat_map_iter(|(i, &(k, model))| {
             let mut out = Vec::new();
-            for mesh in by_name.get(i.asset.as_str()).map_or(&[][..], |m| &m.meshes) {
+            for mesh in &model.meshes {
                 let pos: Vec<Vec3> = mesh.vertices.iter().map(|v| i.matrix.transform_point3(Vec3::from(v.position)) + lift).collect();
-                out.extend(mesh.indices.chunks_exact(3).filter_map(|t| Some([*pos.get(t[0] as usize)?, *pos.get(t[1] as usize)?, *pos.get(t[2] as usize)?])));
+                let tris = mesh.indices.chunks_exact(3).filter_map(|t| Some([*pos.get(t[0] as usize)?, *pos.get(t[1] as usize)?, *pos.get(t[2] as usize)?]));
+                out.extend(tris.map(|t| (t, k)));
             }
             out
         })
-        .collect()
+        .unzip();
+    SolidMesh { tris, owner, objects }
 }
 
 /// Envoie le décor chargé au renderer (textures, modèles, instances).
@@ -1666,6 +1707,22 @@ pub fn build_overview(game: &GameData, zone_name: &str, old_map: bool) -> Result
 mod tests {
     use super::*;
 
+    /// Les pièces du Biolab (celles qui ont une décoration en font partie), pas ce qui l'entoure.
+    #[test]
+    fn biolab_parts() {
+        for part in [
+            forgelight::auraximas::DOME,
+            "Common_Structures_FacilityBioLab_Platform.adr",
+            "Common_Structures_BioLabVehicleBay.adr",
+            "Common_Props_Biolab_GroundMound.adr",
+            "Indar_Props_Rocks_BioLabFormation01.adr",
+        ] {
+            assert!(is_biolab_part(part), "{part}");
+        }
+        assert!(!is_biolab_part("Amerish_Props_Rock_Chunky08.adr"));
+        assert!(!is_biolab_part("Indar_Props_MiningPlatform.adr"));
+    }
+
     /// Deux tuiles voisines, deux teintes : chacune colore son côté, les bords compris ; hors des
     /// tuiles connues, l'alpha reste à 0.
     #[test]
@@ -1677,10 +1734,11 @@ mod tests {
             vertices: vec![[0.0, 0.0, 5.0], [64.0, 0.0, 5.0], [0.0, 64.0, 5.0], [64.0, 64.0, 5.0]],
             far_heights: vec![5.0; 4],
             holes: Vec::new(),
+            cells: Vec::new(),
             colors: vec![bgra; 4],
             triangles: vec![[0, 1, 2], [1, 3, 2]],
             blend_dds: Vec::new(),
-            tail: Vec::new(),
+            palette: Vec::new(),
         };
         // `x` de la tuile suit le z du monde (colonnes), `y` le x (lignes)
         let px = quad_tint(&[tile(-12, -20, [10, 20, 30, 255]), tile(-11, -20, [40, 50, 60, 255])], -12, -20, (0, 0));
@@ -1721,7 +1779,7 @@ mod tests {
         let vertices = |fine: bool| near.iter().filter(|q| parts.fine.0.contains(&q.cell) == fine).map(|q| q.model.meshes[0].vertices.len()).sum::<usize>();
         println!("terrain {:?} ; {} quarts fins ({} sommets) sur {} proches ({} sommets)", t.elapsed(), parts.fine.0.len(), vertices(true), near.len(), vertices(false));
 
-        let relief = terrain_relief(&parts.quads, Vec3::ZERO, Vec::new()).unwrap();
+        let relief = terrain_relief(&parts.quads, Vec3::ZERO, SolidMesh::default()).unwrap();
         // entrée des véhicules, deux portes, trois paires de puits
         for (x, z) in [(1656.5, -563.5), (1599.5, -538.5), (1698.5, -519.5), (1613.0, -526.0), (1616.0, -530.0), (1680.0, -522.0), (1642.5, -473.0)] {
             assert_eq!(relief.height(x, z), None, "({x}, {z}) est bouché");
@@ -1798,7 +1856,7 @@ mod tests {
         let t1 = std::time::Instant::now();
         let ground = parts.ground.unwrap();
         let origin = Vec3::new(s.center[0], ground, s.center[1]);
-        let relief = terrain_relief(&parts.quads, origin, Vec::new()).unwrap();
+        let relief = terrain_relief(&parts.quads, origin, SolidMesh::default()).unwrap();
         println!("terrain {:?}, relief {:?}", t1 - t0, t1.elapsed());
         use forgelight::terrain::{chunk_name, Chunk};
         let (mut worst, mut n, mut slopes) = (0.0f32, 0, Vec::new());
@@ -1983,7 +2041,7 @@ mod tests {
         let s = DecorSettings { zone: "Indar".into(), center: [-300.0, 250.0], radius: 300.0, ground: None, ..DecorSettings::default() };
         let parts = load_terrain(&game, &zone, &s).unwrap();
         let origin = Vec3::new(s.center[0], parts.ground.unwrap(), s.center[1]);
-        let f = Footing { relief: std::sync::Arc::new(terrain_relief(&parts.quads, origin, Vec::new()).unwrap()), ground: 0.0, max_slope: 90.0 };
+        let f = Footing { relief: std::sync::Arc::new(terrain_relief(&parts.quads, origin, SolidMesh::default()).unwrap()), ground: 0.0, max_slope: 90.0 };
         let bone = |n: &str| sk.bones.iter().position(|b| b.name == n).unwrap();
         let (la, ra) = (bone("L_ANKLE"), bone("R_ANKLE"));
         let rest = sk.bones[la].bind_world.w_axis.y;

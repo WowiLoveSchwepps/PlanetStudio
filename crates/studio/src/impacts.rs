@@ -81,6 +81,7 @@ fn word(w: &str) -> Option<&'static str> {
         "scorch" => tr!("Brûlure", "Scorch"),
         "dirt" => tr!("Terre", "Dirt"),
         "rock" => tr!("Roche", "Rock"),
+        "grey" => tr!("grise", "grey"),
         "metal" => tr!("Métal", "Metal"),
         "generic" => tr!("Générique", "Generic"),
         "wood" => tr!("Bois", "Wood"),
@@ -131,11 +132,83 @@ pub fn label(d: &DecalDef) -> String {
             *first = f.to_uppercase().chain(c).collect();
         }
     }
-    let size = d.scale * d.scale3d[0].max(d.scale3d[1]);
     if parts.is_empty() {
-        size_label(size)
+        size(d)
     } else {
-        format!("{} · {}", parts.join(" "), size_label(size))
+        format!("{} · {}", parts.join(" "), size(d))
+    }
+}
+
+/// Plus grand côté d'une décalcomanie (`10 cm`).
+pub fn size(d: &DecalDef) -> String {
+    size_label(d.scale * d.scale3d[0].max(d.scale3d[1]))
+}
+
+/// Ce qui marque une surface selon sa matière : une ligne de la table des impacts du jeu
+/// (`Bullet_Light` : métal → `BulletHole_Metal_sm`, roche → `BulletHole_Rock_sm`…). Les explosions
+/// laissent la même brûlure partout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cause {
+    Bullet,
+    VanuBullet,
+    Knife,
+    KnifeScratch,
+}
+
+impl Cause {
+    pub const ALL: [Cause; 4] = [Cause::Bullet, Cause::VanuBullet, Cause::Knife, Cause::KnifeScratch];
+
+    /// Ligne de la table.
+    pub fn row(self) -> &'static str {
+        match self {
+            Cause::Bullet => "Bullet_Light",
+            Cause::VanuBullet => "Bullet_Light_Vanu",
+            Cause::Knife => "Knife",
+            Cause::KnifeScratch => "Knife_Scratch",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Cause::Bullet => tr!("Balles", "Bullets"),
+            Cause::VanuBullet => tr!("Balles Vanu", "Vanu bullets"),
+            Cause::Knife => tr!("Couteau", "Knife"),
+            Cause::KnifeScratch => tr!("Rayures", "Scratches"),
+        }
+    }
+}
+
+/// Nom d'une décalcomanie sans sa taille, et cette taille : `BulletHole_Metal`, `sm`.
+fn split_size(name: &str) -> (&str, &str) {
+    match name.rsplit_once('_') {
+        Some((stem, s)) if ["tiny", "sm", "med", "lg"].iter().any(|k| k.eq_ignore_ascii_case(s)) => (stem, s),
+        _ => (name, ""),
+    }
+}
+
+/// Impacts que le jeu laisse sur une matière : pour chaque cause, leurs noms, du plus petit au plus
+/// grand. Vide sur l'eau ou un champ de force.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks(pub Vec<(Cause, Vec<String>)>);
+
+/// Dernier impact choisi, et sa cause s'il était celui du jeu pour sa surface. « Encore » n'y touche
+/// pas : de surface en surface, il part toujours de ce choix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Last {
+    pub name: String,
+    pub cause: Option<Cause>,
+}
+
+impl Marks {
+    /// Cause de l'impact `name` sur cette matière, `None` si le jeu ne l'y laisse pas.
+    pub fn cause(&self, name: &str) -> Option<Cause> {
+        self.0.iter().find(|(_, names)| names.iter().any(|n| n.eq_ignore_ascii_case(name))).map(|m| m.0)
+    }
+
+    /// Lignes à montrer : sans les causes qui répètent les impacts d'une autre (sur une grille, la
+    /// rayure du couteau est son entaille).
+    pub fn rows(&self) -> impl Iterator<Item = &(Cause, Vec<String>)> {
+        self.0.iter().enumerate().filter(|(k, m)| self.0[..*k].iter().all(|b| b.1 != m.1)).map(|(_, m)| m)
     }
 }
 
@@ -159,6 +232,38 @@ impl Catalog {
         let mut v: Vec<&DecalDef> = self.defs.iter().filter(|d| Group::of(&d.name) == g).collect();
         v.sort_by(|a, b| label(a).cmp(&label(b)).then(a.scale.total_cmp(&b.scale)));
         v
+    }
+
+    /// Impacts d'une matière, d'après la table du jeu : `row` rend les décalcomanies d'une ligne pour
+    /// cette matière (voir [`crate::fx::defs::FxDefs::impact`]). Le jeu n'emploie qu'une taille par arme ;
+    /// les autres tailles du même impact sont proposées aussi.
+    pub fn marks(&self, row: impl Fn(&str) -> Vec<String>) -> Marks {
+        let mut marks = Marks::default();
+        for cause in Cause::ALL {
+            let used = row(cause.row());
+            let mut defs: Vec<&DecalDef> = self
+                .defs
+                .iter()
+                .filter(|d| used.iter().any(|u| split_size(u).0.eq_ignore_ascii_case(split_size(&d.name).0)))
+                .collect();
+            defs.sort_by(|a, b| a.scale.total_cmp(&b.scale));
+            if !defs.is_empty() {
+                marks.0.push((cause, defs.into_iter().map(|d| d.name.clone()).collect()));
+            }
+        }
+        marks
+    }
+
+    /// Le dernier impact, repris sur une autre matière : un trou de balle dans le métal devient celui
+    /// de la roche, de la taille la plus proche (la vraie : pour le sable, `_lg` est plus petit que
+    /// `_sm`). Un impact choisi exprès contre l'avis du jeu reste tel quel ; aucun si le jeu ne laisse
+    /// rien là.
+    pub fn again(&self, last: &Last, marks: &Marks) -> Option<&DecalDef> {
+        let chosen = self.get(&last.name)?;
+        let Some(cause) = last.cause else { return Some(chosen) };
+        let apart = |d: &DecalDef| (d.scale / chosen.scale).ln().abs();
+        let names = &marks.0.iter().find(|m| m.0 == cause)?.1;
+        names.iter().filter_map(|n| self.get(n)).min_by(|a, b| apart(a).total_cmp(&apart(b)))
     }
 }
 
@@ -315,6 +420,87 @@ mod tests {
         assert_eq!(Group::of("Scorch_BulletHole_sm"), Group::Bullets);
         assert_eq!(Group::of("KnifeCut_Wood_Scratch"), Group::Blades);
         assert_eq!(Group::of("Veh_Tread_Quad"), Group::Treads);
+    }
+
+    /// Chaque matière propose ses propres trous, dans toutes les tailles, et « Encore » suit la
+    /// surface, sauf pour un impact choisi contre l'avis du jeu.
+    #[test]
+    fn marks_follow_the_material() {
+        let sizes = [
+            ("BulletHole_Metal_lg", 0.12),
+            ("BulletHole_Metal_sm", 0.075),
+            ("BulletHole_Metal_tiny", 0.03),
+            ("BulletHole_Rock_sm", 0.075),
+            ("BulletHole_Rock_Grey_sm", 0.075),
+            ("BulletHole_Snow_tiny", 0.025),
+            ("BulletHole_Snow_sm", 0.075),
+            ("BulletHole_Sand_sm", 0.1),
+            ("BulletHole_Sand_lg", 0.075),
+            ("Scorch_BulletHole_sm", 0.1),
+            ("KnifeCut_Metal", 0.15),
+            ("KnifeCut_Metal_Scratch", 0.15),
+            ("Scorch_Explosion_lg", 9.0),
+        ];
+        let cat = Catalog { defs: sizes.iter().map(|(n, m)| def(n, *m, [1.0; 3], true)).collect() };
+        let on = |material: &str| {
+            cat.marks(|row| {
+                let name = match (row, material) {
+                    ("Bullet_Light", "METAL" | "METAL_GRATE") => "BulletHole_Metal_sm",
+                    ("Bullet_Light", "ROCKGREY") => "BulletHole_Rock_Grey_sm",
+                    ("Bullet_Light", "SNOW") => "BulletHole_Snow_sm",
+                    ("Bullet_Light", "SANDBROWN") => "BulletHole_Sand_sm",
+                    ("Bullet_Light_Vanu", "METAL" | "METAL_GRATE" | "ROCKGREY") => "Scorch_BulletHole_sm",
+                    ("Knife", "METAL" | "METAL_GRATE") | ("Knife_Scratch", "METAL_GRATE") => "KnifeCut_Metal",
+                    ("Knife_Scratch", "METAL") => "KnifeCut_Metal_Scratch",
+                    _ => return Vec::new(),
+                };
+                vec![name.to_string()]
+            })
+        };
+        let (metal, rock, grate, water) = (on("METAL"), on("ROCKGREY"), on("METAL_GRATE"), on("WATER"));
+        assert_eq!(metal.0[0], (Cause::Bullet, ["tiny", "sm", "lg"].map(|s| format!("BulletHole_Metal_{s}")).to_vec()));
+        assert_eq!(metal.0.iter().map(|m| m.0).collect::<Vec<_>>(), Cause::ALL);
+        assert_eq!(rock.0[0].1, ["BulletHole_Rock_Grey_sm"]);
+        assert_eq!(water, Marks::default());
+        // la rayure d'une grille est son entaille : une seule ligne à l'écran
+        assert_eq!((metal.rows().count(), grate.0.len(), grate.rows().count()), (4, 4, 3));
+
+        let again = |name: &str, from: &Marks, to: &Marks| {
+            let last = Last { name: name.into(), cause: from.cause(name) };
+            cat.again(&last, to).map(|d| d.name.clone())
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert_eq!(again("BulletHole_Metal_sm", &metal, &rock), some("BulletHole_Rock_Grey_sm"));
+        assert_eq!(again("BulletHole_Metal_lg", &metal, &metal), some("BulletHole_Metal_lg"));
+        // la taille la plus proche, quel que soit son nom
+        assert_eq!(again("BulletHole_Metal_lg", &metal, &on("SNOW")), some("BulletHole_Snow_sm"));
+        assert_eq!(again("BulletHole_Metal_tiny", &metal, &on("SNOW")), some("BulletHole_Snow_tiny"));
+        assert_eq!(again("BulletHole_Metal_lg", &metal, &on("SANDBROWN")), some("BulletHole_Sand_sm"));
+        assert_eq!(again("BulletHole_Metal_sm", &metal, &on("SANDBROWN")), some("BulletHole_Sand_lg"));
+        assert_eq!(again("KnifeCut_Metal_Scratch", &metal, &grate), some("KnifeCut_Metal"));
+        assert_eq!(again("KnifeCut_Metal", &metal, &rock), None);
+        // roche choisie exprès sur du métal, explosion : tels quels
+        assert_eq!(again("BulletHole_Rock_sm", &metal, &metal), some("BulletHole_Rock_sm"));
+        assert_eq!(again("Scorch_Explosion_lg", &metal, &water), some("Scorch_Explosion_lg"));
+    }
+
+    /// Dans la table du jeu, chaque matière de la liste a bien sa ligne de balles et ses trous ; l'eau,
+    /// un champ de force et un soldat ont la leur, sans trou. Les fonds marins d'Oshur n'en ont pas :
+    /// le jeu y met les impacts par défaut (jeu installé).
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn game_table_has_marks_for_every_material() {
+        let game = forgelight::GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let (cat, defs) = (Catalog::load(&game), crate::fx::definitions(&game));
+        for (m, ..) in crate::gunfire::MATERIALS {
+            let marks = cat.marks(|row| defs.impact(row, m).decals);
+            println!("{m} : {:?}", marks.0);
+            assert_eq!(defs.impact_materials(Cause::Bullet.row()).any(|k| k == m), m != "BARNACLESBROWN", "{m}");
+            let none = matches!(m, "FLESH" | "WATER" | "WATERSHALLOW" | "FORCEFIELD");
+            assert_eq!(marks.0.is_empty(), none, "{m}");
+            assert_eq!(marks.0.first().is_some_and(|b| b.0 == Cause::Bullet && b.1.len() >= 2), !none, "{m}");
+        }
+        assert_eq!(cat.marks(|row| defs.impact(row, "METAL").decals), cat.marks(|row| defs.impact(row, "DEFAULT").decals));
     }
 
     /// Repère direct (N = U × V), N vers l'intérieur ; la boîte couvre son centre et pas au-delà.

@@ -105,18 +105,25 @@ impl Burst {
 }
 
 /// Matières que l'on peut choisir : nom du jeu et libellés.
-pub const MATERIALS: [(&str, &str, &str); 12] = [
+pub const MATERIALS: [(&str, &str, &str); 19] = [
     ("METAL", "Métal", "Metal"),
+    ("METAL_GRATE", "Grille métallique", "Metal grate"),
     ("DIRTLIGHTBROWN", "Terre claire", "Light dirt"),
     ("DIRTDARKBROWN", "Terre sombre", "Dark dirt"),
     ("GRASS", "Herbe", "Grass"),
     ("SANDBROWN", "Sable", "Sand"),
+    ("SANDRED", "Sable rouge", "Red sand"),
     ("ROCKBROWN", "Roche brune", "Brown rock"),
     ("ROCKGREY", "Roche grise", "Grey rock"),
     ("SNOW", "Neige", "Snow"),
     ("ICE", "Glace", "Ice"),
     ("WOOD", "Bois", "Wood"),
     ("GLASS", "Verre", "Glass"),
+    ("CACTUS", "Cactus", "Cactus"),
+    ("BARNACLESBROWN", "Bernacles", "Barnacles"),
+    ("WATER", "Eau", "Water"),
+    ("WATERSHALLOW", "Eau peu profonde", "Shallow water"),
+    ("FORCEFIELD", "Champ de force", "Force field"),
     ("FLESH", "Soldat", "Soldier"),
 ];
 
@@ -124,8 +131,29 @@ pub fn material_label(name: &str) -> &str {
     MATERIALS.iter().find(|m| m.0.eq_ignore_ascii_case(name)).map_or(name, |m| tr!(m.1, m.2))
 }
 
-/// Matière supposée du sol d'une carte (le relief ne la donne pas) ; les bâtiments et objets
-/// comptent comme du métal, la matière par défaut du jeu.
+/// Matière d'un objet dont le jeu ne précise rien. Sa table en fait deux choses : une balle y laisse
+/// un trou de métal, un pas y sonne comme sur de la terre.
+const DEFAULT_MATERIAL: &str = "DEFAULT";
+
+/// Matière d'une surface du décor, au nom de la table du jeu ([`crate::fx::defs::FxDefs::impact`]).
+/// Un sol sans matière connue (terrain lointain, ou que le jeu ne précise pas) prend celle de
+/// [`ground_material`].
+pub fn table_material(hit: &crate::relief::Hit, zone: &str) -> String {
+    match hit.material.as_deref().filter(|m| !m.eq_ignore_ascii_case(DEFAULT_MATERIAL)) {
+        Some(m) => m.to_ascii_uppercase(),
+        None if hit.object.is_some() => DEFAULT_MATERIAL.into(),
+        None => ground_material(zone).into(),
+    }
+}
+
+/// La même pour un tir, au nom d'une des [`MATERIALS`] : un objet sans matière précise (beaucoup de
+/// murs) vaut du métal, le jeu leur donne les mêmes impacts.
+pub fn surface_material(hit: &crate::relief::Hit, zone: &str) -> String {
+    let m = table_material(hit, zone);
+    if m == DEFAULT_MATERIAL { MATERIALS[0].0.into() } else { m }
+}
+
+/// Matière habituelle du sol d'une carte, quand on ne sait pas mieux.
 pub fn ground_material(zone: &str) -> &'static str {
     match zone.to_ascii_lowercase().as_str() {
         z if z.starts_with("amerish") => "GRASS",
@@ -1074,6 +1102,22 @@ mod tests {
         let f: Vec<_> = flights(&b, Vec3::ZERO, 0, 2).collect();
         assert_eq!(f.len(), 2);
         assert!(f.iter().all(|(end, t)| *end == Vec3::Z * 60.0 && (t - 0.3).abs() < 1e-6));
+    }
+
+    /// Le mur garde la matière que le jeu lui donne ; sans elle, du métal ; un sol inconnu prend
+    /// celle de la carte.
+    #[test]
+    fn surfaces_have_a_material() {
+        let on = |object: Option<&str>, material: Option<&str>| {
+            let hit = crate::relief::Hit { point: Vec3::ZERO, normal: Vec3::Y, object: object.map(String::from), material: material.map(String::from) };
+            assert!(object.is_none() || table_material(&hit, "Esamir") == material.unwrap_or("DEFAULT"));
+            surface_material(&hit, "Esamir")
+        };
+        assert_eq!(on(Some("Rock.adr"), Some("ROCKGREY")), "ROCKGREY");
+        assert_eq!(on(Some("Wall.adr"), Some("DEFAULT")), "METAL");
+        assert_eq!(on(Some("Wall.adr"), None), "METAL");
+        assert_eq!(on(None, Some("dirtdarkbrown")), "DIRTDARKBROWN");
+        assert_eq!(on(None, None), "SNOW");
     }
 
     #[test]

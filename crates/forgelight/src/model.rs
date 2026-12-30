@@ -374,6 +374,8 @@ pub struct Model {
     pub covered_slots: Vec<String>,
     /// effets composites de l'acteur (.adr `EffectList`), ex. `EFX_PlantBulbs_1`
     pub effects: Vec<String>,
+    /// matière de l'objet (.adr `MaterialType`), ex. `ROCKGREY`
+    pub material: Option<String>,
 }
 
 /// Tangente ou binormale d'un sommet : octets de 0 à 1, à ramener entre −1 et 1, ou nombres décimaux
@@ -778,6 +780,7 @@ impl Model {
             equip_slot: None,
             covered_slots: Vec::new(),
             effects: Vec::new(),
+            material: None,
         })
     }
 }
