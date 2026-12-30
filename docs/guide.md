@@ -448,11 +448,12 @@ to the next.
   sets the frame of the "Shot" view and the aspect ratio of every image; videos and photos are a
   multiple of it (×0.5 to ×4, or a free width): for example a ×1 video in 1080p and a ×2 photo in
   4K, with the same framing.
-- **Video tab** — formats: H.264 (MP4, up to 4K), AV1 (MP4, up to 8K), animated GIF, image
+- **Video tab** — formats: H.264 (MP4, up to 4K), HEVC / H.265 (MP4, up to 8K,
+  needs ffmpeg), AV1 (MP4, up to 8K), animated GIF, image
   sequence (PNG, JPEG, TIFF, WebP, BMP, TGA); size: a multiple of the shot format (×0.5, ×1,
   ×1.5, ×2, ×3, ×4) or a free width; frames per second: the project's, or 10, 12, 15, 23.976, 24,
   25, 29.97, 30, 50, 59.94, 60, 119.88, 120 (the animation is resampled, its length does not
-  change); bitrate: CBR, 1-pass VBR, 2-pass VBR, CRF, with target and maximum bitrate (H.264);
+  change); bitrate: CBR, 1-pass VBR, 2-pass VBR, CRF, with target and maximum bitrate (H.264, HEVC);
   range: whole timeline, in / out (markers set under the preview, draggable, saved in the
   project and visible on the timeline) or custom. If a file with the same name exists, a window
   asks whether to add a number, choose another name or overwrite it.
@@ -467,7 +468,8 @@ to the next.
   rav1e, MP4 muxing written by hand. 2-pass VBR sets the frames aside in a temporary file next
   to the video (deleted at the end): an analysis pass measures the complexity of each second,
   and the second pass distributes the bitrate accordingly. ffmpeg (with GPU encoders) can be
-  used instead if you choose to download it; it is never installed silently.
+  used instead if you choose to download it; it is never installed silently. HEVC has no built-in
+  encoder: it always goes through ffmpeg (NVENC, AMF, Quick Sync or x265).
 
 <a id="game-materials"></a>
 

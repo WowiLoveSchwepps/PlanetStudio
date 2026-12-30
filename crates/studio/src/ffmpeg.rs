@@ -1,4 +1,4 @@
-//! Encodage vidéo par ffmpeg, programme externe facultatif : x264 ou SVT-AV1 sur le
+//! Encodage vidéo par ffmpeg, programme externe facultatif : x264, x265 ou SVT-AV1 sur le
 //! processeur, NVENC (NVIDIA), AMF (AMD) ou Quick Sync (Intel) sur la carte graphique.
 //!
 //! Le studio convertit lui-même les images en YUV 4:2:0 (BT.709, plage limitée, comme ses
@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 pub enum Backend {
     /// encodeurs intégrés au studio (OpenH264, rav1e)
     Builtin,
-    /// ffmpeg sur le processeur : x264 ou SVT-AV1
+    /// ffmpeg sur le processeur : x264, x265 ou SVT-AV1
     Cpu,
     /// ffmpeg sur une carte NVIDIA
     Nvenc,
@@ -36,12 +36,16 @@ impl Backend {
         Some(match (self, codec) {
             (Backend::Builtin, _) => return None,
             (Backend::Cpu, Codec::H264) => "libx264",
+            (Backend::Cpu, Codec::Hevc) => "libx265",
             (Backend::Cpu, Codec::Av1) => "libsvtav1",
             (Backend::Nvenc, Codec::H264) => "h264_nvenc",
+            (Backend::Nvenc, Codec::Hevc) => "hevc_nvenc",
             (Backend::Nvenc, Codec::Av1) => "av1_nvenc",
             (Backend::Amf, Codec::H264) => "h264_amf",
+            (Backend::Amf, Codec::Hevc) => "hevc_amf",
             (Backend::Amf, Codec::Av1) => "av1_amf",
             (Backend::Qsv, Codec::H264) => "h264_qsv",
+            (Backend::Qsv, Codec::Hevc) => "hevc_qsv",
             (Backend::Qsv, Codec::Av1) => "av1_qsv",
         })
     }
@@ -49,8 +53,10 @@ impl Backend {
     pub fn label(self, codec: Codec) -> &'static str {
         match (self, codec) {
             (Backend::Builtin, Codec::H264) => tr!("Intégré · OpenH264 (processeur)", "Built-in · OpenH264 (CPU)"),
+            (Backend::Builtin, Codec::Hevc) => tr!("Aucun (ffmpeg nécessaire)", "None (ffmpeg required)"),
             (Backend::Builtin, Codec::Av1) => tr!("Intégré · rav1e (processeur)", "Built-in · rav1e (CPU)"),
             (Backend::Cpu, Codec::H264) => tr!("ffmpeg · x264 (processeur)", "ffmpeg · x264 (CPU)"),
+            (Backend::Cpu, Codec::Hevc) => tr!("ffmpeg · x265 (processeur)", "ffmpeg · x265 (CPU)"),
             (Backend::Cpu, Codec::Av1) => tr!("ffmpeg · SVT-AV1 (processeur)", "ffmpeg · SVT-AV1 (CPU)"),
             (Backend::Nvenc, _) => tr!("ffmpeg · NVENC (carte NVIDIA)", "ffmpeg · NVENC (NVIDIA GPU)"),
             (Backend::Amf, _) => tr!("ffmpeg · AMF (carte AMD)", "ffmpeg · AMF (AMD GPU)"),
@@ -62,8 +68,10 @@ impl Backend {
     pub fn short(self, codec: Codec) -> &'static str {
         match (self, codec) {
             (Backend::Builtin, Codec::H264) => "OpenH264",
+            (Backend::Builtin, Codec::Hevc) => "ffmpeg",
             (Backend::Builtin, Codec::Av1) => "rav1e",
             (Backend::Cpu, Codec::H264) => "x264",
+            (Backend::Cpu, Codec::Hevc) => "x265",
             (Backend::Cpu, Codec::Av1) => "SVT-AV1",
             (Backend::Nvenc, _) => "NVENC",
             (Backend::Amf, _) => "AMF",
@@ -101,7 +109,12 @@ pub struct Ffmpeg {
 
 impl Ffmpeg {
     pub fn has(&self, codec: Codec, backend: Backend) -> bool {
-        backend == Backend::Builtin || self.working.contains(&(codec, backend))
+        if backend == Backend::Builtin { codec.builtin() } else { self.working.contains(&(codec, backend)) }
+    }
+
+    /// Meilleur encodeur pour ce codec : la carte graphique d'abord, sinon le processeur.
+    pub fn best(&self, codec: Codec) -> Option<Backend> {
+        Backend::FFMPEG.into_iter().find(|&b| self.has(codec, b))
     }
 }
 
@@ -165,7 +178,7 @@ pub fn probe() -> Option<Ffmpeg> {
     let first = String::from_utf8_lossy(&out.stdout).lines().next().unwrap_or("").to_string();
     let version = first.strip_prefix("ffmpeg version ").unwrap_or(&first).split_whitespace().next().unwrap_or("?").to_string();
     let candidates: Vec<(Codec, Backend)> =
-        Backend::FFMPEG.iter().flat_map(|&b| [(Codec::H264, b), (Codec::Av1, b)]).collect();
+        Backend::FFMPEG.iter().flat_map(|&b| Codec::ALL.map(|c| (c, b))).collect();
     let working = std::thread::scope(|s| {
         let tests: Vec<_> = candidates
             .iter()
@@ -197,7 +210,8 @@ pub enum Pass<'a> {
 /// Fichiers de statistiques des 2 passes (préfixe donné à ffmpeg).
 pub fn pass_log_files(prefix: &Path) -> Vec<PathBuf> {
     let p = prefix.display().to_string();
-    vec![PathBuf::from(format!("{p}-0.log")), PathBuf::from(format!("{p}-0.log.mbtree")), PathBuf::from(format!("{p}-0.log.temp"))]
+    // .mbtree : x264 ; .cutree : x265
+    ["", ".mbtree", ".cutree", ".temp", ".cutree.temp"].iter().map(|e| PathBuf::from(format!("{p}-0.log{e}"))).collect()
 }
 
 /// Réglages de débit et de vitesse propres à chaque encodeur.
@@ -224,6 +238,20 @@ fn encoder_args(backend: Backend, p: &VideoParams, pass: &Pass) -> Vec<String> {
                     RateMode::Vbr1 | RateMode::Vbr2 => push(&["-b:v", &bits(t), "-maxrate", &bits(m), "-bufsize", &bits(m * 2)]),
                 }
             }
+            Codec::Hevc => {
+                let preset = match p.speed {
+                    Speed::Slow => "slow",
+                    Speed::Medium => "medium",
+                    Speed::Fast => "superfast",
+                };
+                // x265 écrit ses informations sur la sortie d'erreur : seulement les erreurs
+                push(&["-preset", preset, "-x265-params", "log-level=error"]);
+                match p.mode {
+                    RateMode::Crf => push(&["-crf", &crf.to_string()]),
+                    RateMode::Cbr => push(&["-b:v", &bits(t), "-maxrate", &bits(t), "-bufsize", &bits(t)]),
+                    RateMode::Vbr1 | RateMode::Vbr2 => push(&["-b:v", &bits(t), "-maxrate", &bits(m), "-bufsize", &bits(m * 2)]),
+                }
+            }
             Codec::Av1 => {
                 let preset = match p.speed {
                     Speed::Slow => "5",
@@ -247,7 +275,15 @@ fn encoder_args(backend: Backend, p: &VideoParams, pass: &Pass) -> Vec<String> {
             push(&["-preset", preset, "-tune", "hq"]);
             match p.mode {
                 // 0 voudrait dire « automatique » pour NVENC
-                RateMode::Crf => push(&["-rc", "vbr", "-cq", &crf.max(1).to_string(), "-b:v", "0"]),
+                RateMode::Crf => {
+                    push(&["-rc", "vbr", "-cq", &crf.max(1).to_string(), "-b:v", "0"]);
+                    if p.codec == Codec::Hevc {
+                        // sans plafond donné, NVENC en choisit un si bas en HEVC (31 Mbit/s en 4K)
+                        // que le CRF ne change plus rien
+                        let top = (p.codec.max_mbps() * 1e6) as u32;
+                        push(&["-maxrate", &bits(top), "-bufsize", &bits(top * 2)]);
+                    }
+                }
                 RateMode::Cbr => push(&["-rc", "cbr", "-b:v", &bits(t), "-maxrate", &bits(t), "-bufsize", &bits(t)]),
                 RateMode::Vbr1 | RateMode::Vbr2 => {
                     push(&["-rc", "vbr", "-b:v", &bits(t)]);
@@ -330,6 +366,10 @@ pub fn encode(
         c.args(["-pix_fmt", "nv12"]);
     }
     c.args(encoder_args(backend, p, &pass)).args(color);
+    if p.codec == Codec::Hevc {
+        // ffmpeg marquerait la vidéo « hev1 », que les lecteurs d'Apple refusent
+        c.args(["-tag:v", "hvc1"]);
+    }
     match pass {
         Pass::First(_) => c.args(["-f", "null", "NUL"]),
         _ => c.args(["-movflags", "+faststart"]).arg(out),
@@ -392,7 +432,7 @@ pub fn add_sound(exe: &Path, film: &Path, wav: &Path, out: &Path) -> Result<()> 
 // ------------------------------------------------------------------ téléchargement
 
 /// Version de ffmpeg que le studio propose de télécharger : build « essentials » de
-/// gyan.dev (x264, SVT-AV1, NVENC, AMF, Quick Sync), publié sur GitHub. Taille et
+/// gyan.dev (x264, x265, SVT-AV1, NVENC, AMF, Quick Sync), publié sur GitHub. Taille et
 /// empreinte fixées : un fichier différent est refusé.
 pub struct Package {
     pub version: &'static str,
@@ -533,6 +573,26 @@ pub(crate) fn sha256_file(path: &Path) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// En qualité constante, NVENC plafonne le HEVC à un débit caché : le studio donne le sien.
+    #[test]
+    fn hevc_nvenc_crf_has_its_own_ceiling() {
+        let p = VideoParams {
+            codec: Codec::Hevc,
+            width: 3840,
+            height: 2160,
+            rate: crate::video::FrameRate::new(60, 1),
+            mode: RateMode::Crf,
+            target_bps: 0,
+            max_bps: 0,
+            crf: 18,
+            speed: Speed::Medium,
+        };
+        let args = encoder_args(Backend::Nvenc, &p, &Pass::Single);
+        let after = |k: &str| args.iter().position(|a| a == k).map(|i| args[i + 1].as_str());
+        assert_eq!(after("-cq"), Some("18"));
+        assert_eq!(after("-maxrate"), Some("240000000"));
+    }
 
     #[test]
     fn sha256() {

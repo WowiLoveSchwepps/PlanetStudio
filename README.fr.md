@@ -451,8 +451,9 @@ format (PNG, JPEG, TIFF, WebP, BMP ou TGA) et la taille, jusqu'à 15360×8640.
 
 ### Exporter une vidéo
 
-MP4 (H.264 jusqu'en 4K, AV1 jusqu'en 8K), GIF ou séquence d'images, avec le son. Résolution, images par
-seconde, débit et plage se règlent, et il n'y a rien d'autre à installer.
+MP4 (H.264 jusqu'en 4K, HEVC et AV1 jusqu'en 8K), GIF ou séquence d'images, avec le son. Résolution,
+images par seconde, débit et plage se règlent. Il n'y a rien d'autre à installer, sauf ffmpeg pour le HEVC,
+que la fenêtre Exporter peut télécharger.
 
 ![Fenêtre Exporter, onglet Vidéo](docs/img/fr/export.webp)
 

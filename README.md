@@ -447,8 +447,9 @@ the live preview, press OK. The keys stay editable.
 
 ### Export a video
 
-MP4 (H.264 up to 4K, AV1 up to 8K), GIF or image sequence, with sound. Resolution, frame rate, bitrate and
-range are all adjustable, and nothing else needs to be installed.
+MP4 (H.264 up to 4K, HEVC and AV1 up to 8K), GIF or image sequence, with sound. Resolution, frame rate,
+bitrate and range are all adjustable. Nothing else needs to be installed, except ffmpeg for HEVC, which the
+Export window can download.
 
 ![Export window, Video tab](docs/img/en/export.webp)
 

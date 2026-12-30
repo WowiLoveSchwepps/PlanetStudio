@@ -4062,7 +4062,7 @@ impl StudioApp {
                 )).clicked() {
                     self.take_photo();
                 }
-                if ui.button(tr!("🎬 Exporter", "🎬 Export")).on_hover_text(tr!("Fenêtre d'export : vidéo H.264 / AV1, GIF animé, images", "Export window: H.264 / AV1 video, animated GIF, images")).clicked() {
+                if ui.button(tr!("🎬 Exporter", "🎬 Export")).on_hover_text(tr!("Fenêtre d'export : vidéo H.264 / HEVC / AV1, GIF animé, images", "Export window: H.264 / HEVC / AV1 video, animated GIF, images")).clicked() {
                     self.open_export(ExportTab::Video);
                 }
                 ui.separator();
@@ -7107,7 +7107,7 @@ impl eframe::App for StudioApp {
                         self.take_photo();
                         ui.close_menu();
                     }
-                    if ui.button(tr!("🎬 Exporter une vidéo… (H.264, AV1, GIF, images)", "🎬 Export a video… (H.264, AV1, GIF, images)")).clicked() {
+                    if ui.button(tr!("🎬 Exporter une vidéo… (H.264, HEVC, AV1, GIF, images)", "🎬 Export a video… (H.264, HEVC, AV1, GIF, images)")).clicked() {
                         self.open_export(ExportTab::Video);
                         ui.close_menu();
                     }

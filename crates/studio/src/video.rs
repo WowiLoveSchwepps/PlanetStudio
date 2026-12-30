@@ -17,14 +17,21 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Codec {
     H264,
+    Hevc,
     Av1,
 }
 
 impl Codec {
-    /// Plus grande image encodable (H.264 : niveau 5.2 d'OpenH264).
+    pub const ALL: [Codec; 3] = [Codec::H264, Codec::Hevc, Codec::Av1];
+    /// Le studio sait l'encoder sans ffmpeg (le HEVC n'a pas d'encodeur intégré).
+    pub fn builtin(self) -> bool {
+        self != Codec::Hevc
+    }
+    /// Plus grande image encodable (H.264 : niveau 5.2 d'OpenH264 ; HEVC : NVENC).
     pub fn max_size(self) -> Option<(u32, u32)> {
         match self {
             Codec::H264 => Some((3840, 2160)),
+            Codec::Hevc => Some((8192, 8192)),
             Codec::Av1 => None,
         }
     }
@@ -34,10 +41,18 @@ impl Codec {
             None => true,
         }
     }
-    /// Plage du CRF et sa valeur par défaut.
+    /// Ce qu'il faut dire d'une image trop grande.
+    pub fn too_large(self) -> &'static str {
+        match self {
+            Codec::Hevc => tr!("HEVC : 8192 pixels de côté au plus ; choisissez AV1 pour une vidéo plus grande", "HEVC: 8192 pixels per side at most; choose AV1 for a larger video"),
+            _ => tr!("H.264 : 3840 × 2160 (4K) au plus ; choisissez HEVC ou AV1 pour une vidéo plus grande", "H.264: 3840 × 2160 (4K) at most; choose HEVC or AV1 for a larger video"),
+        }
+    }
+    /// Plage du CRF et sa valeur par défaut (HEVC 22 : la qualité de H.264 20).
     pub fn crf_range(self) -> (u8, u8, u8) {
         match self {
             Codec::H264 => (0, 51, 20),
+            Codec::Hevc => (0, 51, 22),
             Codec::Av1 => (0, 63, 28),
         }
     }
@@ -45,12 +60,12 @@ impl Codec {
         !(self == Codec::Av1 && mode == RateMode::Cbr)
     }
     pub fn supports_max_bitrate(self) -> bool {
-        self == Codec::H264
+        self != Codec::Av1
     }
     /// Débit le plus élevé accepté (Mbit/s).
     pub fn max_mbps(self) -> f32 {
         match self {
-            Codec::H264 => 240.0,
+            Codec::H264 | Codec::Hevc => 240.0,
             Codec::Av1 => 400.0,
         }
     }
@@ -183,7 +198,7 @@ pub struct VideoParams {
     pub mode: RateMode,
     /// débit cible (bit/s)
     pub target_bps: u32,
-    /// débit maximal (bit/s, VBR H.264)
+    /// débit maximal (bit/s, VBR H.264 et HEVC)
     pub max_bps: u32,
     pub crf: u8,
     pub speed: Speed,
@@ -195,7 +210,7 @@ impl VideoParams {
             bail!("{}", trf!("dimensions vidéo invalides : {}×{} (paires et >= 16)", "invalid video size: {}×{} (must be even and >= 16)", self.width, self.height));
         }
         if !self.codec.fits(self.width, self.height) {
-            bail!(tr!("H.264 : 3840×2160 au plus ; choisissez AV1 pour une vidéo plus grande", "H.264: 3840×2160 at most; choose AV1 for a larger video"));
+            bail!(self.codec.too_large());
         }
         if self.mode.uses_bitrate() && self.target_bps < 10_000 {
             bail!(tr!("débit cible trop faible", "target bitrate too low"));
