@@ -400,7 +400,8 @@ trois étapes pour créer un mouvement de caméra tout prêt autour d'un personn
 1. *Personnage filmé* : le personnage sélectionné (ou le seul de la scène ; une tête, un casque
    ou une arme renvoient au corps qui les porte).
 2. *Mouvement* : tour à 360°, demi-tour 180°, arc 90°, spirale montante, travelling avant /
-   arrière, grue, ou plan fixe (la caméra se place sans bouger).
+   arrière, grue, plan fixe (la caméra se place sans bouger), ou caméra embarquée (POV) : voir
+   plus bas.
 3. *Réglages* (enregistrés) : cadrage (gros plan visage, gros plan pieds, plan taille, en pied,
    large), champ de
    vision (celui de la caméra de prise, ou réglé pour le plan), distance (automatique : celle
@@ -412,6 +413,20 @@ trois étapes pour créer un mouvement de caméra tout prêt autour d'un personn
    personnage s'il bouge, effacement des anciennes clés de caméra (sinon le mouvement est
    inséré à l'image de début, avec une coupe franche avant et après), image de début (celle de
    la tête de lecture à l'ouverture, modifiable).
+
+**Caméra embarquée (POV)** : la caméra est fixée sur le personnage et suit tous ses mouvements.
+*Emplacement* : yeux, casque, épaule droite, épaule gauche ou torse. *Champ de vision*, *Orientation*
+et *Décalage* (en centimètres, depuis l'emplacement) placent l'image ; en vue Prise, un clic droit
+tenu oriente la caméra et les touches de vol la décalent. *Stabilisation* adoucit les secousses de la
+tête, sans jamais décrocher la caméra du personnage. *Inclinaison* dit combien l'image penche avec la
+tête : à 0 %, l'horizon reste droit. Décochez « Pour toute la vidéo » pour ne l'utiliser que pendant
+un moment : la caméra coupe vers le personnage à l'image de début, puis revient au plan d'avant.
+Rien n'est figé : si vous changez l'animation ou le trajet du personnage ensuite, la caméra suit. Sur
+la timeline, une barre verte montre où la caméra est embarquée. En vue Prise, K y pose une nouvelle
+clé, même si le personnage qui la porte est sélectionné : la caméra passe en douceur d'un réglage à
+l'autre. Rouvrir la fenêtre sur une caméra embarquée reprend ses réglages, pour changer son
+emplacement ou sa stabilisation. En vue Prise, un clic traverse le personnage qui la
+porte et prend celui qui est derrière.
 
 **Courbe de vitesse** : le graphique sous « Vitesse » montre la vitesse de la caméra (en hauteur) au
 fil du temps (de gauche à droite), avec la tête de lecture en rouge. Glissez un point pour le
@@ -431,8 +446,10 @@ courbe importée qui porte le nom d'une autre prend un numéro, sans la remplace
 et pyramide de visée de la vue de travail) montre le plan calculé avec les réglages du moment ;
 changer un réglage passe en vue Prise. « ▶ Lire l'aperçu » le joue depuis son début. Rien
 n'est écrit avant OK : Annuler ou fermer la fenêtre rend la caméra d'avant, et les exports
-utilisent toujours la vraie caméra. Piloter ou modifier la caméra de prise à la main met
-l'aperçu en pause jusqu'au prochain changement de réglage.
+utilisent toujours la vraie caméra (un message le dit si vous enregistrez, exportez ou prenez une
+photo pendant un aperçu). Piloter ou modifier la caméra de prise à la main met l'aperçu en pause
+jusqu'au prochain changement de réglage ; une caméra embarquée, elle, s'oriente directement dans
+l'aperçu, et Ctrl+Z annule le geste.
 
 Un résumé dit ce qui va se passer ; **OK** écrit sur la caméra de prise exactement la piste de
 l'aperçu (des clés assez serrées pour que la spline reste sur le cercle et suive la courbe de

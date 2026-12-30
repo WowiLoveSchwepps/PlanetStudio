@@ -227,7 +227,7 @@ impl StudioApp {
         let dist = (fit.height * 0.5).max(fit.radius) * 1.08 / half + fit.radius;
         let target = Vec3::new(0.0, fit.height * 0.5, 0.0);
         let eye = target + Vec3::new(0.0, 0.25, 1.0).normalize() * dist;
-        let view = crate::camera::ViewParams { eye, target, fov_deg: fov };
+        let view = crate::camera::ViewParams::new(eye, target, fov);
         let item = DrawItem {
             id: PREVIEW_ID,
             asset: asset.to_string(),

@@ -257,7 +257,7 @@ enum Drag {
 }
 
 /// Clé de l'aperçu : il est refait quand elle change.
-type PreviewKey = (u32, (u32, u32), [u32; 7], PostFx, bool);
+type PreviewKey = (u32, (u32, u32), [u32; 10], PostFx, bool);
 
 #[derive(Default)]
 struct Preview {
@@ -1408,15 +1408,8 @@ impl StudioApp {
             ExportTab::Video => self.config.export.video.grid,
             ExportTab::Image => self.config.export.image.grid,
         };
-        let vb = [
-            view.eye.x.to_bits(),
-            view.eye.y.to_bits(),
-            view.eye.z.to_bits(),
-            view.target.x.to_bits(),
-            view.target.y.to_bits(),
-            view.target.z.to_bits(),
-            view.fov_deg.to_bits(),
-        ];
+        let ([ex, ey, ez], [tx, ty, tz], [ux, uy, uz]) = (view.eye.to_array(), view.target.to_array(), view.up.to_array());
+        let vb = [ex, ey, ez, tx, ty, tz, ux, uy, uz, view.fov_deg].map(f32::to_bits);
         let key: PreviewKey = (self.frame.to_bits(), (w, h), vb, self.post_fx, grid);
         let p = &self.export.preview;
         let fresh = p.at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
@@ -2030,6 +2023,7 @@ impl StudioApp {
         } else {
             tr!("Vous pouvez continuer à travailler, ou ouvrir un autre projet.", "You can go on working, or open another project.").into()
         };
+        self.export.message.insert_str(0, self.preview_warning());
     }
 
     /// Exporte les exports en attente, l'un après l'autre.
@@ -2351,7 +2345,7 @@ impl StudioApp {
             Ok(path)
         })();
         self.status = match r {
-            Ok(p) => trf!("📸 Photo {w}×{h} enregistrée : {}", "📸 {w}×{h} photo saved: {}", p.display()),
+            Ok(p) => self.preview_warning().to_string() + &trf!("📸 Photo {w}×{h} enregistrée : {}", "📸 {w}×{h} photo saved: {}", p.display()),
             Err(e) => trf!("Erreur de photo : {e:#}", "Error taking photo: {e:#}"),
         };
     }

@@ -31,6 +31,8 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - For a close-up, `--zoom 4 --aim 0.35` brings the camera closer and raises the aim by 35 cm.
   `--light 1,-0.3,-0.35` changes the light direction (useful to judge relief under grazing
   light).
+- `--pov casque` films from the first model (`yeux`, `casque`, `epaule-d`, `epaule-g` or `torse`:
+  eyes, helmet, right or left shoulder, chest); `--pov casque,0.5` adds stabilization, from 0 to 1.
 - `--no-shadows` turns shadows off and `--ground-shadow 0.4` sets the ground shadow's opacity.
   `--actors-lit` stops the scenery from shading the characters (they keep the sun under the
   trees).

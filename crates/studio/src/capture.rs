@@ -40,6 +40,7 @@
 //!   [--auraximas] (décoration d'Auraximas du Biolab centré sur le point du décor)
 //!   (décor d'une carte autour du point X,Z du jeu ; sans asset, seul le décor est rendu)
 //!   [--eye x,y,z] [--target x,y,z] [--fov degrés] [--size LxH] (caméra et taille d'image imposées)
+//!   [--pov yeux|casque|epaule-d|epaule-g|torse[,STABILISATION]] (caméra embarquée sur le premier asset)
 //!   [--anim CLIP|fichier.fbx] (clip du jeu, ou animation FBX Mixamo transférée sur le squelette)
 
 use crate::camera::ViewParams;
@@ -118,6 +119,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut prev_eye: Option<Vec3> = None;
     let mut prev_target: Option<Vec3> = None;
     let mut fov = 40.0f32;
+    let mut pov: Option<crate::mount::Mount> = None;
     let mut size_arg: Option<(u32, u32)> = None;
     let mut particles = crate::particles::Particles::default();
     let mut it = args[2..].iter();
@@ -163,6 +165,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--target" => target_arg = Some(Vec3::from_slice(&floats(it.next().context("--target X,Y,Z")?, 3)?)),
             "--prev-eye" => prev_eye = Some(Vec3::from_slice(&floats(it.next().context("--prev-eye X,Y,Z")?, 3)?)),
             "--prev-target" => prev_target = Some(Vec3::from_slice(&floats(it.next().context("--prev-target X,Y,Z")?, 3)?)),
+            "--pov" => pov = Some(pov_arg(it.next().context("--pov EMPLACEMENT")?)?),
             "--fov" => fov = it.next().context("--fov DEGRÉS")?.parse()?,
             "--size" => {
                 let s = it.next().context("--size LxH")?;
@@ -508,7 +511,7 @@ pub fn run(args: &[String]) -> Result<()> {
         if assets.is_empty() {
             let eye = eye_arg.unwrap_or(Vec3::new(70.0, 35.0, 70.0));
             let target_pt = target_arg.unwrap_or(Vec3::new(0.0, 5.0, 0.0));
-            let view = ViewParams { eye, target: target_pt, fov_deg: fov };
+            let view = ViewParams::new(eye, target_pt, fov);
             let (w, h) = size_arg.unwrap_or((1280, 720));
             let t0 = std::time::Instant::now();
             renderer.post_settings.focus = focus(&view);
@@ -685,7 +688,7 @@ pub fn run(args: &[String]) -> Result<()> {
             scene.evaluate(0.0);
             let (lo, hi) = scene.actor(root).unwrap().bounds_world();
             let (c, y) = ((lo + hi) * 0.5, yaw.to_radians());
-            let ear = crate::sound::Ear::of(&ViewParams { eye: c + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5, target: c, fov_deg: 40.0 });
+            let ear = crate::sound::Ear::of(&ViewParams::new(c + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5, c, 40.0));
             let end = *n as f32 + 1.0;
             let mut voices = match &arsenal {
                 Some((a, _)) => crate::gunfire::sounds_between(&mut scene, a, 0.0, end, 30.0, |_, _| ear),
@@ -716,7 +719,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let center = (lo + hi) * 0.5;
             let y = yaw.to_radians();
             let eye = center + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5;
-            let view = ViewParams { eye, target: center, fov_deg: 40.0 };
+            let view = ViewParams::new(eye, center, 40.0);
             let items: Vec<DrawItem> = scene
                 .drawn_actors()
                 .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(f as f32) + tread, prev_skin: Vec::new() })
@@ -750,10 +753,17 @@ pub fn run(args: &[String]) -> Result<()> {
     let size = (hi - lo).length().max(0.5);
     let y = yaw.to_radians();
     let eye = eye_arg.unwrap_or(center + Vec3::new(y.sin(), 0.15, y.cos()) * size * 1.3 / zoom.max(0.1));
-    let view = ViewParams { eye, target: target_arg.unwrap_or(center), fov_deg: fov };
+    let mut view = ViewParams::new(eye, target_arg.unwrap_or(center), fov);
     let (w, h) = size_arg.unwrap_or((900, 1000));
     // flou de mouvement : os au début de la pose (animation à 30 images/s)
     let frame = bake_frame.unwrap_or(anim_time * 30.0);
+    if let Some(m) = pov.map(|m| crate::mount::Mount { actor: root, ..m }) {
+        let t0 = std::time::Instant::now();
+        let rig = crate::mount::rig(&mut scene, &m, frame).context("--pov : ce modèle n'a pas cet emplacement")?;
+        view = m.view(&rig, fov);
+        println!("caméra embarquée en {:?} : {view:.2?}", t0.elapsed());
+    }
+    let eye = view.eye;
     let mut prev = if fx.motion_blur > 0.0 && (!layers.is_empty() || dance.is_some()) {
         scene.skins_at(frame - 30.0 * crate::post::MOTION_SHUTTER * fx.motion_blur.clamp(0.0, 2.0))
     } else {
@@ -782,7 +792,7 @@ pub fn run(args: &[String]) -> Result<()> {
     renderer.post_settings.focus = focus(&view);
     follow_flora(&mut ground_flora, &mut renderer, eye);
     if prev_eye.is_some() || prev_target.is_some() {
-        let pv = ViewParams { eye: prev_eye.unwrap_or(view.eye), target: prev_target.unwrap_or(view.target), fov_deg: fov };
+        let pv = ViewParams::new(prev_eye.unwrap_or(view.eye), prev_target.unwrap_or(view.target), fov);
         renderer.post_settings.prev_vp = Some(pv.view_proj(w as f32 / h as f32));
     }
     let t0 = std::time::Instant::now();
@@ -791,6 +801,21 @@ pub fn run(args: &[String]) -> Result<()> {
     crate::app::write_png(std::path::Path::new(out), w, h, &rgba)?;
     println!("écrit {out}");
     Ok(())
+}
+
+/// Emplacement de `--pov`, avec sa stabilisation (0 à 1).
+fn pov_arg(arg: &str) -> Result<crate::mount::Mount> {
+    use crate::mount::{Mount, Place};
+    let (name, steady) = arg.split_once(',').unwrap_or((arg, "0"));
+    let place = match name {
+        "yeux" => Place::Eyes,
+        "casque" => Place::Helmet,
+        "epaule-d" => Place::ShoulderRight,
+        "epaule-g" => Place::ShoulderLeft,
+        "torse" => Place::Chest,
+        _ => anyhow::bail!("--pov : emplacement inconnu « {name} »"),
+    };
+    Ok(Mount { place, steady: steady.parse()?, ..Default::default() })
 }
 
 /// Préréglage de soleil par son nom (ou son début).

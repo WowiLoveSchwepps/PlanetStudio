@@ -383,8 +383,8 @@ view.
 three-step window to create a ready-made camera move around a character.
 1. *Filmed character*: the selected character (or the only one in the scene; a head, a helmet or
    a weapon points to the body wearing it).
-2. *Move*: 360° orbit, 180° half orbit, 90° arc, rising spiral, push in / pull out, crane, or
-   still shot (the camera is placed without moving).
+2. *Move*: 360° orbit, 180° half orbit, 90° arc, rising spiral, push in / pull out, crane,
+   still shot (the camera is placed without moving), or onboard camera (POV): see below.
 3. *Settings* (saved): framing (close-up on the face, close-up on the feet, medium shot, full
    shot, wide shot), field of view (the shot camera's, or set for the shot), distance (automatic:
    the one that gives the framing with that field of view; or set in meters), height (low angle,
@@ -394,6 +394,18 @@ three-step window to create a ready-made camera move around a character.
    constant, in bursts, or drawn with the mouse: see below), following the character if it moves,
    erasing the old camera keys (otherwise the move is inserted at the start frame, with a hard
    cut before and after), start frame (the playhead's frame when the window opens, editable).
+
+**Onboard camera (POV)**: the camera is fixed to the character and follows every movement.
+*Spot*: eyes, helmet, right shoulder, left shoulder or chest. *Field of view*, *Orientation* and *Offset* (in
+centimeters, from the spot) set the picture; in Shot view, holding the right button aims the camera and
+the fly keys shift it. *Stabilization* softens the shaking of the head, without ever detaching the
+camera from the character. *Tilt* says how much the picture leans with the head: at 0% the horizon
+stays level. Untick "For the whole video" to use it for a moment only: the camera cuts to the
+character at the start frame, then goes back to the previous shot. Nothing is frozen: if you change
+the character's animation or path later, the camera follows. On the timeline, a green bar shows where
+the camera is onboard. In Shot view, K sets a new key there, even with the character carrying the
+camera selected: the camera moves smoothly from one setting to the other. Reopening the window on an
+onboard camera brings back its settings, to change its spot or its stabilization. In Shot view, a click goes through the character carrying the camera and picks the one behind.
 
 **Speed curve**: the graph under "Speed" shows the camera's speed (height) over time (left to right),
 with the playhead in red. Drag a point to move it, click elsewhere to add one, right-click to remove
@@ -412,8 +424,9 @@ gets a number and does not replace it.
 pyramid in the work view) shows the shot computed with the current settings; changing a setting
 switches to Shot view. "▶ Play preview" plays it from its start. Nothing is written before OK:
 Cancel or closing the window restores the previous camera, and exports always use the real
-camera. Driving or editing the shot camera by hand pauses the preview until the next settings
-change.
+camera (a message says so when you save, export or take a photo during a preview). Driving or
+editing the shot camera by hand pauses the preview until the next settings change; an onboard
+camera, though, is aimed right in the preview, and Ctrl+Z undoes the gesture.
 
 A summary says what will happen; **OK** writes exactly the preview's path onto the shot camera
 (keys close enough for the spline to stay on the circle and follow the speed curve) and switches to

@@ -14,6 +14,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 - Export : les vidéos s'exportent en arrière-plan ; continue à modifier ou ouvre un autre projet, la vidéo garde ce que tu as exporté
 - Export : la file d'attente peut mélanger projets et cartes, et accepte de nouvelles vidéos pendant un export
 - Export : l'avancement s'affiche aussi sur l'icône de l'application, dans la barre des tâches de Windows, même fenêtre réduite ; une fois les exports finis, il passe au rouge si l'un d'eux a échoué en ton absence
+- Caméra prédéfinie : nouvelle caméra embarquée (POV) : filme depuis les yeux, le casque, l'épaule ou le torse d'un personnage ; elle suit tous ses mouvements, même si tu changes l'animation ensuite
 - Caméra prédéfinie : le côté se règle aussi en degrés, à côté de la liste (face, dos, profil…)
 - Caméra prédéfinie : dessine la vitesse de la caméra au fil du temps sur un graphique, point par point, ou choisis la nouvelle vitesse « par élans »
 - Caméra prédéfinie : enregistre tes courbes de vitesse sous un nom et partage-les par fichier ; ouvre celle qu'on t'envoie avec « Importer » ou en la glissant sur la fenêtre
@@ -22,6 +23,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 
 ### Corrections
 
+- Lecture : un personnage qui marche longtemps dans un décor ne ralentit plus la vue ni les exports
 - Export : les chenilles des chars tournent maintenant dans les vidéos exportées
 - Tirs : une balle qui touche le décor laisse l'impact, l'effet et le bruit de ce qu'elle touche (roche, bois, verre, chaque type de sol), et plus toujours ceux du métal ou du sol habituel de la carte
 - Pas : chaque pas a le bruit de ce qui est sous le pied (métal, grille, roche, bois, chaque type de sol), et plus celui du métal sur tous les objets et du sol habituel de la carte partout ailleurs

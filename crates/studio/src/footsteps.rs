@@ -284,7 +284,7 @@ impl Trace {
 /// Bruits des pas posés de l'image `from` à l'image `to` (exclue), comme
 /// [`crate::gunfire::sounds_between`]. `trace` garde les relevés d'une tranche à la suivante.
 #[allow(clippy::too_many_arguments)]
-pub fn sounds_between(scene: &mut Scene, lib: &Steps, floor: &Floor, trace: &mut Trace, from: f32, to: f32, fps: f32, ear: impl Fn(&Scene, f32) -> Ear) -> Vec<Voice> {
+pub fn sounds_between(scene: &mut Scene, lib: &Steps, floor: &Floor, trace: &mut Trace, from: f32, to: f32, fps: f32, ear: impl Fn(&mut Scene, f32) -> Ear) -> Vec<Voice> {
     let fps = fps.max(1.0);
     let tick = |frame: f32| (frame as f64 / fps as f64 * TICKS).ceil() as i64;
     let (from, to) = (tick(from), tick(to));
@@ -528,7 +528,7 @@ mod tests {
         let lib = Steps::load(&game);
         let net = game.load_network(crate::walk::NETWORK).unwrap();
         let gaits = Arc::new(crate::walk::Gaits::load(&net, "Rifle").unwrap());
-        let ear = Ear::of(&crate::camera::ViewParams { eye: Vec3::new(3.0, 1.0, 0.0), target: Vec3::Y, fov_deg: 50.0 });
+        let ear = Ear::of(&crate::camera::ViewParams::new(Vec3::new(3.0, 1.0, 0.0), Vec3::Y, 50.0));
         let model = Arc::new(game.load_model("Armor_TR_Male_HeavyAssault_Base.adr").unwrap());
         for (speed, name) in [(1.6, "fs_walk"), (4.0, "fs_run")] {
             let mut counts = Vec::new();

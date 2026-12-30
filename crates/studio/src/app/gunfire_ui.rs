@@ -168,7 +168,7 @@ impl StudioApp {
     }
 
     /// Bruits des pas de l'image `from` à l'image `to`.
-    fn footstep_sounds(&mut self, from: f32, to: f32, ear: impl Fn(&crate::scene::Scene, f32) -> Ear) -> Vec<crate::sound::Voice> {
+    fn footstep_sounds(&mut self, from: f32, to: f32, ear: impl Fn(&mut crate::scene::Scene, f32) -> Ear) -> Vec<crate::sound::Voice> {
         let Some(lib) = self.gun.steps.as_ref().filter(|_| self.config.sound.steps) else { return Vec::new() };
         let decor = self.decor_origin().zip(self.decor.relief.clone()).map(|((zone, origin), relief)| {
             (crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 }, zone)
@@ -212,7 +212,7 @@ impl StudioApp {
         // la caméra de prise peut bouger d'ici au coup ; celle de travail ne se devine pas
         let through = self.shot_view && self.cam_rec.is_none() && self.shot_preview.is_none();
         let now = Ear::of(&self.current_view());
-        let ear = |s: &crate::scene::Scene, f: f32| if through { Ear::of(&s.camera.view_at(f)) } else { now };
+        let ear = |s: &mut crate::scene::Scene, f: f32| if through { Ear::of(&s.shot_view(f)) } else { now };
         let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, to, fps, ear);
         voices.extend(self.footstep_sounds(steps_from, to, ear));
         self.gun.player.play(voices);
@@ -226,7 +226,7 @@ impl StudioApp {
         self.prepare_gunfire_export();
         self.sync_footsteps(true);
         let fps = self.fps.max(1.0);
-        let ear = |s: &crate::scene::Scene, f: f32| Ear::of(&s.camera.view_at(f));
+        let ear = |s: &mut crate::scene::Scene, f: f32| Ear::of(&s.shot_view(f));
         let from = gunfire::ringing(first, fps);
         let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, first + frames as f32, fps, ear);
         self.gun.trace.clear();

@@ -74,6 +74,8 @@ pub struct Actor {
     /// matrices monde évaluées
     pub world: Vec<Mat4>,
     pub root_world: Mat4,
+    /// trajets de la racine déjà rejoués
+    trails: crate::trail::Trails,
 }
 
 impl Actor {
@@ -94,6 +96,7 @@ impl Actor {
             root_pose: Transform::IDENTITY,
             world: vec![Mat4::IDENTITY; n],
             root_world: Mat4::IDENTITY,
+            trails: Default::default(),
         }
     }
 
@@ -126,7 +129,7 @@ impl Actor {
 
     /// Entre deux clés de la racine posées au sol : la racine suit le sol (voir [`ground_between_keys`]).
     pub fn follow_ground(&mut self, g: &crate::relief::Footing, frame: f32) {
-        if let Some(y) = ground_between_keys(&self.anim.root, g, frame) {
+        if let Some(y) = ground_between_keys(&self.anim.root, g, frame, &mut self.trails) {
             self.root_pose.translation.y = y;
         }
     }
@@ -135,14 +138,15 @@ impl Actor {
     /// il va et ses jambes suivent le cycle de marche ou de course. Sans relief, une clé compte
     /// comme posée si le trajet n'est pas plus raide qu'une forte pente (pas un vol).
     pub fn walk(&mut self, w: &crate::walk::Walking, ground: Option<&crate::relief::Footing>, frame: f32) {
-        let on_ground = |k: &Key| match ground {
-            Some(g) => key_on_ground(g, k),
-            None => true,
-        };
-        let Some(s) = crate::walk::stride(&self.anim.root, &self.anim.bones, frame, w.fps, &w.gaits, on_ground) else { return };
+        let keys = &self.anim.root.keys;
+        let i = keys.partition_point(|k| (k.frame as f32) <= frame);
+        if i == 0 || i >= keys.len() || !crate::walk::is_travel(&keys[i - 1], &keys[i]) {
+            return;
+        }
+        let trail = self.trails.at(&self.anim.root, i, ground, |k| ground.is_none_or(|g| key_on_ground(g, k)));
+        let grounded = trail.grounded;
+        let Some(s) = crate::walk::stride(&self.anim.root, &self.anim.bones, frame, w.fps, &w.gaits, |_| grounded, trail.phases(w)) else { return };
         if ground.is_none() {
-            let keys = &self.anim.root.keys;
-            let i = keys.partition_point(|k| (k.frame as f32) <= frame);
             let d = Vec3::from(keys[i].t) - Vec3::from(keys[i - 1].t);
             if d.y.abs() > 0.7 * Vec3::new(d.x, 0.0, d.z).length() {
                 return;
@@ -209,14 +213,48 @@ const KEY_ON_GROUND: f32 = 0.3;
 /// rejoue la marche depuis la clé d'avant, tous les 10 cm du chemin, en suivant le sol d'un pas
 /// à l'autre (les marches d'un escalier une à une, les bosses) au lieu de la ligne droite d'une
 /// clé à l'autre. `None` ailleurs (sur une clé, avant la première, après la dernière, ou si une
-/// des deux clés est en l'air : un saut).
-pub fn ground_between_keys(track: &Track, g: &crate::relief::Footing, frame: f32) -> Option<f32> {
+/// des deux clés est en l'air : un saut). Le début du trajet, déjà rejoué, se lit dans `trails`.
+pub fn ground_between_keys(track: &Track, g: &crate::relief::Footing, frame: f32, trails: &mut crate::trail::Trails) -> Option<f32> {
     let keys = &track.keys;
     let i = keys.partition_point(|k| (k.frame as f32) <= frame);
     if i == 0 || i >= keys.len() || keys[i - 1].frame as f32 == frame {
         return None;
     }
-    ground_along(track, g, i, frame, |_, _| ())
+    let trail = trails.at(track, i, Some(g), |k| key_on_ground(g, k));
+    if !trail.grounded {
+        return None;
+    }
+    let (a, seen) = (&keys[i - 1], &mut trail.heights);
+    if seen.is_empty() {
+        seen.push((Vec3::from(a.t), g.ground_y(a.t[0], a.t[2], a.t[1])?));
+    }
+    let known = ((frame - a.frame as f32) as usize).min(seen.len() - 1);
+    let (mut f, mut at) = ((a.frame + known as i32) as f32, seen[known]);
+    while f < frame {
+        let next = (f + 1.0).min(frame);
+        at = ground_step(track, g, (f, next), at, &mut |_, _| ())?;
+        f = next;
+        if f == (a.frame + seen.len() as i32) as f32 {
+            seen.push(at);
+        }
+    }
+    Some(at.1)
+}
+
+/// Une image de marche au plus, de `from` à `next` : `at` est la position de la racine et la
+/// hauteur du sol au départ, celles de l'arrivée sont rendues.
+fn ground_step(track: &Track, g: &crate::relief::Footing, (from, next): (f32, f32), at: (Vec3, f32), visit: &mut impl FnMut(f32, Vec3)) -> Option<(Vec3, f32)> {
+    let (p, mut y) = at;
+    let q = track.sample(next)?.translation;
+    // pas de 10 cm au plus : une course rapide ne saute pas de marches
+    let n = (Vec3::new(q.x - p.x, 0.0, q.z - p.z).length() / 0.1).ceil().max(1.0) as usize;
+    for k in 1..=n {
+        let f = if k == n { next } else { from + (next - from) * k as f32 / n as f32 };
+        let r = if k == n { q } else { track.sample(f)?.translation };
+        y = g.ground_y(r.x, r.z, y).unwrap_or(y);
+        visit(f, Vec3::new(r.x, y, r.z));
+    }
+    Some((q, y))
 }
 
 /// Rejoue la marche de la clé `i - 1` vers la clé `i` jusqu'à l'image `until` (voir
@@ -227,23 +265,15 @@ pub fn ground_along(track: &Track, g: &crate::relief::Footing, i: usize, until: 
     if !(key_on_ground(g, a) && key_on_ground(g, b)) {
         return None;
     }
-    let mut y = g.ground_y(a.t[0], a.t[2], a.t[1])?;
-    let (mut f, mut p) = (a.frame as f32, Vec3::from(a.t));
-    visit(f, Vec3::new(p.x, y, p.z));
+    let mut at = (Vec3::from(a.t), g.ground_y(a.t[0], a.t[2], a.t[1])?);
+    let mut f = a.frame as f32;
+    visit(f, Vec3::new(a.t[0], at.1, a.t[2]));
     while f < until {
         let next = (f + 1.0).min(until);
-        let q = track.sample(next)?.translation;
-        // pas de 10 cm au plus : une course rapide ne saute pas de marches
-        let n = (Vec3::new(q.x - p.x, 0.0, q.z - p.z).length() / 0.1).ceil().max(1.0) as usize;
-        for k in 1..=n {
-            let at = if k == n { next } else { f + (next - f) * k as f32 / n as f32 };
-            let r = if k == n { q } else { track.sample(at)?.translation };
-            y = g.ground_y(r.x, r.z, y).unwrap_or(y);
-            visit(at, Vec3::new(r.x, y, r.z));
-        }
-        (f, p) = (next, q);
+        at = ground_step(track, g, (f, next), at, &mut visit)?;
+        f = next;
     }
-    Some(y)
+    Some(at.1)
 }
 
 /// Clé de la racine posée au sol (à moins de [`KEY_ON_GROUND`] du sol sous elle).
@@ -315,6 +345,8 @@ pub struct Scene {
     /// cadence des clés et plage de la timeline, copiées de l'application : annuler un
     /// changement de cadence rend les clés d'avant, il faut donc aussi rendre celle-ci
     pub timeline: Timeline,
+    /// image des poses courantes (celle du dernier [`Scene::evaluate`])
+    shown: f32,
 }
 
 /// Cadence de l'animation, et tout ce que la timeline compte en images.
@@ -358,6 +390,7 @@ impl Default for Scene {
             gunfire: Vec::new(),
             kicks: None,
             timeline: Timeline::default(),
+            shown: f32::NAN,
         }
     }
 }
@@ -395,6 +428,7 @@ impl Scene {
     pub fn remove(&mut self, id: u64) {
         self.actors.retain(|a| a.id != id);
         self.gunfire.retain(|b| b.weapon != id);
+        self.camera.dismount(|bearer| bearer == id);
         for a in &mut self.actors {
             if a.attachment.as_ref().is_some_and(|t| t.parent() == id) {
                 a.attachment = None;
@@ -455,6 +489,21 @@ impl Scene {
         cur
     }
 
+    /// L'acteur est `body`, ou une pièce ou une arme qu'il porte (en remontant les attaches).
+    pub fn carried_by(&self, id: u64, body: u64) -> bool {
+        let mut cur = id;
+        for _ in 0..=self.actors.len() {
+            if cur == body {
+                return true;
+            }
+            match self.actor(cur).and_then(|a| a.attachment.as_ref()) {
+                Some(at) => cur = at.parent(),
+                None => break,
+            }
+        }
+        false
+    }
+
     /// Ordre d'évaluation : parents avant enfants attachés.
     fn order(&self) -> Vec<usize> {
         let mut order = Vec::new();
@@ -488,12 +537,22 @@ impl Scene {
 
     /// Évalue toutes les poses et matrices monde à une image.
     pub fn evaluate(&mut self, frame: f32) {
-        self.evaluate_local(frame, None);
+        self.evaluate_local(frame, None, true);
         self.update_world();
+        self.shown = frame;
     }
 
-    /// Poses locales à l'image `frame`, de toute la scène ou des seuls acteurs `only` (indices).
-    fn evaluate_local(&mut self, frame: f32, only: Option<&[usize]>) {
+    /// Vue de la caméra de prise à l'image `frame`, embarquée sur un personnage ou non.
+    pub fn shot_view(&mut self, frame: f32) -> crate::camera::ViewParams {
+        let track = std::mem::take(&mut self.camera);
+        let view = crate::mount::track_view(&track, self, frame);
+        self.camera = track;
+        view
+    }
+
+    /// Poses locales à l'image `frame`, de toute la scène ou des seuls acteurs `only` (indices) ;
+    /// sans `grounded`, les racines ne sont pas mises à la hauteur du sol.
+    fn evaluate_local(&mut self, frame: f32, only: Option<&[usize]>, grounded: bool) {
         let kicks = self.kicks_at(frame);
         let ground = self.ground.as_ref();
         for (i, a) in self.actors.iter_mut().enumerate() {
@@ -508,7 +567,7 @@ impl Scene {
             if a.attachment.is_some() {
                 continue;
             }
-            if let Some(g) = ground {
+            if let Some(g) = ground.filter(|_| grounded) {
                 a.follow_ground(g, frame);
             }
             if let Some(w) = &self.walking {
@@ -534,7 +593,12 @@ impl Scene {
     fn kicks_at(&self, frame: f32) -> Vec<(u64, crate::gunfire::Kicks, &'static str, f32, f32)> {
         let Some(k) = self.kicks.as_ref().filter(|_| !self.gunfire.is_empty()) else { return Vec::new() };
         let mut out: Vec<(i32, (u64, crate::gunfire::Kicks, &'static str, f32, f32))> = Vec::new();
+        let longest = k.clips.values().map(|c| c.duration()).fold(0.0, f32::max) * k.fps.max(1.0);
         for b in &self.gunfire {
+            // rafale à venir ou recul fini : inutile de chercher de quelle arme il s'agit
+            if frame < b.frame as f32 || frame > b.last_frame(k.fps) + longest + 1.0 {
+                continue;
+            }
             let kick = || {
                 let name = crate::gunfire::Weapon::of(&self.actor(b.weapon)?.asset)?.recoil?;
                 let (t, w) = k.at(b, k.clips.get(name)?, frame)?;
@@ -559,6 +623,17 @@ impl Scene {
 
     /// Ce que `read` lit d'un acteur dans sa pose de l'image `frame`, voir [`Self::world_at`].
     pub fn pose_at<T>(&mut self, id: u64, frame: f32, read: impl FnOnce(&Actor) -> T) -> Option<T> {
+        self.pose_of(id, frame, true, read)
+    }
+
+    /// Comme [`Self::pose_at`] quand `read` ne lit que des angles au-dessus du bassin : le sol n'y
+    /// change rien (il règle la hauteur du personnage et plie ses jambes), et le chercher est long
+    /// dans un décor chargé.
+    pub fn upper_angles_at<T>(&mut self, id: u64, frame: f32, read: impl FnOnce(&Actor) -> T) -> Option<T> {
+        self.pose_of(id, frame, false, read)
+    }
+
+    fn pose_of<T>(&mut self, id: u64, frame: f32, grounded: bool, read: impl FnOnce(&Actor) -> T) -> Option<T> {
         let mut chain = vec![self.index_of(id)?];
         while let Some(p) = self.actors[*chain.last()?].attachment.as_ref().and_then(|t| self.index_of(t.parent())) {
             if chain.contains(&p) {
@@ -574,9 +649,9 @@ impl Scene {
                 (a.pose.clone(), a.root_pose, a.world.clone(), a.root_world)
             })
             .collect();
-        self.evaluate_local(frame, Some(&chain));
+        self.evaluate_local(frame, Some(&chain), grounded);
         for &i in &chain {
-            self.update_actor_world(i);
+            self.update_actor_world(i, grounded);
         }
         let out = read(&self.actors[*chain.last()?]);
         for (&i, (pose, root_pose, world, root_world)) in chain.iter().zip(saved) {
@@ -586,11 +661,22 @@ impl Scene {
         Some(out)
     }
 
+    /// Comme [`Self::pose_at`], mais l'image affichée se lit telle quelle, retouches non posées en
+    /// clé comprises.
+    pub fn shown_at<T>(&mut self, id: u64, frame: f32, read: impl FnOnce(&Actor) -> T) -> Option<T> {
+        if frame == self.shown {
+            return self.actor(id).map(read);
+        }
+        self.pose_at(id, frame, read)
+    }
+
     /// Matrices de skinning des acteurs à l'image `frame` (flou de mouvement : os au début de la
     /// pose), sans toucher à leur pose courante, retouches non posées en clé comprises.
     pub fn skins_at(&mut self, frame: f32) -> HashMap<u64, Vec<Mat4>> {
         let saved: Vec<_> = self.actors.iter().map(|a| (a.pose.clone(), a.root_pose, a.world.clone(), a.root_world)).collect();
+        let shown = self.shown;
         self.evaluate(frame);
+        self.shown = shown;
         let skins = self.actors.iter().map(|a| (a.id, a.skin_matrices())).collect();
         for (a, (pose, root_pose, world, root_world)) in self.actors.iter_mut().zip(saved) {
             (a.pose, a.root_pose, a.world, a.root_world) = (pose, root_pose, world, root_world);
@@ -601,12 +687,13 @@ impl Scene {
     /// Recalcule les matrices monde à partir des poses locales courantes.
     pub fn update_world(&mut self) {
         for i in self.order() {
-            self.update_actor_world(i);
+            self.update_actor_world(i, true);
         }
     }
 
-    /// Matrices monde d'un acteur ; celles de l'acteur qui le porte doivent être à jour.
-    fn update_actor_world(&mut self, i: usize) {
+    /// Matrices monde d'un acteur ; celles de l'acteur qui le porte doivent être à jour. `grounded` :
+    /// ses pieds se posent sur le relief.
+    fn update_actor_world(&mut self, i: usize, grounded: bool) {
         let attachment = self.actors[i].attachment.clone();
         let mut root = self.actors[i].root_pose.to_mat4();
         let mut merged: HashMap<u32, Mat4> = HashMap::new();
@@ -633,7 +720,7 @@ impl Scene {
         let a = &mut self.actors[i];
         a.root_world = root;
         if merged.is_empty() {
-            let planted = match (&attachment, &self.ground) {
+            let planted = match (&attachment, self.ground.as_ref().filter(|_| grounded)) {
                 (None, Some(g)) => crate::foot_ik::plant(&a.model.skeleton, &a.pose, root, g),
                 _ => None,
             };
@@ -787,6 +874,10 @@ impl History {
         self.undo.clear();
         self.redo.clear();
     }
+    /// Nombre d'étapes à annuler.
+    pub fn depth(&self) -> usize {
+        self.undo.len()
+    }
 }
 
 // ---------------------------------------------------------------- fichier projet
@@ -928,7 +1019,7 @@ mod tests {
     fn frame_rate_change_is_undone_exactly() {
         let mut scene = Scene::default();
         for frame in [0, 75] {
-            scene.camera.set_key(crate::anim::CamKey { frame, eye: [0.0; 3], target: [0.0, 0.0, 1.0], fov_deg: 40.0, interp: Interp::Smooth });
+            scene.camera.set_key(crate::anim::CamKey { frame, eye: [0.0; 3], target: [0.0, 0.0, 1.0], fov_deg: 40.0, interp: Interp::Smooth, mount: None });
         }
         let marker = Marker { frame: 21, name: "a".into() };
         let before = Timeline { fps: 60.0, start: 0, end: 1251, marks: Some((3, 301)), markers: vec![marker] };
@@ -1012,15 +1103,58 @@ mod tests {
     fn walks_on_each_step_between_keys() {
         let g = stairs();
         let track = Track { keys: vec![key(0, [-3.0, 0.0, 0.0], 0.0), key(100, [6.0, 2.0, 0.0], 0.0)] };
+        let mut trails = Default::default();
         for f in 1..100 {
             let p = track.sample(f as f32).unwrap().translation;
-            let y = ground_between_keys(&track, &g, f as f32).unwrap();
+            let y = ground_between_keys(&track, &g, f as f32, &mut trails).unwrap();
             let step = if p.x < 0.0 { 0.0 } else if p.x >= 3.2 { 2.0 } else { ((p.x / 0.4).floor() + 1.0) * 0.25 };
             assert!((y - step).abs() < 1e-4, "image {f} : x {:.2}, y {y} au lieu de {step}", p.x);
         }
         // une clé en l'air (un saut) : trajectoire laissée telle quelle
         let jump = Track { keys: vec![key(0, [-3.0, 0.0, 0.0], 0.0), key(100, [-1.0, 1.5, 0.0], 0.0)] };
-        assert_eq!(ground_between_keys(&jump, &g, 50.0), None);
+        assert_eq!(ground_between_keys(&jump, &g, 50.0, &mut trails), None);
+    }
+
+    /// Les trajets gardés en mémoire donnent exactement la pose du trajet rejoué en entier, dans
+    /// n'importe quel ordre, et une clé, un sol ou une cadence qui change les fait oublier.
+    #[test]
+    fn remembered_walks_change_nothing() {
+        use crate::walk::{Gait, Gaits, Walking};
+        let cycle = |secs: f32| {
+            let n = (secs * 30.0) as usize + 1;
+            let path = (0..n).map(|i| (Quat::IDENTITY, Vec3::Z * 2.0 * i as f32 / (n - 1) as f32)).collect();
+            let clip = crate::clips::DecodedClip { name: "test".into(), sample_rate: 30.0, bone_hashes: Vec::new(), bind: Vec::new(), frames: vec![Vec::new(); n], trajectory: Some(path) };
+            Gait { clip: Arc::new(clip), stride: 2.0 }
+        };
+        let gaits = Arc::new(Gaits { walk: cycle(1.0), run: Some(cycle(0.5)) });
+        let keys = vec![key(0, [-6.0, 0.0, 0.0], 0.0), key(100, [-3.0, 0.0, 0.5], 0.0), key(160, [6.0, 2.0, 0.0], 0.0), key(230, [3.5, 2.0, 1.0], 0.0)];
+        let (mut track, mut g, mut fps) = (Track { keys }, stairs(), 30.0);
+        let mut trails = crate::trail::Trails::default();
+        for round in 0..5 {
+            match round {
+                1 => track.keys[2].t = [5.0, 2.0, 0.4],
+                2 => g = stairs(),
+                3 => g.ground = 0.1,
+                4 => fps = 60.0,
+                _ => {}
+            }
+            let w = Walking { gaits: gaits.clone(), fps };
+            for n in 0..900 {
+                // images dans le désordre, entières une fois sur quatre
+                let f = ((n * 397) % 920) as f32 * 0.25;
+                let i = track.keys.partition_point(|k| (k.frame as f32) <= f);
+                let y = ground_between_keys(&track, &g, f, &mut trails);
+                let whole = (i > 0 && i < track.keys.len() && track.keys[i - 1].frame as f32 != f).then(|| ground_along(&track, &g, i, f, |_, _| ())).flatten();
+                assert_eq!(y.map(f32::to_bits), whole.map(f32::to_bits), "tour {round}, image {f}");
+                if i == 0 || i >= track.keys.len() {
+                    continue;
+                }
+                let trail = trails.at(&track, i, Some(&g), |k| key_on_ground(&g, k));
+                assert_eq!(trail.grounded, key_on_ground(&g, &track.keys[i - 1]) && key_on_ground(&g, &track.keys[i]));
+                let (kept, whole) = [trail.phases(&w), &mut Vec::new()].map(|seen| crate::walk::stride(&track, &[], f, fps, &w.gaits, |_| true, seen).unwrap()).into();
+                assert_eq!([kept.phase, kept.speed, kept.heading, kept.run].map(f32::to_bits), [whole.phase, whole.speed, whole.heading, whole.run].map(f32::to_bits), "tour {round}, image {f}");
+            }
+        }
     }
 
     /// Il attendait en A en regardant ailleurs : A et B regardent vers B, il se tourne juste avant

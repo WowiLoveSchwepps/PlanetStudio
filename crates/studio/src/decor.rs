@@ -1956,7 +1956,7 @@ mod tests {
         let mut worst = 0.0f32;
         for f in 121..=284 {
             let p = track.sample(f as f32).unwrap().translation;
-            let y = crate::scene::ground_between_keys(&track, &g, f as f32).unwrap_or(p.y);
+            let y = crate::scene::ground_between_keys(&track, &g, f as f32, &mut Default::default()).unwrap_or(p.y);
             // le sol juste sous la racine posée (doit être elle-même)
             let under = g.ground_y(p.x, p.z, y).unwrap();
             worst = worst.max((under - y).abs());

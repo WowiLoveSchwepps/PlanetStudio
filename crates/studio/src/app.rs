@@ -673,6 +673,8 @@ pub struct StudioApp {
     shots_start: i32,
     /// aperçu du plan de la caméra prédéfinie (fenêtre ouverte), pas encore écrit
     shot_preview: Option<shots_ui::ShotPreview>,
+    /// orientations de l'aperçu embarqué avant chaque geste, avec la profondeur de l'historique
+    mount_aims: Vec<(usize, crate::mount::Mount, f32)>,
     /// courbes de vitesse enregistrées, pour la caméra prédéfinie
     speed_library: speed_library_ui::SpeedLibrary,
     help: help_ui::HelpState,
@@ -1034,6 +1036,7 @@ impl StudioApp {
             shots_open: false,
             shots_start: 0,
             shot_preview: None,
+            mount_aims: Vec::new(),
             speed_library: Default::default(),
             help: Default::default(),
             left_tab: LeftTab::Models,
@@ -2395,19 +2398,31 @@ impl StudioApp {
     fn key_camera(&mut self) {
         self.playing = false;
         self.frame = self.frame.round();
+        if self.shot_view && self.mount_previewed() {
+            self.status = tr!(
+                "Caméra embarquée encore en aperçu : cliquez d'abord sur OK dans la fenêtre « Caméra prédéfinie ».",
+                "The onboard camera is still a preview: click OK in the \"Preset camera\" window first."
+            )
+            .into();
+            return;
+        }
         self.begin_edit();
         self.pause_shot_preview();
         let v = if self.shot_view { self.real_shot(self.frame) } else { self.work_view() };
         let frame = self.cur_frame();
         let interp = self.cam_interp();
-        self.scene.camera.set_key(CamKey {
-            frame,
-            eye: v.eye.to_array(),
-            target: v.target.to_array(),
-            fov_deg: v.fov_deg,
-            interp,
-        });
+        let mounted = crate::mount::mounted(&self.scene.camera, self.frame).filter(|_| self.shot_view);
+        let mut key = CamKey::new(frame, &v, interp);
+        key.mount = mounted.map(|(m, _)| m);
+        self.scene.camera.set_key(key);
         self.editing = false;
+        if mounted.is_some() {
+            self.status = trf!(
+                "Clé de caméra embarquée à l'image {frame} : orientez-la, la caméra passera en douceur d'un réglage à l'autre",
+                "Onboard camera key at frame {frame}: aim it, the camera will move smoothly from one setting to the other"
+            );
+            return;
+        }
         let source = if self.shot_view { tr!("caméra de prise", "shot camera") } else { tr!("vue de travail", "work view") };
         // une animation dont toutes les clés sont identiques ne bouge pas : on le signale
         let same = |k: &CamKey| {
@@ -2446,7 +2461,7 @@ impl StudioApp {
     }
 
     /// Caméra de prise sous forme orbitale, pour la piloter comme la vue de travail.
-    fn shot_orbit(&self) -> OrbitCamera {
+    fn shot_orbit(&mut self) -> OrbitCamera {
         let v = self.shot_ctrl();
         let mut c = OrbitCamera::default();
         c.set_from(v.eye, v.target, v.fov_deg);
@@ -2455,9 +2470,16 @@ impl StudioApp {
 
     /// Déplace la caméra de prise (clé à l'image courante si elle est animée).
     fn set_shot(&mut self, eye: Vec3, target: Vec3, fov_deg: f32) {
+        // embarquée : elle se décale sur sa fixation
+        if self.edit_mount(|m, fov, rig| {
+            m.move_to(rig, eye);
+            *fov = fov_deg;
+        }) {
+            return;
+        }
         self.pause_shot_preview();
         if let Some(r) = &mut self.cam_rec {
-            r.raw = ViewParams { eye, target, fov_deg };
+            r.raw = ViewParams::new(eye, target, fov_deg);
             return;
         }
         let frame = self.cur_frame();
@@ -2486,9 +2508,10 @@ impl StudioApp {
     }
 
     /// Pose que les commandes font bouger : la pose brute pendant une prise (jamais l'aperçu).
-    fn shot_ctrl(&self) -> ViewParams {
+    fn shot_ctrl(&mut self) -> ViewParams {
         match &self.cam_rec {
             Some(r) => r.raw,
+            None if self.mount_previewed() => self.shot_params(self.frame),
             None => self.real_shot(self.frame),
         }
     }
@@ -2500,6 +2523,12 @@ impl StudioApp {
             return;
         }
         self.frame = self.frame.round();
+        if self.mount_previewed() && !self.cam_rec_armed {
+            // rien n'est encore écrit dans le projet
+            self.playing = false;
+            self.remember_mount_aim();
+            return;
+        }
         self.begin_edit();
         self.pause_shot_preview();
         if !self.cam_rec_armed {
@@ -2511,7 +2540,8 @@ impl StudioApp {
             self.status = tr!("Enregistrement impossible : la tête de lecture est sur la dernière image.", "Cannot record: the playhead is on the last frame.").into();
             return;
         }
-        let pose = self.real_shot(self.frame);
+        // la prise se fait à l'horizon droit, même en partant d'une caméra embarquée
+        let pose = ViewParams { up: Vec3::Y, ..self.real_shot(self.frame) };
         let frame = self.cur_frame();
         self.cam_rec = Some(CamRec::start(&mut self.scene.camera, frame, pose));
         self.playing = true;
@@ -2564,11 +2594,28 @@ impl StudioApp {
     fn move_view(&mut self, d: Vec3) {
         if self.shot_view {
             let v = self.shot_ctrl();
+            // une caméra embarquée se décale de quelques centimètres, pas de mètres
+            let d = if self.mount_shown() { d * 0.1 } else { d };
             self.set_shot(v.eye + d, v.target + d, v.fov_deg);
         } else {
             self.cam.target += d;
         }
         self.force_render = true;
+    }
+
+    /// La caméra de prise affichée est embarquée sur un personnage.
+    fn mount_shown(&self) -> bool {
+        self.mount_bearer().is_some()
+    }
+
+    /// Tourne la caméra de prise sur elle-même, ou sur sa fixation si elle est embarquée (radians :
+    /// vers la droite, vers le bas).
+    fn turn_shot(&mut self, turn: Vec2) {
+        if !self.edit_mount(|m, _, _| m.turn(turn)) {
+            let mut c = self.shot_orbit();
+            c.look(turn);
+            self.set_shot_orbit(&c);
+        }
     }
 
     /// Clic droit enfoncé dans la vue : début de la visée libre. Le curseur est caché et reste
@@ -2615,9 +2662,7 @@ impl StudioApp {
         let rate = d.look_rate() * self.current_view().fov_deg.clamp(5.0, 120.0) / 60.0; // plus lent au téléobjectif
         let turn = Vec2::new(delta.x, if d.invert_y { -delta.y } else { delta.y }) * rate;
         if self.shot_view {
-            let mut c = self.shot_orbit();
-            c.look(turn);
-            self.set_shot_orbit(&c);
+            self.turn_shot(turn);
         } else {
             self.cam.look(turn);
         }
@@ -2645,7 +2690,14 @@ impl StudioApp {
         self.frame = self.frame.round();
         self.begin_edit();
         let v = self.work_view();
-        self.set_shot(v.eye, v.target, v.fov_deg);
+        if self.mount_shown() {
+            // elle quitte le personnage à partir de cette image
+            self.pause_shot_preview();
+            let interp = self.cam_interp();
+            self.scene.camera.set_pose(self.cur_frame(), v.eye, v.target, v.fov_deg, interp);
+        } else {
+            self.set_shot(v.eye, v.target, v.fov_deg);
+        }
         self.editing = false;
         self.status = if self.scene.camera.keys.is_empty() {
             tr!("Caméra de prise placée sur la vue de travail", "Shot camera placed on the work view").into()
@@ -2897,6 +2949,10 @@ impl StudioApp {
     /// Annuler (`redo` faux) ou rétablir : la liste des acteurs peut changer (suppression,
     /// ajout), on libère ceux qui s'en vont et on lâche une sélection devenue orpheline.
     fn undo_redo(&mut self, redo: bool) {
+        if !redo && self.undo_mount_aim() {
+            self.status = tr!("Annulé", "Undone").into();
+            return;
+        }
         self.scene.timeline = self.timeline();
         let before: Vec<u64> = self.scene.actors.iter().map(|a| a.id).collect();
         let done = if redo { self.history.redo(&mut self.scene) } else { self.history.undo(&mut self.scene) };
@@ -3009,7 +3065,9 @@ impl StudioApp {
             None
         };
         if let Some((c, size)) = target {
-            if self.shot_view && self.cam_rec.is_some() {
+            if self.shot_view && self.mount_shown() {
+                self.status = tr!("Caméra embarquée : elle est fixée au personnage, elle ne peut pas aller cadrer autre chose.", "Onboard camera: it is mounted on the character, it cannot go and frame something else.").into();
+            } else if self.shot_view && self.cam_rec.is_some() {
                 // pendant une prise : recadrage en douceur, enregistré
                 let mut cam = self.shot_orbit();
                 cam.target = c;
@@ -3065,7 +3123,7 @@ impl StudioApp {
         self.status = match r {
             Ok(json) => {
                 self.mark_saved(path.clone(), json);
-                trf!("Projet enregistré : {}", "Project saved: {}", path.display())
+                self.preview_warning().to_string() + &trf!("Projet enregistré : {}", "Project saved: {}", path.display())
             }
             Err(e) => trf!("Erreur d'enregistrement : {e:#}", "Error while saving: {e:#}"),
         };
@@ -3202,6 +3260,8 @@ impl StudioApp {
         }
         self.scene = Scene::default();
         self.scene.camera = pf.camera.clone();
+        // porteur supprimé avant l'enregistrement : son numéro pourrait resservir
+        self.scene.camera.dismount(|bearer| pf.actors.iter().all(|a| a.id != bearer));
         self.history.clear();
         self.sel_actor = None;
         self.sel_bone = None;
@@ -3248,27 +3308,26 @@ impl StudioApp {
     // -------------------------------------------------------------- vue
 
     fn work_view(&self) -> ViewParams {
-        ViewParams { eye: self.cam.eye(), target: self.cam.target, fov_deg: self.cam.fov_deg }
+        ViewParams::new(self.cam.eye(), self.cam.target, self.cam.fov_deg)
     }
 
     /// Caméra de prise affichée à une image : l'aperçu de la caméra prédéfinie s'il y en a un.
-    fn shot_params(&self, frame: f32) -> ViewParams {
+    fn shot_params(&mut self, frame: f32) -> ViewParams {
         if self.cam_rec.is_none() {
             if let Some(track) = self.shot_preview.as_ref().and_then(|p| p.track.as_ref()) {
-                let (eye, target, fov_deg) = track.pose(frame);
-                return ViewParams { eye, target, fov_deg };
+                return crate::mount::track_view(track, &mut self.scene, frame);
             }
         }
         self.real_shot(frame)
     }
 
     /// Caméra de prise réelle à une image (sans aperçu) : celle qu'on modifie et qu'on exporte.
-    fn real_shot(&self, frame: f32) -> ViewParams {
+    fn real_shot(&mut self, frame: f32) -> ViewParams {
         // pendant une prise : la pose stabilisée, celle qui s'enregistre
         if let Some(r) = &self.cam_rec {
             return r.out;
         }
-        self.scene.camera.view_at(frame)
+        self.scene.shot_view(frame)
     }
 
     /// La caméra de prise est modifiée à la main : l'aperçu de la caméra prédéfinie
@@ -3287,7 +3346,7 @@ impl StudioApp {
         w as f32 / h as f32
     }
 
-    fn current_view(&self) -> ViewParams {
+    fn current_view(&mut self) -> ViewParams {
         if self.shot_view {
             self.shot_params(self.frame)
         } else {
@@ -3322,7 +3381,7 @@ impl StudioApp {
     /// Flou de mouvement d'une image : os des acteurs au début de la pose dans `items`, et caméra
     /// d'alors (`prev_view`, appelée avec ce début ; `None` : la caméra ne bouge pas). Pendant
     /// qu'on déplace un acteur à la main, sa pose n'est pas encore en clé : pas d'os précédents.
-    fn motion_start(&mut self, items: &mut [DrawItem], frame: f32, prev_view: impl FnOnce(&Self, f32) -> Option<Mat4>) {
+    fn motion_start(&mut self, items: &mut [DrawItem], frame: f32, prev_view: impl FnOnce(&mut Self, f32) -> Option<Mat4>) {
         self.renderer.post_settings.prev_vp = None;
         let Some(f0) = self.shutter_start(frame) else { return };
         self.renderer.post_settings.prev_vp = prev_view(self, f0);
@@ -3352,7 +3411,7 @@ impl StudioApp {
         }
     }
 
-    fn build_lines(&self, view: &ViewParams) -> Lines {
+    fn build_lines(&mut self, view: &ViewParams) -> Lines {
         let mut l = Lines::default();
         if self.show_grid {
             grid_lines(&mut l, 20, self.grid_rotation(), self.grid_origin);
@@ -3362,8 +3421,7 @@ impl StudioApp {
             let v = self.shot_params(self.frame);
             let c = [0.3, 0.9, 1.0, 0.95];
             let fwd = (v.target - v.eye).normalize_or(Vec3::NEG_Z);
-            let right = fwd.cross(Vec3::Y).normalize_or(Vec3::X);
-            let up = right.cross(fwd);
+            let (right, up) = v.axes();
             let d = 0.45;
             let hh = (v.fov_deg.to_radians() * 0.5).tan() * d;
             let hw = hh * self.shot_aspect();
@@ -3535,9 +3593,12 @@ impl StudioApp {
     /// Personnage visible sous le curseur (le plus proche) : (distance le long du rayon, id).
     fn actor_under(&self, mouse: Vec2, vp: &Mat4, size: Vec2) -> Option<(f32, u64)> {
         let (o, d) = camera::ray(vp, mouse, size);
+        // caméra embarquée : elle est dans la boîte de son porteur, qui cacherait tous les autres (et
+        // la glisserait avec lui)
+        let bearer = if self.shot_view { self.mount_bearer() } else { None };
         let mut hit: Option<(f32, u64)> = None;
         for a in &self.scene.actors {
-            if !a.visible {
+            if !a.visible || bearer.is_some_and(|b| self.scene.carried_by(a.id, b)) {
                 continue;
             }
             let (lo, hi) = a.bounds_world();
@@ -3749,6 +3810,7 @@ impl StudioApp {
             let delta = resp.drag_delta();
             let dv = Vec2::new(delta.x, delta.y);
             match self.drag {
+                Some(DragKind::Orbit) if self.shot_view && self.mount_shown() => self.turn_shot(dv * 0.005),
                 Some(DragKind::Orbit) if self.shot_view => {
                     let mut c = self.shot_orbit();
                     c.orbit(dv);
@@ -3757,7 +3819,8 @@ impl StudioApp {
                 Some(DragKind::Pan) if self.shot_view => {
                     let mut c = self.shot_orbit();
                     c.fov_deg = view.fov_deg; // champ réellement affiché
-                    c.pan(dv, size.y);
+                    // embarquée : quelques centimètres, comme aux touches de vol
+                    c.pan(if self.mount_shown() { dv * 0.1 } else { dv }, size.y);
                     let fov = self.shot_ctrl().fov_deg;
                     self.set_shot(c.eye(), c.target, fov);
                 }
@@ -3992,7 +4055,15 @@ impl StudioApp {
             }
             painter.rect_stroke(g, 0.0, Stroke::new(1.5_f32, Color32::from_rgb(70, 190, 220)), egui::StrokeKind::Inside);
             let keys = self.scene.camera.keys.len();
-            let anim = if keys == 0 { tr!("fixe", "still").to_string() } else { trf!("animée, {keys} clé(s)", "animated, {keys} key(s)") };
+            let anim = match crate::mount::mounted(&self.scene.camera, self.frame) {
+                _ if self.mount_previewed() => tr!("embarquée, aperçu", "onboard, preview").to_string(),
+                Some((m, _)) => {
+                    let who = self.scene.actor(m.actor).map_or(tr!("personnage absent", "character missing"), |a| a.name.as_str());
+                    trf!("embarquée : {who}, {}", "onboard: {who}, {}", m.place.label().to_lowercase())
+                }
+                None if keys == 0 => tr!("fixe", "still").to_string(),
+                None => trf!("animée, {keys} clé(s)", "animated, {keys} key(s)"),
+            };
             let (fw, fh) = self.shot_format();
             painter.text(
                 Pos2::new(g.max.x - 8.0, g.min.y + 6.0),
@@ -5853,7 +5924,7 @@ impl StudioApp {
                 self.playing = false;
                 self.frame = self.frame.round();
                 self.begin_edit();
-                let v = self.real_shot(self.frame);
+                let v = self.shot_ctrl();
                 self.set_shot(v.eye, v.target, fov);
             }
             let (fw, fh) = self.shot_format();
@@ -6068,6 +6139,13 @@ impl StudioApp {
         for &k in &sel_keys {
             let c = if k == cur { Color32::from_rgb(255, 230, 80) } else { Color32::from_rgb(230, 150, 40) };
             diamond(&tp, fx(k as f32), rows_y[0], c);
+        }
+        // caméra embarquée : une barre verte jusqu'à la clé suivante
+        let onboard = Color32::from_rgb(110, 220, 130);
+        for (i, k) in self.scene.camera.keys.iter().enumerate().filter(|(_, k)| k.mount.is_some()) {
+            let to = self.scene.camera.keys.get(i + 1).map_or(end as f32, |n| n.frame as f32);
+            let ends = [k.frame as f32, to].map(|f| Pos2::new(fx(f), rows_y[1]));
+            tp.line_segment(ends, Stroke::new(4.0_f32, onboard.gamma_multiply(0.6)));
         }
         for &k in &cam_keys {
             let c = if k == cur { Color32::from_rgb(160, 255, 255) } else { Color32::from_rgb(70, 190, 220) };
@@ -6665,7 +6743,11 @@ impl StudioApp {
             self.dialog = Some(Dialog::Save);
         }
         if k {
-            if self.sel_actor.is_none() {
+            // en vue Prise, le soldat qui porte la caméra reste souvent sélectionné : la clé est pour elle
+            let onboard = self.shot_view
+                && self.sel_bone.is_none()
+                && self.sel_actor.zip(self.mount_bearer()).is_some_and(|(id, body)| self.scene.carried_by(id, body));
+            if self.sel_actor.is_none() || onboard {
                 self.key_camera();
             } else {
                 self.key_selection();
@@ -6845,11 +6927,11 @@ fn speed_label(speed: f32) -> String {
 }
 
 fn view_right(v: &ViewParams) -> Vec3 {
-    (v.target - v.eye).normalize().cross(Vec3::Y).normalize_or(Vec3::X)
+    v.axes().0
 }
 
 fn view_up(v: &ViewParams) -> Vec3 {
-    view_right(v).cross((v.target - v.eye).normalize()).normalize_or(Vec3::Y)
+    v.axes().1
 }
 
 /// Réglages de post-traitement (fenêtre « Post-traitement » et fenêtre « Exporter »).

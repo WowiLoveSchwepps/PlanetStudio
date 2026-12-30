@@ -7,6 +7,7 @@
 
 use crate::anim::{CamKey, CamTrack, Interp};
 use crate::camera::ViewParams;
+use crate::mount::{mounted, Mount};
 use crate::scene::Scene;
 use crate::speed_curve::SpeedCurve;
 use glam::Vec3;
@@ -263,6 +264,12 @@ pub struct ShotSettings {
     pub fov_manual: bool,
     /// champ de vision vertical, en degrés
     pub fov_deg: f32,
+    /// caméra embarquée sur le personnage, au lieu d'un mouvement ou d'un plan fixe
+    pub onboard: bool,
+    /// sa fixation (le personnage est celui du plan)
+    pub mount: Mount,
+    /// son champ de vision, en degrés
+    pub onboard_fov: f32,
 }
 
 impl Default for ShotSettings {
@@ -284,11 +291,19 @@ impl Default for ShotSettings {
             dist_m: 4.0,
             fov_manual: false,
             fov_deg: 40.0,
+            onboard: false,
+            mount: Mount::default(),
+            onboard_fov: crate::mount::FOV,
         }
     }
 }
 
 impl ShotSettings {
+    /// Durée du plan, en images.
+    pub fn frames(&self, fps: f32) -> i32 {
+        ((self.secs.max(0.1) * fps.max(1.0)).round() as i32).max(2)
+    }
+
     /// Champ de vision du plan : le sien s'il est imposé, sinon `current` (celui de la caméra).
     pub fn fov(&self, current: f32) -> f32 {
         if self.fov_manual {
@@ -468,7 +483,7 @@ pub fn pose(mv: Option<Move>, s: &ShotSettings, subj: &Subject, facing: f32, u: 
     let mut eye = aim + back * dist;
     // jamais sous les pieds du personnage
     eye.y = eye.y.max(subj.ground.y + 0.12);
-    ViewParams { eye, target: aim, fov_deg: fov }
+    ViewParams::new(eye, aim, fov)
 }
 
 /// Écart toléré entre la caméra jouée et le trajet voulu : d'une image à la suivante, en fraction
@@ -489,7 +504,7 @@ fn refine(frames: &mut Vec<i32>, travel: &[f32], sweep: f32, interp: impl Fn(i32
         .collect();
     let max_step = LENGTH / (travel.len() - 1) as f32 * MAX_STEP_DRIFT;
     loop {
-        let key = |&f: &i32| CamKey { frame: f, eye: path[f as usize].to_array(), target: [0.0; 3], fov_deg: 40.0, interp: interp(f) };
+        let key = |&f: &i32| CamKey { frame: f, eye: path[f as usize].to_array(), target: [0.0; 3], fov_deg: 40.0, interp: interp(f), mount: None };
         let track = CamTrack { keys: frames.iter().map(key).collect(), ..Default::default() };
         let gap: Vec<Vec3> = path.iter().enumerate().map(|(f, p)| track.pose(f as f32).0 - *p).collect();
         let drifts = |f: i32| {
@@ -508,7 +523,7 @@ fn refine(frames: &mut Vec<i32>, travel: &[f32], sweep: f32, interp: impl Fn(i32
 /// Clés d'un mouvement de `start` à `start + secs × fps`. `subject_at(image)` donne le
 /// personnage à cette image (le même partout si la caméra ne le suit pas).
 pub fn plan(mv: Move, s: &ShotSettings, start: i32, fps: f32, fov: f32, mut subject_at: impl FnMut(i32) -> Subject) -> Vec<CamKey> {
-    let n = ((s.secs.max(0.1) * fps.max(1.0)).round() as i32).max(2);
+    let n = s.frames(fps);
     let curve = s.curve();
     let travel: Vec<f32> = (0..=n).map(|f| curve.travel(f as f32 / n as f32)).collect();
     // ≤ 10° de rotation par segment en moyenne (le cercle reste rond), et des clés assez serrées
@@ -544,7 +559,7 @@ pub fn plan(mv: Move, s: &ShotSettings, start: i32, fps: f32, fov: f32, mut subj
         .into_iter()
         .map(|f| {
             let v = pose(Some(mv), s, &subject_at(start + f), facing, travel[f as usize], fov);
-            CamKey { frame: start + f, eye: v.eye.to_array(), target: v.target.to_array(), fov_deg: v.fov_deg, interp: interp(f) }
+            CamKey::new(start + f, &v, interp(f))
         })
         .collect()
 }
@@ -563,21 +578,45 @@ pub fn insert(track: &mut CamTrack, mut keys: Vec<CamKey>, replace: bool) {
     }
     let before = track.keys.iter().any(|k| k.frame < first);
     let after = track.keys.iter().any(|k| k.frame > last);
-    let hold = before.then(|| track.pose((first - 1) as f32));
+    let hold = before.then(|| freeze(track, first - 1, Interp::Step));
     track.keys.retain(|k| k.frame < first - 1 || k.frame > last);
-    if let Some((eye, target, fov_deg)) = hold {
-        track.keys.push(CamKey {
-            frame: first - 1,
-            eye: eye.to_array(),
-            target: target.to_array(),
-            fov_deg,
-            interp: Interp::Step,
-        });
-    }
+    track.keys.extend(hold);
     if after {
         keys.last_mut().unwrap().interp = Interp::Step;
     }
     track.keys.extend(keys);
+    track.keys.sort_by_key(|k| k.frame);
+}
+
+/// Clé qui met la caméra là où elle passe déjà à cette image, embarquée ou non.
+fn freeze(track: &CamTrack, frame: i32, interp: Interp) -> CamKey {
+    let mut key = CamKey::new(frame, &track.view_at(frame as f32), interp);
+    if let Some((m, fov)) = mounted(track, frame as f32) {
+        (key.mount, key.fov_deg) = (Some(m), fov);
+    }
+    key
+}
+
+/// Pose une caméra embarquée (`key.mount`) à partir de sa clé. `last` : dernière image du plan,
+/// entre deux coupes franches, l'ancienne caméra reprenant ensuite son cours ; `None` : elle
+/// remplace toute l'ancienne animation.
+pub fn insert_mounted(track: &mut CamTrack, key: CamKey, first: i32, last: Option<i32>) {
+    let Some(last) = last.map(|l| l.max(key.frame)) else {
+        track.keys = vec![key];
+        return;
+    };
+    // l'ancienne caméra juste avant et juste après le plan
+    let (before, after) = (key.frame - 1, last + 1);
+    let motion = track.key_before(after as f32).map_or(Interp::Smooth, |i| track.keys[i].interp);
+    // (rien à tenir avant la première image de la vidéo, `first`)
+    let hold = (key.frame > first || track.keys.iter().any(|k| k.frame < key.frame)).then(|| freeze(track, before, Interp::Step));
+    let resume = freeze(track, after, motion);
+    track.keys.retain(|k| k.frame < before || k.frame > after);
+    // coupe franche aussi quand l'ancienne caméra était embarquée au même endroit
+    let same = key.mount.zip(resume.mount).is_some_and(|(a, b)| a.same_spot(&b));
+    let interp = if same { Interp::Step } else { key.interp };
+    track.keys.extend(hold);
+    track.keys.extend([CamKey { interp, ..key }, resume]);
     track.keys.sort_by_key(|k| k.frame);
 }
 
@@ -861,9 +900,9 @@ mod tests {
         let s = ShotSettings { follow: false, secs: 2.0, ..Default::default() };
         let subj = soldier();
         let mut t = track(vec![
-            CamKey { frame: 0, eye: [0.0, 1.0, 9.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth },
-            CamKey { frame: 100, eye: [9.0, 1.0, 0.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth },
-            CamKey { frame: 200, eye: [0.0, 1.0, -9.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth },
+            CamKey { frame: 0, eye: [0.0, 1.0, 9.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth, mount: None },
+            CamKey { frame: 100, eye: [9.0, 1.0, 0.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth, mount: None },
+            CamKey { frame: 200, eye: [0.0, 1.0, -9.0], target: [0.0; 3], fov_deg: 40.0, interp: Interp::Smooth, mount: None },
         ]);
         let before = t.pose(49.0);
         let shot = plan(Move::Arc90, &s, 50, 30.0, 40.0, |_| subj);

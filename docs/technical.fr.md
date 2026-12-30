@@ -28,6 +28,8 @@ Un modèle suivi de `@OS` est lié à cet os du premier modèle au lieu d'être 
 `Armor_TR_Male_Max_Look001.adr Weapon_TR_MaxAntiInfantryLeft001.adr@L_WEAPON`).
 Pour un gros plan, `--zoom 4 --aim 0.35` rapproche la caméra et monte la visée de 35 cm.
 `--light 1,-0.3,-0.35` change la direction de la lumière (utile pour juger le relief en lumière rasante).
+`--pov casque` filme depuis le premier modèle (`yeux`, `casque`, `epaule-d`, `epaule-g` ou `torse`) ;
+`--pov casque,0.5` ajoute une stabilisation, de 0 à 1.
 `--no-shadows` coupe les ombres et `--ground-shadow 0.4` règle l'opacité de l'ombre au sol.
 `--actors-lit` empêche le décor d'ombrer les personnages (ils gardent le soleil sous les arbres).
 Qualité : `--quality apercu|equilibre|final`, `--msaa 1|2|4|8`, `--fxaa`, `--no-specular-aa`,

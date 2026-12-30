@@ -269,7 +269,7 @@ pub struct Ear {
 
 impl Ear {
     pub fn of(v: &ViewParams) -> Ear {
-        Ear { eye: v.eye, right: (v.target - v.eye).cross(Vec3::Y).normalize_or(Vec3::X) }
+        Ear { eye: v.eye, right: v.axes().0 }
     }
 
     /// Part de chaque oreille (gauche, droite), à puissance constante.
@@ -437,7 +437,7 @@ mod tests {
     }
 
     fn ear() -> Ear {
-        Ear::of(&ViewParams { eye: Vec3::ZERO, target: Vec3::NEG_Z, fov_deg: 50.0 })
+        Ear::of(&ViewParams::new(Vec3::ZERO, Vec3::NEG_Z, 50.0))
     }
 
     fn heard(distance: f32, seed: u64) -> Vec<Voice> {
