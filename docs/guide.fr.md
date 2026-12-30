@@ -7,7 +7,7 @@ rapide en images, commence par le [README](../README.fr.md).
 
 ## Sommaire
 
-- Assets et personnages : [Navigateur d'assets](#navigateur-dassets) · [Objets de base](#objets-de-base) · [Créer un soldat](#creer-un-soldat) · [Liens entre acteurs](#liens-entre-acteurs) · [Camouflages](#camouflages) · [Décalcomanies](#decalcomanies)
+- Assets et personnages : [Navigateur d'assets](#navigateur-dassets) · [Objets de base](#objets-de-base) · [Créer un soldat](#creer-un-soldat) · [Armes et outils en main](#armes-en-main) · [Liens entre acteurs](#liens-entre-acteurs) · [Camouflages](#camouflages) · [Décalcomanies](#decalcomanies)
 - Pose et animation : [Pose](#pose) · [Déplacer un personnage à la souris](#deplacer-un-personnage) · [Copier-coller de pose](#copier-coller-de-pose) · [Grille au sol orientable](#grille-au-sol) · [Sol et marche automatique](#sol-et-marche) · [Timeline à images clés](#timeline) · [Animations du jeu](#animations-du-jeu) · [Mélange d'animations](#melange-danimations) · [Animations FBX (Mixamo)](#animations-fbx) · [Danses de groupe](#danses-de-groupe)
 - Combat et son : [Tirs](#tirs) · [Impacts](#impacts) · [Bruits de pas](#bruits-de-pas)
 - Caméras et image : [Deux caméras](#deux-cameras) · [Caméra prédéfinie](#camera-predefinie) · [Photo](#photo) · [Post-traitement](#post-traitement) · [Fenêtre Exporter](#fenetre-exporter)
@@ -105,6 +105,26 @@ recherche « nso » ou « robot » les retrouve.
   (`Armor_<faction>_<sexe>_<classe>_Base`, `…_StealthBase`, robot `Armor_Common_Male_Skins_Base`)
   ou un corps de MAX (`Armor_<faction>_Male_Max_Look001`, `Armor_Common_Male_MAX_Base`).
 
+<a id="armes-en-main"></a>
+
+## Armes et outils en main
+
+**Armes et outils en main** : clic droit sur un personnage dans la vue (ou dans la liste Scène, puis
+**🔫 Arme ou outil…**), et choisissez ce qu'il tient. Ses bras prennent la tenue du jeu pour cet objet.
+- **La liste** range les armes et outils du jeu par genre, sous leur nom officiel : fusils, pistolets,
+  lance-roquettes, couteaux, grenades, mines, outils de médecin, d'ingénieur et d'infiltré… Elle s'en
+  tient à la faction du personnage et aux armes communes, sauf si « Toutes les factions » est coché.
+  La recherche accepte plusieurs mots, et le survol d'un nom montre l'objet.
+- **En joue / Arme baissée** passe d'une tenue à l'autre pour une arme à feu. Les couteaux, les
+  grenades et la plupart des outils n'en ont qu'une.
+- **Changer d'arme** : la nouvelle prend la place de l'ancienne, avec son camouflage et sa
+  décalcomanie. Les tirs déjà posés sur la timeline passent à la nouvelle si le logiciel sait la
+  faire tirer (pas les lance-flammes ni les armes-jouets), et sont retirés sinon. **✖** vide la main.
+  Chacun de ces changements s'annule en un seul Ctrl+Z.
+- **Un MAX** a une liste par bras, gauche et droit.
+- La tenue est la pose des os sans clé : elle reste sous la marche automatique, et un os que vous avez
+  posé ou animé garde ses clés.
+
 <a id="liens-entre-acteurs"></a>
 
 ## Liens entre acteurs
@@ -116,7 +136,8 @@ recherche « nso » ou « robot » les retrouve.
   inverse), pas sa matrice monde : environ 290 pièces (casquettes `CommissarHat`,
   `Look005Upgrade*`…) viennent d'un squelette aux orientations de liaison différentes, et
   sortaient tournées de 90° devant le visage.
-- *Attache à un os* : par exemple une arme sur `R_WEAPON`.
+- *Attache à un os* : par exemple une arme sur `R_WEAPON` (pour qu'elle soit bien tenue, voir
+  [Armes et outils en main](#armes-en-main)).
 
 <a id="camouflages"></a>
 

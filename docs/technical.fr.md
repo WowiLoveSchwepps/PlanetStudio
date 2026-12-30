@@ -237,8 +237,14 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   rotation sur l'axe de l'os. On applique ensuite, image par image, la rotation monde de l'os Mixamo
   par rapport à son repos, puis on repasse en rotations locales. Le repère du FBX est aligné sur
   celui du soldat d'après les hanches et le cou. Les longueurs d'os restent celles du soldat. Hips
-  pilote le COG ; PELVIS, les os de torsion (`SHOULDERROLL`, `FOREARM`) et les armes suivent leur
-  parent.
+  pilote le COG ; PELVIS et les os de torsion (`SHOULDERROLL`, `FOREARM`) sont écrits au repos, car
+  le calcul le suppose et la tenue d'une arme les tourne (PELVIS de 12 à 27°). L'arme, et les doigts
+  que le FBX n'a pas, ne sont pas touchés.
+- **Tenue des armes** : les bras viennent des attentes du jeu à la troisième personne
+  (`Male_Rifle_IdleActive_PartialUpper`, `Male_Pistol_…`, `Male_Shoulder_…`, `Male_MedPack_…`,
+  `Male_RepairTool_…`, `Male_AceTool_…` ; `IdlePassive` pour une arme baissée), sur
+  `Male_Base_IdleActive_PartialLower`, sauf celle du lance-roquettes, qui couvre tout le corps. Elles sont enregistrées comme pose des os sans clé. Les armes
+  blanches ont la lame sous la poignée : elles sont tournées de 180° dans la main.
 - **Squelette Motifect** : il se reconnaît à `LeftShin`, car `LeftLeg` y est la cuisse (le tibia chez
   Mixamo). Ses doigts ont un métacarpien : la première phalange est `Index2`, pas `Index1`. Son
   repos a le bassin à l'origine, les pieds sous le sol : on le remonte pour que l'os le plus bas

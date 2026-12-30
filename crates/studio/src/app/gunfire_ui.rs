@@ -54,10 +54,10 @@ fn ray_triangle(o: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> Option<(f32, Vec3)> {
     (t > 1e-3).then(|| (t, e1.cross(e2)))
 }
 
-/// Premier triangle d'un acteur, dans sa pose courante, que touche le rayon.
-fn ray_actor(a: &Actor, o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
+/// Triangles d'un acteur dans sa pose courante.
+pub(super) fn posed_triangles(a: &Actor) -> Vec<[Vec3; 3]> {
     let skin = a.skin_matrices();
-    let mut best: Option<(f32, Vec3)> = None;
+    let mut out = Vec::new();
     for m in &a.model.meshes {
         let pts: Vec<Vec3> = m
             .vertices
@@ -77,15 +77,17 @@ fn ray_actor(a: &Actor, o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
             })
             .collect();
         for t in m.indices.chunks_exact(3) {
-            let (Some(&x), Some(&y), Some(&z)) = (pts.get(t[0] as usize), pts.get(t[1] as usize), pts.get(t[2] as usize)) else { continue };
-            if let Some(h) = ray_triangle(o, d, [x, y, z]) {
-                if best.is_none_or(|b| h.0 < b.0) {
-                    best = Some(h);
-                }
+            if let (Some(&x), Some(&y), Some(&z)) = (pts.get(t[0] as usize), pts.get(t[1] as usize), pts.get(t[2] as usize)) {
+                out.push([x, y, z]);
             }
         }
     }
-    best
+    out
+}
+
+/// Premier de ces triangles que touche le rayon : sa distance et sa normale (non orientée).
+pub(super) fn first_hit(triangles: &[[Vec3; 3]], o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
+    triangles.iter().filter_map(|t| ray_triangle(o, d, *t)).min_by(|a, b| a.0.total_cmp(&b.0))
 }
 
 impl StudioApp {
@@ -322,7 +324,7 @@ impl StudioApp {
         }
         let own: Vec<u64> = std::iter::once(shooter).chain(self.scene.descendants(shooter)).collect();
         for a in self.scene.drawn_actors().filter(|a| !own.contains(&a.id)) {
-            if let Some((t, n)) = ray_actor(a, o, d).filter(|h| h.0 < best) {
+            if let Some((t, n)) = first_hit(&posed_triangles(a), o, d).filter(|h| h.0 < best) {
                 best = t;
                 let n = n.normalize_or(-d);
                 let soldier = self.scene.holder(a.id).is_some();
@@ -334,6 +336,20 @@ impl StudioApp {
             }
         }
         aim
+    }
+
+    /// L'arme `asset` va remplacer `old` : leurs tirs prennent ses réglages, sauf ceux changés à la
+    /// main (un fusil à pompe disperse, pas un fusil d'assaut).
+    pub(super) fn refit_bursts(&mut self, old: &[u64], asset: &str) {
+        // (à la cadence du jeu, si elle est lue)
+        let of = |a: &str| Weapon::of(a).map(|w| Weapon { rate: self.gun.arsenal.rate(a, &w), ..w });
+        let Some(new) = of(asset) else { return };
+        for &id in old {
+            let Some(was) = self.scene.actor(id).and_then(|a| of(&a.asset)) else { continue };
+            for b in self.scene.gunfire.iter_mut().filter(|b| b.weapon == id) {
+                b.refit(&was, &new);
+            }
+        }
     }
 
     /// Celui qui tire, avec tout ce qu'il porte.

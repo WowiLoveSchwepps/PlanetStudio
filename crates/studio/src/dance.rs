@@ -266,7 +266,7 @@ pub fn bake_horse_dance(actor: &mut Actor, start: i32, fps: f32, bpm: f32, secon
     for k in 0..=frames {
         let pose = horse_dance_pose(&sk, k as f32 / fps, bpm)?;
         for (b, tr) in pose.into_iter().enumerate() {
-            if tr != sk.bones[b].rest_local || !actor.anim.bones[b].is_empty() {
+            if tr != actor.base_local(b) || !actor.anim.bones[b].is_empty() {
                 actor.anim.bones[b].set_key(Key::new(start + k, &tr, Interp::Linear));
             }
         }

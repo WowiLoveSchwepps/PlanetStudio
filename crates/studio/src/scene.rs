@@ -55,6 +55,9 @@ pub struct ActorAnim {
     pub root: Track,
     pub root_static: Transform,
     pub bones: Vec<Track>,
+    /// tenue de l'arme (voir [`crate::loadout`]) : la pose des os sans clé. Vide, ou `None` pour un
+    /// os : la pose du modèle. Pas des clés : la marche automatique reste libre de l'animer
+    pub stance: Vec<Option<Transform>>,
 }
 
 #[derive(Clone)]
@@ -92,7 +95,7 @@ impl Actor {
             attachment: None,
             camo: Default::default(),
             decal: Default::default(),
-            anim: ActorAnim { root: Track::default(), root_static: Transform::IDENTITY, bones: vec![Track::default(); n] },
+            anim: ActorAnim { root_static: Transform::IDENTITY, bones: vec![Track::default(); n], ..Default::default() },
             root_pose: Transform::IDENTITY,
             world: vec![Mat4::IDENTITY; n],
             root_world: Mat4::IDENTITY,
@@ -109,11 +112,21 @@ impl Actor {
         self.bone_index("SPINELOWER").is_some()
     }
 
+    /// Pose locale d'un os qui n'a pas de clé : la tenue de l'arme, sinon la pose du modèle.
+    pub fn base_local(&self, bone: usize) -> Transform {
+        self.anim.stance.get(bone).copied().flatten().unwrap_or(self.model.skeleton.bones[bone].rest_local)
+    }
+
+    /// Pose locale d'un os à une image : sa clé, sinon [`Self::base_local`].
+    pub fn bone_local(&self, bone: usize, frame: f32) -> Transform {
+        self.anim.bones.get(bone).and_then(|t| t.sample(frame)).unwrap_or_else(|| self.base_local(bone))
+    }
+
     /// Évalue la pose locale à une image.
     pub fn evaluate_local(&mut self, frame: f32) {
         self.root_pose = self.anim.root.sample(frame).unwrap_or(self.anim.root_static);
-        for (i, b) in self.model.skeleton.bones.iter().enumerate() {
-            self.pose[i] = self.anim.bones.get(i).and_then(|t| t.sample(frame)).unwrap_or(b.rest_local);
+        for i in 0..self.pose.len() {
+            self.pose[i] = self.bone_local(i, frame);
         }
     }
 
@@ -414,15 +427,62 @@ impl Scene {
         if let Some(n) = crate::skins::game_name(asset) {
             a.name = n;
         }
-        // nom unique
-        let base = a.name.clone();
-        let mut n = 2;
-        while self.actors.iter().any(|o| o.name == a.name) {
-            a.name = format!("{base} ({n})");
-            n += 1;
-        }
+        a.name = self.unique_name(&a.name);
         self.actors.push(a);
         id
+    }
+
+    /// `base`, suivi d'un numéro si un acteur porte déjà ce nom.
+    pub fn unique_name(&self, base: &str) -> String {
+        let taken = |n: &str| self.actors.iter().any(|o| o.name == n);
+        if !taken(base) {
+            return base.to_string();
+        }
+        (2..).map(|n| format!("{base} ({n})")).find(|n| !taken(n)).unwrap()
+    }
+
+    /// Armes et outils que tient un personnage : ce qui est attaché à l'une de ses mains (`bone`, ou
+    /// les deux), directement ou par une pièce fusionnée.
+    pub fn held(&self, who: u64, bone: Option<&str>) -> Vec<u64> {
+        let hand = |b: &str| match bone {
+            Some(h) => b.eq_ignore_ascii_case(h),
+            None => b.eq_ignore_ascii_case("R_WEAPON") || b.eq_ignore_ascii_case("L_WEAPON"),
+        };
+        self.actors
+            .iter()
+            .filter(|a| matches!(&a.attachment, Some(Attachment::Bone { parent, bone }) if hand(bone) && self.holder(*parent) == Some(who)))
+            .filter(|a| crate::loadout::is_weapon_file(&a.asset))
+            .map(|a| a.id)
+            .collect()
+    }
+
+    /// Met l'acteur `new` dans la main `bone` de `who`, à la place de ce qui s'y trouve ; les tirs de
+    /// l'arme d'avant passent à la nouvelle si elle tire aussi (sinon ils partent avec elle). Rend ce
+    /// qui a quitté la scène.
+    pub fn put_in_hand(&mut self, new: u64, who: u64, bone: &str) -> Vec<u64> {
+        let old = self.held(who, Some(bone));
+        if self.actor(new).is_some_and(|a| crate::gunfire::Weapon::of(&a.asset).is_some()) {
+            for b in self.gunfire.iter_mut().filter(|b| old.contains(&b.weapon)) {
+                b.weapon = new;
+            }
+        }
+        if let Some(a) = self.actor_mut(new) {
+            a.attachment = Some(Attachment::Bone { parent: who, bone: bone.into() });
+        }
+        // (avec ce qui y serait accroché)
+        let gone: Vec<u64> = old.iter().flat_map(|&o| std::iter::once(o).chain(self.descendants(o))).collect();
+        for &id in &gone {
+            self.remove(id);
+        }
+        gone
+    }
+
+    /// Les bras de `who` retombent s'il ne tient plus rien : sa tenue ne vaut qu'avec une arme.
+    pub fn relax_empty_hands(&mut self, who: Option<u64>) {
+        let Some(who) = who.filter(|w| self.held(*w, None).is_empty()) else { return };
+        if let Some(a) = self.actor_mut(who) {
+            a.anim.stance.clear();
+        }
     }
 
     pub fn remove(&mut self, id: u64) {
@@ -951,6 +1011,9 @@ pub struct ActorFile {
     pub root_static: Key,
     /// pistes par nom d'os
     pub bones: BTreeMap<String, Track>,
+    /// tenue de l'arme par nom d'os (absente des anciens projets : la pose du modèle)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub stance: BTreeMap<String, Key>,
     /// camouflage (absent des anciens projets : couleurs d'origine)
     #[serde(default)]
     pub camo: crate::camo::Camo,
@@ -970,6 +1033,14 @@ impl ActorFile {
             .filter(|(_, t)| !t.is_empty())
             .map(|(b, t)| (b.name.clone(), t.clone()))
             .collect();
+        let stance = a
+            .model
+            .skeleton
+            .bones
+            .iter()
+            .zip(&a.anim.stance)
+            .filter_map(|(b, t)| Some((b.name.clone(), Key::new(0, t.as_ref()?, Interp::Smooth))))
+            .collect();
         Self {
             id: a.id,
             name: a.name.clone(),
@@ -979,6 +1050,7 @@ impl ActorFile {
             root: a.anim.root.clone(),
             root_static: Key::new(0, &a.anim.root_static, Interp::Smooth),
             bones,
+            stance,
             camo: a.camo.clone(),
             decal: a.decal.clone(),
         }
@@ -996,6 +1068,12 @@ impl ActorFile {
         for (name, t) in &self.bones {
             if let Some(i) = a.bone_index(name) {
                 a.anim.bones[i] = t.clone();
+            }
+        }
+        a.anim.stance = if self.stance.is_empty() { Vec::new() } else { vec![None; a.anim.bones.len()] };
+        for (name, k) in &self.stance {
+            if let Some(i) = a.bone_index(name) {
+                a.anim.stance[i] = Some(k.transform());
             }
         }
     }
@@ -1033,6 +1111,129 @@ mod tests {
         assert_eq!((&scene.timeline, scene.camera.keys[1].frame), (&before, 75));
         assert!(history.redo(&mut scene));
         assert_eq!((scene.timeline.fps, scene.camera.keys[1].frame), (30.0, 38));
+    }
+
+    /// Un modèle dont ces os (m) descendent chacun du précédent.
+    fn model(bones: &[(&str, f32)]) -> Arc<Model> {
+        let bones = bones
+            .iter()
+            .enumerate()
+            .map(|(i, (name, y))| {
+                let bind = Mat4::from_translation(Vec3::Y * *y);
+                let up = if i == 0 { *y } else { *y - bones[i - 1].1 };
+                forgelight::skeleton::Bone {
+                    name: name.to_string(),
+                    hash: forgelight::hash::jenkins_upper(name),
+                    parent: i.checked_sub(1),
+                    inverse_bind: bind.inverse(),
+                    bind_world: bind,
+                    rest_local: Transform { translation: Vec3::Y * up, ..Transform::IDENTITY },
+                }
+            })
+            .collect();
+        Arc::new(Model { skeleton: forgelight::Skeleton { bones }, ..Default::default() })
+    }
+
+    /// Deux soldats armés, chacun d'un fusil qui tire une fois ; le second a aussi un sac sur le dos.
+    fn armed() -> (Scene, [u64; 2], [u64; 2]) {
+        let mut scene = Scene::default();
+        let body = model(&[("SPINELOWER", 1.0), ("R_WEAPON", 1.4)]);
+        let who = [0, 1].map(|_| scene.add("corps.adr", body.clone()));
+        let guns = who.map(|w| {
+            let g = scene.add("Weapon_TR_AssaultRifle001.adr", model(&[("ROOT", 0.0)]));
+            scene.actor_mut(g).unwrap().attachment = Some(Attachment::Bone { parent: w, bone: "R_WEAPON".into() });
+            g
+        });
+        let bag = scene.add("sac.adr", model(&[("ROOT", 0.0)]));
+        scene.actor_mut(bag).unwrap().attachment = Some(Attachment::Bone { parent: who[1], bone: "SPINELOWER".into() });
+        for (id, weapon) in guns.iter().enumerate() {
+            scene.gunfire.push(crate::gunfire::Burst {
+                id: id as u64,
+                weapon: *weapon,
+                frame: 0,
+                shots: 1,
+                rate: 600.0,
+                target: [0.0; 3],
+                normal: None,
+                material: "METAL".into(),
+                spread: 0.0,
+                speed: 500.0,
+                tracer: true,
+                recoil: 1.0,
+                seed: 0,
+            });
+        }
+        (scene, who, guns)
+    }
+
+    /// Une arme en remplace une autre dans la main visée, avec ses tirs ; un outil ne tire pas, et
+    /// un seul retour en arrière rend l'arme, la tenue et les tirs.
+    #[test]
+    fn a_new_weapon_takes_the_place_of_the_old_one() {
+        let (mut scene, who, guns) = armed();
+        assert_eq!(scene.held(who[1], None), [guns[1]], "le sac n'est pas en main");
+        assert!(scene.held(who[1], Some("L_WEAPON")).is_empty());
+        let mut history = History::default();
+        history.push(scene.snapshot());
+        let pistol = scene.add("Weapon_TR_Pistol001.adr", model(&[("ROOT", 0.0)]));
+        assert_eq!(scene.put_in_hand(pistol, who[1], "R_WEAPON"), [guns[1]]);
+        assert_eq!((scene.held(who[0], None), scene.held(who[1], None)), (vec![guns[0]], vec![pistol]));
+        assert_eq!(scene.gunfire.iter().map(|b| b.weapon).collect::<Vec<_>>(), [guns[0], pistol]);
+        let kit = scene.add("Weapon_Common_HealTool.adr", model(&[("ROOT", 0.0)]));
+        assert_eq!(scene.put_in_hand(kit, who[1], "R_WEAPON"), [pistol]);
+        assert_eq!(scene.gunfire.iter().map(|b| b.weapon).collect::<Vec<_>>(), [guns[0]]);
+        assert!(history.undo(&mut scene));
+        assert_eq!((scene.held(who[1], None), scene.gunfire.len()), (vec![guns[1]], 2));
+    }
+
+    /// La tenue vaut pour les os sans clé, sort de la main l'arme qu'elle porte, s'annule et
+    /// s'enregistre par nom d'os ; un projet sans tenue s'écrit comme avant.
+    #[test]
+    fn the_stance_is_the_pose_of_the_bones_without_keys() {
+        let (mut scene, who, guns) = armed();
+        let plain = serde_json::to_string(&ActorFile::from_actor(scene.actor(who[0]).unwrap())).unwrap();
+        assert!(!plain.contains("stance"));
+        let mut history = History::default();
+        history.push(scene.snapshot());
+        let up = Transform { translation: Vec3::Y * 0.6, ..Transform::IDENTITY };
+        scene.actor_mut(who[0]).unwrap().anim.stance = vec![None, Some(up)];
+        scene.evaluate(0.0);
+        let height = |s: &Scene| s.actor(guns[0]).unwrap().root_world.w_axis.y;
+        assert!((height(&scene) - 1.6).abs() < 1e-5, "{}", height(&scene));
+        let saved = serde_json::to_string(&ActorFile::from_actor(scene.actor(who[0]).unwrap())).unwrap();
+        // une clé passe avant la tenue
+        scene.actor_mut(who[0]).unwrap().key_bone(1, 10, Transform::IDENTITY, Interp::Linear);
+        scene.evaluate(10.0);
+        assert!((height(&scene) - 1.0).abs() < 1e-5, "{}", height(&scene));
+        assert!(history.undo(&mut scene));
+        scene.evaluate(0.0);
+        assert!((height(&scene) - 1.4).abs() < 1e-5, "{}", height(&scene));
+        let a = scene.actor_mut(who[0]).unwrap();
+        serde_json::from_str::<ActorFile>(&saved).unwrap().apply_to(a);
+        assert_eq!(a.anim.stance, [None, Some(up)]);
+        serde_json::from_str::<ActorFile>(&plain).unwrap().apply_to(a);
+        assert!(a.anim.stance.is_empty());
+    }
+
+    /// La tenue part avec la dernière arme, pas avant.
+    #[test]
+    fn empty_hands_fall_back() {
+        let (mut scene, who, guns) = armed();
+        let up = vec![None, Some(Transform { translation: Vec3::Y * 0.6, ..Transform::IDENTITY })];
+        for w in who {
+            scene.actor_mut(w).unwrap().anim.stance = up.clone();
+        }
+        scene.relax_empty_hands(Some(who[0]));
+        assert_eq!(scene.actor(who[0]).unwrap().anim.stance, up, "il tient encore son arme");
+        scene.remove(guns[0]);
+        scene.relax_empty_hands(Some(who[0]));
+        assert!(scene.actor(who[0]).unwrap().anim.stance.is_empty());
+        // détachée, l'arme reste dans la scène
+        scene.actor_mut(guns[1]).unwrap().attachment = None;
+        scene.relax_empty_hands(Some(who[1]));
+        assert!(scene.actor(who[1]).unwrap().anim.stance.is_empty());
+        scene.relax_empty_hands(None);
+        scene.relax_empty_hands(Some(999));
     }
 
     /// Sol plat à y = 0 et escalier de 8 marches (25 cm × 40 cm) qui monte vers +x depuis x = 0,

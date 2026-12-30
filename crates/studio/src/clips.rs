@@ -180,13 +180,7 @@ impl DecodedClip {
         let frames = ((self.duration() / bake.speed.max(0.01)) * bake.fps).round().max(0.0) as i32;
         // animation existante, échantillonnée avant toute écriture
         let existing: Vec<Vec<Transform>> = (0..=frames)
-            .map(|k| {
-                sk.bones
-                    .iter()
-                    .enumerate()
-                    .map(|(b, bone)| actor.anim.bones[b].sample((start + k) as f32).unwrap_or(bone.rest_local))
-                    .collect()
-            })
+            .map(|k| (0..sk.bones.len()).map(|b| actor.bone_local(b, (start + k) as f32)).collect())
             .collect();
         let root_start = bake.root_start.filter(|_| self.has_root_motion() && bake.blend.mode == BlendMode::Replace);
         let mut root_end = root_start;

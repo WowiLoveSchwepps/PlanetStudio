@@ -73,7 +73,13 @@ impl Loader {
                 total.store(gd.index.len(), Ordering::Relaxed);
                 progress.store(0, Ordering::Relaxed);
                 gd.load_namelist(&forgelight::default_namelist_path(), &progress)?;
-                crate::skins::load_names(&gd);
+                let items = gd.item_names(|m| crate::skins::is_piece_file(m) || crate::loadout::is_weapon_file(m));
+                if let Err(e) = &items {
+                    eprintln!("noms des objets du jeu : {e:#}");
+                }
+                let actors = gd.index.names_with_ext("adr");
+                crate::skins::set_names(items.as_deref().ok(), &actors);
+                crate::loadout::load(&gd, items.as_deref().unwrap_or_default(), &actors);
                 Ok(gd)
             })();
             busy.fetch_sub(1, Ordering::Relaxed);

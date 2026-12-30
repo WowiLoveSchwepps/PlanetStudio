@@ -31,6 +31,7 @@ mod impacts;
 mod update;
 mod keymap;
 mod loader;
+mod loadout;
 mod mount;
 mod player;
 mod post;

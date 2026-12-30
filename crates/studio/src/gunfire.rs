@@ -99,6 +99,19 @@ impl Burst {
         self.shot_frame(self.shots.max(1) - 1, fps)
     }
 
+    /// L'arme `was` laisse la place à `new` : les réglages restés aux siens prennent ceux de la
+    /// nouvelle, ceux changés à la main restent.
+    pub fn refit(&mut self, was: &Weapon, new: &Weapon) {
+        if self.shots == was.shots {
+            self.shots = new.shots;
+        }
+        for (value, was, new) in [(&mut self.rate, was.rate, new.rate), (&mut self.spread, was.spread, new.spread), (&mut self.speed, was.speed, new.speed)] {
+            if *value == was {
+                *value = new;
+            }
+        }
+    }
+
     fn target(&self) -> Vec3 {
         Vec3::from(self.target)
     }
@@ -210,11 +223,30 @@ pub fn recoil_clips() -> impl Iterator<Item = &'static str> {
     [RIFLE, PISTOL, REVOLVER, SHOULDER, CROSSBOW, BOLT_NC, BOLT_VS].into_iter().chain(PUMPS)
 }
 
+/// Habillages nommés d'après l'arme et non son genre : ce que contient le nom, et le genre.
+const SKINS: [(&str, &str); 6] = [
+    ("skins_ns11c", "carbine"),
+    ("skins_ns11", "assaultrifle"),
+    ("skins_ns15", "lmg"),
+    ("skins_suppressor", "smg"),
+    ("skins_decimator", "rocketlauncher"),
+    ("skins_shamrock", "rocketlauncher"),
+];
+
+/// Nom du modèle d'une arme, en minuscules, avec son genre ; `None` si ce n'en est pas une.
+fn weapon_name(asset: &str) -> Option<String> {
+    let low = asset.to_ascii_lowercase();
+    let name = low.strip_prefix("weapon_")?.trim_end_matches(".adr");
+    let skin = SKINS.iter().find(|(s, _)| name.contains(s));
+    Some(skin.map_or_else(|| name.to_string(), |(_, kind)| format!("{name}_{kind}")))
+}
+
 impl Weapon {
     /// Arme à feu d'après le nom du modèle ; `None` pour le reste (couteaux, mines, outils…).
     pub fn of(asset: &str) -> Option<Weapon> {
-        let w = Weapon::looks(asset)?;
-        Some(Weapon { sounds: sounds(&asset.to_ascii_lowercase()), ..w })
+        let name = weapon_name(asset)?;
+        let w = Weapon::looks(&name)?;
+        Some(Weapon { sounds: sounds(&name), ..w })
     }
 
     /// Événement sonore du tir ; `ms` : temps entre deux coups de l'arme dans le jeu.
@@ -237,11 +269,9 @@ impl Weapon {
         })
     }
 
-    fn looks(asset: &str) -> Option<Weapon> {
-        let low = asset.to_ascii_lowercase();
-        let name = low.strip_prefix("weapon_")?.trim_end_matches(".adr");
+    fn looks(name: &str) -> Option<Weapon> {
         let has = |s: &str| name.contains(s);
-        if ["attachment", "knife", "grenade_", "handgrenade", "mine", "charge", "detonator", "skins_max"].iter().any(|s| has(s)) {
+        if ["attachment", "knife", "grenade_", "handgrenade", "mine", "charge", "detonator"].iter().any(|s| has(s)) {
             return None;
         }
         // empire : celui du nom, ailleurs aussi (`Common_Sniper02_TR_AE`) ; sinon arme commune
@@ -381,9 +411,8 @@ impl Weapon {
     }
 }
 
-/// Événements sonores du tir d'une arme (voir [`Weapon::sounds`]) ; `asset` en minuscules.
-fn sounds(asset: &str) -> Vec<String> {
-    let name = asset.trim_start_matches("weapon_").trim_end_matches(".adr");
+/// Événements sonores du tir d'une arme (voir [`Weapon::sounds`] et [`weapon_name`]).
+fn sounds(name: &str) -> Vec<String> {
     let has = |s: &str| name.contains(s);
     let part = |f: &str| name.split('_').any(|p| p == f);
     // les robots NSO ont leurs armes (« NSX » dans les sons)
@@ -1001,9 +1030,35 @@ mod tests {
         assert!(m.muzzle[0].contains("MAX") && m.recoil.is_none());
         assert_eq!(w("Weapon_Common_Sniper02_TR_AE.adr").unwrap().muzzle[0], "PFX_Mzl_SniperRifle_TR_BoltAction");
         assert_eq!(w("Weapon_Common_Revolver001.adr").unwrap().shots, 1);
+        // habillages : leur nom ne dit pas le genre de l'arme
+        for (skin, muzzle, sound) in [
+            ("Weapon_Common_Skins_NS11_Flames.adr", "PFX_Mzl_AssaultRifle_NS", "WPN_AssaultRifle_NS_Shoot"),
+            ("Weapon_Common_Skins_NS11C_Snowblind001.adr", "PFX_Mzl_AssaultRifle_NS_02", "WPN_Carbine_NS_*ms"),
+            ("Weapon_Common_Skins_NS15_Snowblind001.adr", "PFX_Mzl_AssaultRifle_NS", "WPN_LMG_NS_*ms"),
+            ("Weapon_Common_Skins_Suppressor001.adr", "PFX_Mzl_SMG_NS", "WPN_SMG_NS_*ms"),
+            ("Weapon_Common_Skins_Decimator001_Flames.adr", "PFX_Mzl_RocketLauncher_NS_Decimator", "WPN_RocketLauncher_NS_Shoot"),
+            ("Weapon_Common_Skins_Shamrock.adr", "PFX_Mzl_RocketLauncher_NS_Decimator", "WPN_RocketLauncher_NS_Shoot"),
+            ("Weapon_Common_Skins_MaxHeavyMachineGunLeft001_Flames.adr", "PFX_Mzl_MAX_AntiInfantry_TR_Slow", "WPN_MAX_50Cal_NS_Shoot"),
+        ] {
+            let w = w(skin).unwrap_or_else(|| panic!("{skin}"));
+            assert_eq!((w.muzzle[0].as_str(), w.sounds[0].as_str()), (muzzle, sound), "{skin}");
+        }
         for no in ["Weapon_TR_Knife001.adr", "Weapon_Common_MineBoomer.adr", "Weapon_NSO_Attachment_ForwardGrip01.adr", "Armor_TR_Male.adr"] {
             assert!(w(no).is_none(), "{no}");
         }
+    }
+
+    /// Une rafale passe à un lance-roquettes : une seule roquette, sauf si on en voulait plusieurs.
+    #[test]
+    fn a_burst_takes_the_settings_of_the_new_weapon() {
+        let of = |n: &str| Weapon::of(n).unwrap();
+        let (rifle, rocket) = (of("Weapon_TR_AssaultRifle001.adr"), of("Weapon_Common_Skins_Shamrock.adr"));
+        let mut b = Burst { shots: rifle.shots, rate: rifle.rate, spread: rifle.spread, speed: rifle.speed, ..burst() };
+        b.refit(&rifle, &rocket);
+        assert_eq!((b.shots, b.rate, b.spread, b.speed), (1, rocket.rate, rocket.spread, rocket.speed));
+        b.shots = 3;
+        b.refit(&rocket, &rifle);
+        assert_eq!((b.shots, b.rate), (3, rifle.rate));
     }
 
     #[test]

@@ -18,6 +18,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Preset camera: the side can now be set in degrees, next to the list (front, back, profile…)
 - Preset camera: draw the camera's speed over time on a graph, point by point, or pick the new "bursts" speed
 - Preset camera: save your speed curves under a name and share them as files; open one you received with "Import" or by dropping it on the window
+- Characters: right-click a character to put a weapon or tool from the game in its hands, aiming or lowered: rifles, launchers, knives, grenades, medic, engineer and recon tools, MAX arms…
 - Impacts: right-clicking a surface now shows its material (metal, rock, dirt, snow…) and offers the marks the game leaves on it, in every size
 - Impacts: "Again" adapts to the surface: a bullet hole in metal becomes one in rock on a rock, at the closest size
 
@@ -26,6 +27,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Playback: a character walking a long way across scenery no longer slows down the view and exports
 - Export: tank treads now roll in exported videos
 - Shots: a bullet that hits scenery leaves the mark, effect and sound of what it hits (rock, wood, glass, each kind of ground), no longer always those of metal or of the map's usual ground
+- Shots: some weapon skins that could not fire now do ("Heatwave" NS-11A and Decimator, "Jackpot" Decimator, PS1-AV Suppressor…)
 - Footsteps: each step sounds like what is under the foot (metal, grate, rock, wood, each kind of ground), no longer like metal on every object and the map's usual ground everywhere else
 - Biolabs: the "Snowy Biolab" box only shows when you right-click the Biolab itself, no longer the ground around it
 - Right-click menu: it no longer closes at once after a quick click in heavy scenery
