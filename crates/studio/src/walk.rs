@@ -15,6 +15,11 @@ pub const NETWORK: &str = "ThirdPerson.mrn";
 
 /// Distance minimale (m, à l'horizontale) entre deux clés pour qu'il marche de l'une à l'autre.
 const MIN_TRAVEL: f32 = 0.3;
+
+/// Deux clés assez éloignées pour marcher de l'une à l'autre.
+pub fn is_travel(a: &Key, b: &Key) -> bool {
+    horizontal(Vec3::from(b.t) - Vec3::from(a.t)).length() >= MIN_TRAVEL
+}
 /// Vitesse (m/s) où le cycle de marche est pleinement joué ; en dessous il se fond dans la pose.
 const FULL_WALK: f32 = 0.5;
 /// Vitesses (m/s) du passage de la marche à la course.
@@ -132,8 +137,9 @@ fn horizontal(v: Vec3) -> Vec3 {
 
 /// Le trajet de la racine à l'image `frame`, s'il marche : entre deux clés éloignées d'au moins
 /// 30 cm, toutes deux au sol (`on_ground`), sans animation des os entre elles (une animation
-/// déjà posée garde la main).
-pub fn stride(root: &Track, bones: &[Track], frame: f32, fps: f32, gaits: &Gaits, on_ground: impl Fn(&Key) -> bool) -> Option<Stride> {
+/// déjà posée garde la main). `seen` : les cycles déjà comptés depuis la clé de départ, complétés
+/// au passage (voir [`crate::trail`]).
+pub fn stride(root: &Track, bones: &[Track], frame: f32, fps: f32, gaits: &Gaits, on_ground: impl Fn(&Key) -> bool, seen: &mut crate::trail::Steps) -> Option<Stride> {
     let keys = &root.keys;
     let i = keys.partition_point(|k| (k.frame as f32) <= frame);
     if i == 0 || i >= keys.len() {
@@ -141,10 +147,11 @@ pub fn stride(root: &Track, bones: &[Track], frame: f32, fps: f32, gaits: &Gaits
     }
     let (a, b) = (&keys[i - 1], &keys[i]);
     let (pa, pb) = (Vec3::from(a.t), Vec3::from(b.t));
-    if horizontal(pb - pa).length() < MIN_TRAVEL || !(on_ground(a) && on_ground(b)) {
+    if !is_travel(a, b) || !(on_ground(a) && on_ground(b)) {
         return None;
     }
-    if bones.iter().any(|t| t.keys.iter().any(|k| k.frame >= a.frame && k.frame <= b.frame)) {
+    let posed = |t: &Track| t.keys.get(t.keys.partition_point(|k| k.frame < a.frame)).is_some_and(|k| k.frame <= b.frame);
+    if bones.iter().any(posed) {
         return None;
     }
     let at = |f: f32| root.sample(f).map(|t| t.translation);
@@ -159,14 +166,22 @@ pub fn stride(root: &Track, bones: &[Track], frame: f32, fps: f32, gaits: &Gaits
         Some(r) => gaits.walk.stride + (r.stride - gaits.walk.stride) * run,
         None => gaits.walk.stride,
     };
-    // cycles parcourus depuis la clé de départ
-    let (mut f, mut p, mut phase) = (a.frame as f32, pa, 0.0f32);
+    // cycles parcourus depuis la clé de départ, en reprenant à la dernière image entière connue
+    if seen.is_empty() {
+        seen.push((pa, 0.0));
+    }
+    let known = ((frame - a.frame as f32) as usize).min(seen.len() - 1);
+    let (mut p, mut phase) = seen[known];
+    let mut f = (a.frame + known as i32) as f32;
     while f < frame {
         let next = (f + dt).min(frame);
         let q = at(next)?;
         let (_, run) = pace(p, q);
         phase += horizontal(q - p).length() / stride_len(run);
         (f, p) = (next, q);
+        if f == (a.frame + seen.len() as i32) as f32 {
+            seen.push((p, phase));
+        }
     }
     // vitesse et direction à cette image
     let (p0, p1) = (at((frame - dt * 0.5).max(a.frame as f32))?, at((frame + dt * 0.5).min(b.frame as f32))?);
@@ -250,7 +265,7 @@ mod tests {
         let g = gaits();
         // 3 m vers +x en 90 images à 30 i/s : 1 m/s, en marche
         let root = Track { keys: vec![key(0, [0.0, 0.0, 0.0]), key(90, [3.0, 0.0, 0.0])] };
-        let s = stride(&root, &[], 45.0, 30.0, &g, |_| true).unwrap();
+        let s = stride(&root, &[], 45.0, 30.0, &g, |_| true, &mut Vec::new()).unwrap();
         assert!((s.speed - 1.0).abs() < 1e-3, "{s:?}");
         assert!((s.heading - std::f32::consts::FRAC_PI_2).abs() < 1e-3);
         // 1,5 m parcourus = 0,75 cycle de 2 m
@@ -258,7 +273,7 @@ mod tests {
         assert_eq!(s.run, 0.0);
         // à 6 m/s, il court
         let fast = Track { keys: vec![key(0, [0.0, 0.0, 0.0]), key(30, [0.0, 0.0, 6.0])] };
-        let s = stride(&fast, &[], 10.0, 30.0, &g, |_| true).unwrap();
+        let s = stride(&fast, &[], 10.0, 30.0, &g, |_| true, &mut Vec::new()).unwrap();
         assert!((s.run - 1.0).abs() < 1e-6 && s.heading.abs() < 1e-3, "{s:?}");
     }
 
@@ -266,14 +281,14 @@ mod tests {
     fn no_walk_when_close_or_animated() {
         let g = gaits();
         let near = Track { keys: vec![key(0, [0.0, 0.0, 0.0]), key(90, [0.2, 0.0, 0.0])] };
-        assert!(stride(&near, &[], 45.0, 30.0, &g, |_| true).is_none());
+        assert!(stride(&near, &[], 45.0, 30.0, &g, |_| true, &mut Vec::new()).is_none());
         let root = Track { keys: vec![key(0, [0.0, 0.0, 0.0]), key(90, [3.0, 0.0, 0.0])] };
         let bones = [Track { keys: vec![key(40, [0.0; 3])] }];
-        assert!(stride(&root, &bones, 45.0, 30.0, &g, |_| true).is_none());
+        assert!(stride(&root, &bones, 45.0, 30.0, &g, |_| true, &mut Vec::new()).is_none());
         // une clé en l'air : pas de marche
-        assert!(stride(&root, &[], 45.0, 30.0, &g, |k| k.frame != 90).is_none());
+        assert!(stride(&root, &[], 45.0, 30.0, &g, |k| k.frame != 90, &mut Vec::new()).is_none());
         // avant la première clé, après la dernière : immobile
-        assert!(stride(&root, &[], 95.0, 30.0, &g, |_| true).is_none());
+        assert!(stride(&root, &[], 95.0, 30.0, &g, |_| true, &mut Vec::new()).is_none());
     }
 
     #[test]

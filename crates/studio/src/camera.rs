@@ -106,11 +106,24 @@ pub struct ViewParams {
     pub eye: Vec3,
     pub target: Vec3,
     pub fov_deg: f32,
+    /// haut de l'image (jamais dans l'axe du regard) : la verticale, sauf pour une caméra
+    /// embarquée qui penche avec son personnage
+    pub up: Vec3,
 }
 
 impl ViewParams {
+    /// Vue à l'horizon droit.
+    pub fn new(eye: Vec3, target: Vec3, fov_deg: f32) -> Self {
+        Self { eye, target, fov_deg, up: Vec3::Y }
+    }
     pub fn view(&self) -> Mat4 {
-        Mat4::look_at_rh(self.eye, self.target, Vec3::Y)
+        Mat4::look_at_rh(self.eye, self.target, self.up)
+    }
+    /// Droite et haut de l'image.
+    pub fn axes(&self) -> (Vec3, Vec3) {
+        let dir = (self.target - self.eye).normalize_or(Vec3::NEG_Z);
+        let right = dir.cross(self.up).normalize_or(Vec3::X);
+        (right, right.cross(dir).normalize_or(Vec3::Y))
     }
     /// Projection en profondeur inversée (« reversed-Z ») : 1 au plan proche, 0 au loin. Avec un
     /// tampon de profondeur en flottant, la précision reste presque constante avec la distance

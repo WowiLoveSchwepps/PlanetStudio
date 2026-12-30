@@ -426,8 +426,8 @@ shows what the shot camera sees; `C` switches between the two.
 
 ### Create a camera move in three steps
 
-Orbit, arc, spiral, push in, crane or still shot: choose the character, the move and the framing, watch
-the live preview, press OK. The keys stay editable.
+Orbit, arc, spiral, push in, crane, still shot, or a camera on the character's helmet or shoulder (POV):
+choose the character, the move and the framing, watch the live preview, press OK. The keys stay editable.
 
 ![Preset camera window](docs/img/en/preset-camera.webp)
 

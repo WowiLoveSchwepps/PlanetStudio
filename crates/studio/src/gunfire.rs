@@ -831,7 +831,7 @@ const RING: f32 = 8.0;
 /// Bruits des tirs et de leurs impacts (à l'arrivée de la balle) commencés de l'image `from` à l'image `to` (exclue), instants comptés depuis
 /// l'image 0. `ear` : la caméra qui écoute, à une image donnée. Aux bornes d'une lecture ou d'un
 /// export, ceux d'avant résonnent encore : voir [`ringing`].
-pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, fps: f32, ear: impl Fn(&Scene, f32) -> Ear) -> Vec<Voice> {
+pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, fps: f32, ear: impl Fn(&mut Scene, f32) -> Ear) -> Vec<Voice> {
     let mut out = Vec::new();
     let Some(defs) = &arsenal.defs else { return out };
     let fps = fps.max(1.0);
@@ -1228,7 +1228,7 @@ mod tests {
             Burst { id: 2, weapon: rocket, shots: 1, speed: 100.0, frame: 5, ..hit },
         ];
         let arsenal = Arsenal::load(&game, needs(&scene));
-        let ear = Ear::of(&crate::camera::ViewParams { eye: Vec3::new(3.0, 1.0, 50.0), target: Vec3::Z * 50.0, fov_deg: 50.0 });
+        let ear = Ear::of(&crate::camera::ViewParams::new(Vec3::new(3.0, 1.0, 50.0), Vec3::Z * 50.0, 50.0));
         let heard = |scene: &mut Scene, from: f32, to: f32| {
             let v = sounds_between(scene, &arsenal, from, to, 30.0, |_, _| ear);
             v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()

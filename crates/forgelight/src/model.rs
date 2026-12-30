@@ -146,7 +146,7 @@ pub struct TerrainEco {
     pub spec: [f32; 4],
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
@@ -360,7 +360,7 @@ impl Mesh {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Model {
     pub name: String,
     pub meshes: Vec<Mesh>,

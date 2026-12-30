@@ -430,8 +430,9 @@ moniteur montre toujours ce que voit la caméra de prise ; `C` passe de l'une à
 
 ### Créer un mouvement de caméra en trois étapes
 
-Orbite, arc, spirale, travelling, grue ou plan fixe : choisis le personnage, le mouvement et le cadrage,
-regarde l'aperçu en direct, valide avec OK. Les clés restent modifiables.
+Orbite, arc, spirale, travelling, grue, plan fixe ou caméra posée sur le casque ou l'épaule du
+personnage (POV) : choisis le personnage, le mouvement et le cadrage, regarde l'aperçu en direct, valide
+avec OK. Les clés restent modifiables.
 
 ![Fenêtre Caméra prédéfinie](docs/img/fr/preset-camera.webp)
 

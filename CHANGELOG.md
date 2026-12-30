@@ -14,6 +14,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Export: videos now export in the background; keep editing or open another project meanwhile, the video keeps what you exported
 - Export: the queue can mix projects and maps, and takes new videos while one is exporting
 - Export: the progress also shows on the app's icon in the Windows taskbar, even with the window minimized; once the exports are over, it turns red if one failed while you were away
+- Preset camera: new onboard camera (POV): film from a character's eyes, helmet, shoulder or chest; it follows every movement, even if you change the animation later
 - Preset camera: the side can now be set in degrees, next to the list (front, back, profile…)
 - Preset camera: draw the camera's speed over time on a graph, point by point, or pick the new "bursts" speed
 - Preset camera: save your speed curves under a name and share them as files; open one you received with "Import" or by dropping it on the window
@@ -22,6 +23,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 
 ### Bug fixes
 
+- Playback: a character walking a long way across scenery no longer slows down the view and exports
 - Export: tank treads now roll in exported videos
 - Shots: a bullet that hits scenery leaves the mark, effect and sound of what it hits (rock, wood, glass, each kind of ground), no longer always those of metal or of the map's usual ground
 - Footsteps: each step sounds like what is under the foot (metal, grate, rock, wood, each kind of ground), no longer like metal on every object and the map's usual ground everywhere else

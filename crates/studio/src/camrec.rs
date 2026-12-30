@@ -80,11 +80,11 @@ impl CamRec {
         }
         for f in (self.last_key + 1)..=end {
             let t = ((f as f32 - self.last_frame) / (frame - self.last_frame)).clamp(0.0, 1.0);
-            let p = ViewParams {
-                eye: self.last_out.eye.lerp(self.out.eye, t),
-                target: self.last_out.target.lerp(self.out.target, t),
-                fov_deg: self.last_out.fov_deg + (self.out.fov_deg - self.last_out.fov_deg) * t,
-            };
+            let p = ViewParams::new(
+                self.last_out.eye.lerp(self.out.eye, t),
+                self.last_out.target.lerp(self.out.target, t),
+                self.last_out.fov_deg + (self.out.fov_deg - self.last_out.fov_deg) * t,
+            );
             key(track, f, &p);
         }
         self.last_key = self.last_key.max(end);
@@ -94,13 +94,7 @@ impl CamRec {
 }
 
 fn key(track: &mut CamTrack, frame: i32, p: &ViewParams) {
-    track.set_key(CamKey {
-        frame,
-        eye: p.eye.to_array(),
-        target: p.target.to_array(),
-        fov_deg: p.fov_deg,
-        interp: Interp::Smooth,
-    });
+    track.set_key(CamKey::new(frame, p, Interp::Smooth));
     // une clé réécrite garde son ancienne interpolation : la prise est toujours lissée
     if let Ok(i) = track.keys.binary_search_by_key(&frame, |k| k.frame) {
         track.keys[i].interp = Interp::Smooth;
@@ -174,7 +168,7 @@ mod tests {
     use super::*;
 
     fn vp(x: f32) -> ViewParams {
-        ViewParams { eye: Vec3::new(x, 1.0, 5.0), target: Vec3::new(x, 1.0, 0.0), fov_deg: 40.0 }
+        ViewParams::new(Vec3::new(x, 1.0, 5.0), Vec3::new(x, 1.0, 0.0), 40.0)
     }
 
     #[test]
@@ -216,7 +210,7 @@ mod tests {
         let mut track = CamTrack::default();
         for f in 0..20 {
             let x = if f == 10 { 10.5 } else { f as f32 }; // secousse à l'image 10
-            track.set_key(CamKey { frame: f, eye: [x, 0.0, 0.0], target: [x, 0.0, -5.0], fov_deg: 40.0, interp: Interp::Smooth });
+            track.set_key(CamKey { frame: f, eye: [x, 0.0, 0.0], target: [x, 0.0, -5.0], fov_deg: 40.0, interp: Interp::Smooth, mount: None });
         }
         let n = smooth_jerks(&mut track, 0, 19, 0.5);
         assert!(n > 0);

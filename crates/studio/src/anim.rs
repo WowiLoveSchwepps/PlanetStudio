@@ -23,7 +23,7 @@ impl Interp {
             Interp::Step => tr!("Palier", "Step"),
         }
     }
-    fn weight(self, t: f32) -> f32 {
+    pub(crate) fn weight(self, t: f32) -> f32 {
         match self {
             Interp::Smooth => t * t * (3.0 - 2.0 * t),
             Interp::Linear => t,
@@ -153,6 +153,22 @@ pub struct CamKey {
     pub fov_deg: f32,
     #[serde(default)]
     pub interp: Interp,
+    /// caméra embarquée sur un personnage, de cette clé à la suivante (`None` : caméra libre).
+    /// `eye` et `target` ne servent alors que si le personnage n'est plus là
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<crate::mount::Mount>,
+}
+
+impl CamKey {
+    pub fn new(frame: i32, v: &crate::camera::ViewParams, interp: Interp) -> Self {
+        Self { frame, eye: v.eye.to_array(), target: v.target.to_array(), fov_deg: v.fov_deg, interp, mount: None }
+    }
+
+    /// Mode du mouvement qui part de la clé : aucun depuis une caméra embarquée, la clé suivante
+    /// est une coupe franche.
+    fn motion(&self) -> Interp {
+        if self.mount.is_some() { Interp::Step } else { self.interp }
+    }
 }
 
 /// Position fixe de la caméra de prise quand elle n'a pas (ou plus) de clés.
@@ -245,10 +261,30 @@ impl CamTrack {
         self.keys.iter_mut().filter(|k| k.interp != Interp::Step).for_each(|k| k.interp = interp);
     }
 
-    /// Vue de la caméra de prise à une image.
+    /// Vue à une image d'après les seules clés : une caméra embarquée reste où elle était en
+    /// posant la sienne (sa vraie vue : [`crate::scene::Scene::shot_view`]).
     pub fn view_at(&self, frame: f32) -> crate::camera::ViewParams {
         let (eye, target, fov_deg) = self.pose(frame);
-        crate::camera::ViewParams { eye, target, fov_deg }
+        crate::camera::ViewParams::new(eye, target, fov_deg)
+    }
+
+    /// Détache la caméra des personnages que `gone` désigne : ses clés gardent la place où elle était
+    /// en les posant.
+    pub fn dismount(&mut self, gone: impl Fn(u64) -> bool) {
+        for k in &mut self.keys {
+            k.mount = k.mount.filter(|m| !gone(m.actor));
+        }
+    }
+
+    /// Clé dont dépend l'image `frame` : la dernière déjà passée, ou la toute première.
+    pub fn key_before(&self, frame: f32) -> Option<usize> {
+        let passed = self.keys.partition_point(|k| (k.frame as f32) <= frame);
+        (!self.keys.is_empty()).then(|| passed.saturating_sub(1))
+    }
+
+    /// La même caméra, sans ses clés.
+    pub fn clone_empty(&self) -> Self {
+        Self { keys: Vec::new(), base: self.base, format: self.format }
     }
 
     /// Position, cible et champ de la caméra de prise à une image (clés, sinon pose fixe).
@@ -262,7 +298,7 @@ impl CamTrack {
         if self.keys.is_empty() {
             self.base = CamPose { eye: eye.to_array(), target: target.to_array(), fov_deg };
         } else {
-            self.set_key(CamKey { frame, eye: eye.to_array(), target: target.to_array(), fov_deg, interp });
+            self.set_key(CamKey { frame, eye: eye.to_array(), target: target.to_array(), fov_deg, interp, mount: None });
         }
     }
 
@@ -282,12 +318,12 @@ impl CamTrack {
         let i = self.keys.partition_point(|k| (k.frame as f32) <= frame);
         let (a, b) = (&self.keys[i - 1], &self.keys[i]);
         let s = (frame - a.frame as f32) / (b.frame - a.frame) as f32;
-        if a.interp != Interp::Smooth {
-            let t = a.interp.weight(s);
+        if a.motion() != Interp::Smooth {
+            let t = a.motion().weight(s);
             let ((ea, ta, fa), (eb, tb, fb)) = (v(a), v(b));
             return Some((ea.lerp(eb, t), ta.lerp(tb, t), fa + (fb - fa) * t));
         }
-        let (k, at) = (&self.keys, |k: &CamKey| (k.frame, k.interp));
+        let (k, at) = (&self.keys, |k: &CamKey| (k.frame, k.motion()));
         Some((
             spline_at(k, i, s, at, |k| Vec3::from(k.eye), same),
             spline_at(k, i, s, at, |k| Vec3::from(k.target), same),
@@ -790,6 +826,7 @@ mod tests {
             target: [0.0; 3],
             fov_deg: 40.0,
             interp,
+            mount: None,
         };
         let mut cam = CamTrack::default();
         cam.set_key(key(0, 0.0, Interp::Smooth));
@@ -817,7 +854,7 @@ mod tests {
     /// Deux clés lissées passées en linéaire : même pas à chaque image, dès la première.
     #[test]
     fn camera_speed_applies_to_existing_keys() {
-        let key = |frame, x: f32, interp| CamKey { frame, eye: [x, 1.0, 0.0], target: [0.0; 3], fov_deg: 40.0, interp };
+        let key = |frame, x: f32, interp| CamKey { frame, eye: [x, 1.0, 0.0], target: [0.0; 3], fov_deg: 40.0, interp, mount: None };
         let mut cam = CamTrack::default();
         assert_eq!(cam.speed(), None);
         cam.set_key(key(0, 0.0, Interp::Smooth));
