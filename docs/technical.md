@@ -243,8 +243,14 @@ crates/studio       the editor (eframe/egui + wgpu)
   the hands and fingers, the hand's width (index → little finger) also sets the rotation around
   the bone's axis. Then, frame by frame, the Mixamo bone's world rotation relative to its rest is
   applied, and converted back to local rotations. The FBX frame is aligned with the soldier's from
-  the hips and neck. Bone lengths stay the soldier's. Hips drives the COG; PELVIS, the twist bones
-  (`SHOULDERROLL`, `FOREARM`) and weapons follow their parent.
+  the hips and neck. Bone lengths stay the soldier's. Hips drives the COG; PELVIS and the twist bones
+  (`SHOULDERROLL`, `FOREARM`) are written at rest, because the calculation assumes it and a weapon
+  hold turns them (PELVIS by 12 to 27°). Weapons and fingers the FBX does not have are left alone.
+- **Weapon holds**: the arms come from the game's third-person idle clips
+  (`Male_Rifle_IdleActive_PartialUpper`, `Male_Pistol_…`, `Male_Shoulder_…`, `Male_MedPack_…`,
+  `Male_RepairTool_…`, `Male_AceTool_…`; `IdlePassive` for a lowered weapon) over
+  `Male_Base_IdleActive_PartialLower`, except the launcher's, which covers the whole body. They are saved as the pose of the bones that have no key.
+  Melee models have their blade below the grip: they are turned 180° in the hand.
 - **Motifect skeleton**: it is recognized by `LeftShin`, because its `LeftLeg` is the thigh (the
   shin at Mixamo). Its fingers have a metacarpal: the first phalanx is `Index2`, not `Index1`. Its
   rest pose has the hips at the origin and the feet below the ground: it is raised so that the

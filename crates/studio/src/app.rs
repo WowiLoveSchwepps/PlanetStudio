@@ -6,6 +6,7 @@ pub mod export_job;
 mod export_ui;
 mod gunfire_ui;
 mod help_ui;
+mod hold_ui;
 mod impacts_ui;
 mod markers;
 mod shots_ui;
@@ -340,6 +341,8 @@ struct PendingAdd {
     in_edit: bool,
     /// reprend le camouflage et la décalcomanie de l'acteur sur lequel il est fusionné
     inherit_look: bool,
+    /// arme ou outil pour la main d'un personnage
+    hold: Option<hold_ui::Hold>,
 }
 
 /// Menu ouvert par un clic droit dans la vue.
@@ -647,6 +650,8 @@ pub struct StudioApp {
     look_travel: f32,
     /// menu du clic droit dans la vue
     scene_menu: Option<SceneMenu>,
+    /// menu du clic droit sur un personnage (armes et outils)
+    hold: hold_ui::HoldState,
     /// le système envoie les mouvements bruts de la souris (visée sans limite d'écran)
     raw_mouse: bool,
     /// dernier changement de vitesse de vol, pour l'afficher un instant dans la vue
@@ -1020,6 +1025,7 @@ impl StudioApp {
             look_started: None,
             look_travel: 0.0,
             scene_menu: None,
+            hold: Default::default(),
             raw_mouse: false,
             speed_toast: None,
             hover_axis: None,
@@ -1125,6 +1131,10 @@ impl StudioApp {
             self.renderer.upload_model(asset, &model);
         }
         self.models.insert(asset.to_string(), model.clone());
+        if let Some(h) = p.hold {
+            self.finish_hold(h, asset, model);
+            return;
+        }
         if p.file.is_none() && !p.in_edit {
             // ajout par l'utilisateur : une étape d'annulation à lui (Ctrl+Z retire l'acteur)
             self.history.push(self.scene.snapshot());
@@ -1275,6 +1285,7 @@ impl StudioApp {
             self.sel_actor = Some(root);
             self.sel_bone = None;
         }
+        self.scene.relax_empty_hands(Some(root));
         self.scene.evaluate(self.frame);
         for n in add {
             self.request_model(
@@ -2731,8 +2742,7 @@ impl StudioApp {
             let n = a.pose.len();
             let bones: Vec<usize> = if all { (0..n).collect() } else { sel.into_iter().collect() };
             for b in bones {
-                let rest = a.model.skeleton.bones[b].rest_local;
-                a.key_bone(b, frame, rest, interp);
+                a.key_bone(b, frame, a.base_local(b), interp);
             }
         }
         self.editing = false;
@@ -2959,6 +2969,7 @@ impl StudioApp {
         if !done {
             return;
         }
+        self.hold.close();
         for id in before {
             if self.scene.actor(id).is_none() {
                 self.renderer.forget_actor(id);
@@ -3042,6 +3053,7 @@ impl StudioApp {
     /// Supprime un acteur et tout ce qui lui est attaché (pièces fusionnées, objets accrochés à un os).
     fn delete_actor_tree(&mut self, id: u64) {
         let ids: Vec<u64> = std::iter::once(id).chain(self.scene.descendants(id)).collect();
+        let who = self.scene.holder(id);
         self.history.push(self.scene.snapshot());
         for &d in &ids {
             self.scene.remove(d);
@@ -3052,6 +3064,7 @@ impl StudioApp {
             self.sel_actor = None;
             self.sel_bone = None;
         }
+        self.scene.relax_empty_hands(who);
         self.scene.evaluate(self.frame);
     }
 
@@ -3202,6 +3215,7 @@ impl StudioApp {
         for a in &self.scene.actors {
             self.renderer.forget_actor(a.id);
         }
+        self.forget_requests();
         self.scene = Scene::default();
         self.history.clear();
         self.sel_actor = None;
@@ -3253,11 +3267,19 @@ impl StudioApp {
         self.status = trf!("Projet ouvert : {}", "Project opened: {}", path.display());
     }
 
+    /// Ce qui se chargeait pour la scène qu'on quitte : la suivante réutilise les mêmes numéros
+    /// d'acteurs.
+    fn forget_requests(&mut self) {
+        self.pending.clear();
+        self.hold.close();
+    }
+
     /// Remplace la scène par celle d'un projet (ses modèles et son décor se chargent ensuite).
     fn load_project(&mut self, pf: ProjectFile) {
         for a in &self.scene.actors {
             self.renderer.forget_actor(a.id);
         }
+        self.forget_requests();
         self.scene = Scene::default();
         self.scene.camera = pf.camera.clone();
         // porteur supprimé avant l'enregistrement : son numéro pourrait resservir
@@ -3738,13 +3760,18 @@ impl StudioApp {
                 self.end_look(ui.ctx());
                 if let Some(at) = at.filter(|_| click) {
                     let m = Vec2::new(at.x - rect.min.x, at.y - rect.min.y);
-                    self.scene_menu = Some(SceneMenu {
-                        pos: at,
-                        spot: self.ground_spot(&vp, m, size, view.eye),
-                        impact: self.impact_spot(&vp, m, size),
-                        ray: crate::camera::ray(&vp, m, size),
-                        fresh: true,
-                    });
+                    let ray = crate::camera::ray(&vp, m, size);
+                    if let Some(who) = self.character_at(&vp, m, size) {
+                        self.open_hold_menu(who, at, Some(ray));
+                    } else {
+                        self.scene_menu = Some(SceneMenu {
+                            pos: at,
+                            spot: self.ground_spot(&vp, m, size, view.eye),
+                            impact: self.impact_spot(&vp, m, size),
+                            ray,
+                            fresh: true,
+                        });
+                    }
                 }
             }
         }
@@ -4106,9 +4133,9 @@ impl StudioApp {
             if let Some(h) = &hint_en {
                 h.as_str()
             } else if self.shot_view {
-                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact, tirer   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
+                "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact, tirer, armer un personnage   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
             } else {
-                "Clic droit : ajouter un soldat ou un impact, tirer ici   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
+                "Clic droit : ajouter un soldat ou un impact, tirer ici ; sur un personnage : son arme   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
             },
             egui::FontId::proportional(11.5),
             Color32::from_gray(140),
@@ -4257,14 +4284,14 @@ impl StudioApp {
         let (frame, key, cam) = (k(Action::FrameSelection), k(Action::SetKey), k(Action::ToggleCamera));
         if self.shot_view {
             format!(
-                "You are driving the shot camera: right click held = look, right click = add a soldier or an impact   {wasd} = fly ({down}/{up} = down/up)   \
+                "You are driving the shot camera: right click held = look, right click = add a soldier or an impact, arm a character   {wasd} = fly ({down}/{up} = down/up)   \
                  wheel = forward   right click + wheel = speed   Alt+click = orbit   {frame} = frame   {key} = camera key   \
                  {cam} = work   {} = photo",
                 k(Action::Photo)
             )
         } else {
             format!(
-                "Right click: add a soldier or an impact, shoot here   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
+                "Right click: add a soldier or an impact, shoot here; on a character: their weapon   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
                  Alt+click: orbit   Middle click: pan   Drag a character: move it (Ctrl: grid)   {}/{}: gizmo   \
                  {frame}: frame   {}: play   {key}: key   {cam}: shot",
                 k(Action::GizmoRotate),
@@ -5307,6 +5334,7 @@ impl StudioApp {
         let mut pose_req: Option<(u64, PoseOp)> = None;
         // clic droit > Supprimer : l'acteur et toutes ses pièces
         let mut delete_req: Option<u64> = None;
+        let mut hold_req: Option<u64> = None;
         // hauteur de la liste réglable en tirant le coin bas-droit
         let w = ui.available_width();
         egui::Resize::default()
@@ -5414,6 +5442,17 @@ impl StudioApp {
                             ui.close_menu();
                         }
                         ui.separator();
+                        if let Some(who) = self.holder_of(a.id) {
+                            let tip = tr!(
+                                "Armes et outils du jeu à lui mettre en main (aussi : clic droit sur le personnage dans la vue)",
+                                "The game's weapons and tools to put in their hand (also: right click on the character in the view)"
+                            );
+                            if ui.button(tr!("🔫 Arme ou outil…", "🔫 Weapon or tool…")).on_hover_text(tip).clicked() {
+                                hold_req = Some(who);
+                                ui.close_menu();
+                            }
+                            ui.separator();
+                        }
                         let (label, tip) = if r.pieces > 0 {
                             (
                                 trf!("🗑 Supprimer le personnage (+{} pièces)", "🗑 Delete the character (+{} pieces)", r.pieces),
@@ -5462,6 +5501,10 @@ impl StudioApp {
             }
             self.sel_actor = Some(id);
             self.pose_op(ui.ctx(), op);
+        }
+        if let Some(who) = hold_req {
+            let at = ui.ctx().pointer_latest_pos().unwrap_or_default();
+            self.open_hold_menu(who, at, None);
         }
         if let Some(id) = delete_req {
             self.delete_actor_tree(id);
@@ -5605,12 +5648,14 @@ impl StudioApp {
         }
         if let Some(att) = new_attach {
             self.begin_edit();
+            let who = self.scene.holder(aid);
             if let Some(a) = self.scene.actor_mut(aid) {
                 a.attachment = att;
                 if a.attachment.is_some() {
                     a.anim.root_static = Transform::IDENTITY;
                 }
             }
+            self.scene.relax_empty_hands(who);
             self.editing = false;
             self.scene.evaluate(self.frame);
         }
@@ -7635,6 +7680,7 @@ impl eframe::App for StudioApp {
         self.update_window(ctx);
         self.export_tick(ctx);
         self.export_close_modal(ctx);
+        self.hold_menu_ui(ctx);
         // après toutes les listes : l'asset survolé à cette image est connu
         self.update_asset_preview(ctx);
 

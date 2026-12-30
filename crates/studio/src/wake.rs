@@ -103,12 +103,10 @@ impl<'a> Feet<'a> {
     fn at(&self, frame: f32) -> (Vec2, f32) {
         let a = self.actor;
         let root = a.anim.root.sample(frame).unwrap_or(a.anim.root_static).to_mat4();
-        let bones = &a.model.skeleton.bones;
         let ankle = |chain: &[usize]| -> Vec3 {
             let mut m = root;
             for &b in chain {
-                let local = a.anim.bones.get(b).and_then(|t| t.sample(frame)).unwrap_or(bones[b].rest_local);
-                m *= local.to_mat4();
+                m *= a.bone_local(b, frame).to_mat4();
             }
             m.w_axis.truncate()
         };

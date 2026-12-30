@@ -174,12 +174,13 @@ skins d'un soldat déjà dans la scène se changent à tout moment.
 
 ### Attacher une arme ou une pièce d'armure
 
-Mets une arme dans la main d'un soldat en la liant à un os, ou fusionne un casque ou une pièce d'armure
-avec le corps pour qu'ils suivent toutes ses poses.
+Clic droit sur un soldat, puis choisis une arme ou un outil du jeu : il le prend en main, en joue ou
+baissé. Tu peux aussi lier n'importe quel objet à un os, ou fusionner un casque ou une pièce d'armure avec
+le corps pour qu'ils suivent toutes ses poses.
 
 ![Une arme attachée à la main droite](docs/img/fr/links.webp)
 
-[En détail](docs/guide.fr.md#liens-entre-acteurs)
+[Armes et outils](docs/guide.fr.md#armes-en-main) · [Liens](docs/guide.fr.md#liens-entre-acteurs)
 
 <a id="camouflages"></a>
 

@@ -334,8 +334,13 @@ pub fn retarget(anim: &FbxAnimation, sk: &Skeleton, name: &str) -> Result<Decode
         hips_rest -= axis * lowest;
     }
     let cog_rest = dst_pos(hips.dst);
-    // os écrits dans le clip : ceux qui sont associés (plus le COG pour la translation)
-    let written: Vec<usize> = (0..sk.bones.len()).filter(|&b| src_of[b].is_some()).collect();
+    // os écrits dans le clip : ceux qui sont associés (plus le COG pour la translation), et ceux que
+    // le calcul suppose au repos (bassin, torsion des bras) : un soldat armé les a ailleurs, dans sa
+    // tenue. Mais rien au bout des mains : sans doigts dans le FBX, elles restent sur l'arme.
+    let above = |b: usize| std::iter::successors(sk.bones[b].parent, |&p| sk.bones[p].parent);
+    let in_hand = |b: usize| above(b).any(|p| sk.bones[p].name.to_ascii_uppercase().ends_with("_WRIST"));
+    let written: Vec<usize> =
+        (0..sk.bones.len()).filter(|&b| src_of[b].is_some() || (above(b).any(|p| p == hips.dst) && !in_hand(b))).collect();
 
     let mut frames = Vec::with_capacity(anim.frames.len());
     for f in &anim.frames {
@@ -497,6 +502,38 @@ mod tests {
         assert_eq!(mixamo.bone_hashes.len(), sk.bones.len());
         same(&mixamo, &retarget(&source(|r| r.2, 0.0), &sk, "u").unwrap());
         same(&mixamo, &retarget(&source(|r| r.1, 100.0), &sk, "f").unwrap());
+    }
+
+    /// Un soldat armé danse comme un autre : le clip écrit aussi le bassin et la torsion des bras,
+    /// que sa tenue tourne ; l'arme et les doigts gardent la leur.
+    #[test]
+    fn same_dance_with_a_weapon_in_hand() {
+        let mut sk = soldier();
+        let index = |sk: &Skeleton, n: &str| sk.bones.iter().position(|b| b.name == n).unwrap();
+        // os que le FBX n'a pas : (nom, parent, os qu'il prend au passage)
+        for (name, parent, takes) in [("PELVIS", "COG", &["L_HIP", "R_HIP"][..]), ("L_FOREARM", "L_ELBOW", &[]), ("L_WEAPON", "L_WRIST", &[]), ("L_INDEXA", "L_WRIST", &[])] {
+            let (p, new) = (index(&sk, parent), sk.bones.len());
+            let (bind_world, inverse_bind) = (sk.bones[p].bind_world, sk.bones[p].inverse_bind);
+            sk.bones.push(Bone { name: name.into(), hash: new as u32, parent: Some(p), inverse_bind, bind_world, rest_local: Transform::IDENTITY });
+            for t in takes {
+                let t = index(&sk, t);
+                sk.bones[t].parent = Some(new);
+            }
+        }
+        let clip = retarget(&source(|r| r.0, 0.0), &sk, "m").unwrap();
+        let rest = sk.rest_pose();
+        let tilt = Quat::from_rotation_y(0.5);
+        let held: Vec<Transform> = rest.iter().map(|t| Transform { rotation: tilt, ..*t }).collect();
+        let danced = |pose: &[Transform]| {
+            let mut p = pose.to_vec();
+            clip.add_pose(&sk, 1.0 / 30.0, &mut p);
+            p
+        };
+        for ((b, free), armed) in sk.bones.iter().zip(danced(&rest)).zip(danced(&held)) {
+            let kept = b.name == "L_WEAPON" || b.name == "L_INDEXA";
+            let want = if kept { tilt } else { free.rotation };
+            assert!(armed.rotation.dot(want).abs() > 0.9999, "{} : {}", b.name, armed.rotation);
+        }
     }
 
     /// Repos Motifect avec le bassin à l'origine : le soldat reste au sol, il ne flotte pas.

@@ -180,14 +180,10 @@ fn sort_pieces(v: &mut Vec<String>) {
     v.dedup();
 }
 
-/// Lit les noms des armures et des casques dans les données du jeu. À appeler une fois la
-/// namelist chargée ; sans les textes du jeu, les noms de fichiers restent affichés.
-pub fn load_names(gd: &forgelight::GameData) {
-    let names = gd.item_names(is_piece_file).map(|items| build_names(&items, &gd.index.names_with_ext("adr")));
-    if let Err(e) = &names {
-        eprintln!("noms des armures et des casques : {e:#}");
-    }
-    *NAMES.write().unwrap() = names.ok();
+/// Garde les noms des armures et des casques du jeu, d'après sa table d'objets et ses acteurs ; sans
+/// elle (`None`), les noms de fichiers restent affichés.
+pub fn set_names(items: Option<&[ItemName]>, actors: &[String]) {
+    *NAMES.write().unwrap() = items.map(|items| build_names(items, actors));
 }
 
 /// Nom donné par le jeu à une armure ou un casque.
@@ -200,7 +196,7 @@ pub fn display_name(asset: &str) -> String {
     game_name(asset).unwrap_or_else(|| file_label(asset))
 }
 
-fn is_piece_file(name: &str) -> bool {
+pub fn is_piece_file(name: &str) -> bool {
     let l = name.to_ascii_lowercase();
     l.starts_with("armor_") || l.starts_with("helmet_")
 }
@@ -466,7 +462,7 @@ mod tests {
 
     #[test]
     fn names_from_the_game() {
-        let item = |model: &str, name: &str| ItemName { model: model.into(), name: name.into() };
+        let item = |model: &str, name: &str| ItemName { model: model.into(), name: name.into(), ..Default::default() };
         let items = [
             item("Armor_TR_Male_CombatMedic_Look001.adr", "Armor Upgrade 01"),
             item("Armor_TR_Male_CombatMedic_Look001.adr", "Drakon Armor"),

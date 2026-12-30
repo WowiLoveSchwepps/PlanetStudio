@@ -170,12 +170,13 @@ soldier already in the scene can be changed at any time.
 
 ### Attach a weapon or a piece of armor
 
-Put a weapon in a soldier's hand by linking it to a bone, or merge a helmet or an armor piece with the
-body so that it follows every pose.
+Right-click a soldier and pick a weapon or a tool from the game: it takes it in hand, aiming or lowered. You
+can also link any object to a bone, or merge a helmet or an armor piece with the body so that it follows
+every pose.
 
 ![A weapon attached to the right hand](docs/img/en/links.webp)
 
-[More details](docs/guide.md#links-between-actors)
+[Weapons and tools](docs/guide.md#weapons-in-hand) · [Links](docs/guide.md#links-between-actors)
 
 <a id="camos"></a>
 

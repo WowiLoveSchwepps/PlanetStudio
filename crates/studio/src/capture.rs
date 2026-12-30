@@ -40,6 +40,8 @@
 //!   [--auraximas] (décoration d'Auraximas du Biolab centré sur le point du décor)
 //!   (décor d'une carte autour du point X,Z du jeu ; sans asset, seul le décor est rendu)
 //!   [--eye x,y,z] [--target x,y,z] [--fov degrés] [--size LxH] (caméra et taille d'image imposées)
+//!   [--hold joue|repos] (le premier asset tient l'arme donnée par ARME.adr@R_WEAPON comme après un clic
+//!   droit sur lui dans l'application)
 //!   [--pov yeux|casque|epaule-d|epaule-g|torse[,STABILISATION]] (caméra embarquée sur le premier asset)
 //!   [--anim CLIP|fichier.fbx] (clip du jeu, ou animation FBX Mixamo transférée sur le squelette)
 
@@ -70,6 +72,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut part = crate::clips::BodyPart::All;
     let mut fade_in = 0i32;
     let mut dance: Option<f32> = None;
+    let mut hold: Option<bool> = None;
     // vidéo : (fichier, nombre d'images)
     let mut video: Option<(String, i32)> = None;
     let mut anim_time = 0.0f32;
@@ -179,6 +182,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--add" => layers.push((it.next().context("--add NOM")?.clone(), true, part)),
             "--upper" => part = crate::clips::BodyPart::Upper,
             "--lower" => part = crate::clips::BodyPart::Lower,
+            "--hold" => hold = Some(it.next().context("--hold joue|repos")? == "repos"),
             "--dance" => dance = Some(it.next().context("--dance SECONDES")?.parse()?),
             "--fade" => fade_in = it.next().context("--fade")?.parse()?,
             "--video" => {
@@ -564,6 +568,12 @@ pub fn run(args: &[String]) -> Result<()> {
         scene.ground = Some(crate::relief::Footing { relief: relief.clone(), ground: s.ground.unwrap_or(0.0), max_slope: 35.0 });
     }
     let scene_ground = scene.ground.clone();
+    if let Some(lowered) = hold {
+        // (le nom du fichier ne dit pas toujours de quelle sorte d'arme il s'agit)
+        crate::loadout::load(&gd, &gd.item_names(crate::loadout::is_weapon_file)?, &gd.index.names_with_ext("adr"));
+        let held = crate::loadout::hold(&mut scene, root, &gd.load_network(crate::walk::NETWORK)?, lowered);
+        anyhow::ensure!(held, "--hold : aucune arme en main (ARME.adr@R_WEAPON), ou sans tenue connue");
+    }
     scene.evaluate(0.0);
     if let Some(secs) = dance {
         let a = scene.actor_mut(root).unwrap();

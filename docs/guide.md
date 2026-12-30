@@ -7,7 +7,7 @@ start with the [README](../README.md).
 
 ## Contents
 
-- Assets and characters: [Asset browser](#asset-browser) · [Base objects](#base-objects) · [Create a soldier](#creating-a-soldier) · [Links between actors](#links-between-actors) · [Camos](#camos) · [Decals](#decals)
+- Assets and characters: [Asset browser](#asset-browser) · [Base objects](#base-objects) · [Create a soldier](#creating-a-soldier) · [Weapons and tools in hand](#weapons-in-hand) · [Links between actors](#links-between-actors) · [Camos](#camos) · [Decals](#decals)
 - Posing and animation: [Posing](#posing) · [Moving a character with the mouse](#moving-a-character) · [Pose copy-paste](#pose-copy-paste) · [Rotatable ground grid](#ground-grid) · [Ground and automatic walk](#ground-and-walk) · [Keyframe timeline](#timeline) · [Game animations](#game-animations) · [Animation blending](#animation-blending) · [FBX animations (Mixamo)](#fbx-animations) · [Group dances](#group-dances)
 - Combat and sound: [Shots](#shots) · [Impacts](#impacts) · [Footsteps](#footsteps)
 - Cameras and image: [Two cameras](#two-cameras) · [Preset camera](#preset-camera) · [Photo](#photo) · [Post-processing](#post-processing) · [Export window](#export-window)
@@ -96,6 +96,25 @@ the camera head `Helmet_Common_Male_All_Look001`. Searching for "nso" or "robot"
   `Armor_Common_Male_Skins_Base`) or a MAX body (`Armor_<faction>_Male_Max_Look001`,
   `Armor_Common_Male_MAX_Base`).
 
+<a id="weapons-in-hand"></a>
+
+## Weapons and tools in hand
+
+**Weapons and tools in hand**: right-click a character in the view (or in the Scene list, then
+**🔫 Weapon or tool…**) and pick what it holds. The arms take the game's own hold for that object.
+- **The list** gathers the game's weapons and tools by kind, under their official names: rifles,
+  pistols, launchers, knives, grenades, mines, medic, engineer and infiltrator tools… It keeps to the
+  character's faction and the common weapons, unless "All factions" is ticked. The search accepts
+  several words, and hovering over a name shows the object.
+- **Aiming / Weapon lowered** switches between the two holds of a firearm. Knives, grenades and most
+  tools have a single one.
+- **Replacing a weapon**: the new one takes the place of the old one, with its camo and decal. Shots
+  already on the timeline move to it if the app can fire it (flamethrowers and toy guns cannot), and
+  are removed otherwise. **✖** empties the hand. Each of these is undone with a single Ctrl+Z.
+- **A MAX** gets one list per arm, left and right.
+- The hold is the pose of the bones that have no key: it stays under the automatic walk, and a bone
+  you have posed or animated keeps its own keys.
+
 <a id="links-between-actors"></a>
 
 ## Links between actors
@@ -106,7 +125,8 @@ the camera head `Helmet_Common_Male_All_Look001`. Searching for "nso" or "robot"
   matrix × inverse bind), not its world matrix: about 290 pieces (`CommissarHat` caps,
   `Look005Upgrade*`…) come from a skeleton with different bind orientations, and used to come
   out rotated by 90° in front of the face.
-- *Attach to a bone*: for example a weapon on `R_WEAPON`.
+- *Attach to a bone*: for example a weapon on `R_WEAPON` (to have it held properly, see
+  [Weapons and tools in hand](#weapons-in-hand)).
 
 <a id="camos"></a>
 
