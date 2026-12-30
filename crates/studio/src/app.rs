@@ -2,6 +2,7 @@
 
 mod asset_preview;
 mod decor_ui;
+pub mod export_job;
 mod export_ui;
 mod gunfire_ui;
 mod help_ui;
@@ -149,6 +150,9 @@ impl Config {
         std::fs::read_to_string(config_path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
     }
     fn save(&self) {
+        if export_job::is_worker() {
+            return; // les réglages appartiennent à l'application
+        }
         let p = config_path();
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -558,8 +562,8 @@ pub struct StudioApp {
     /// rien n'a pu changer depuis la dernière image : on réutilise le rendu 3D précédent
     /// (évite de redessiner la scène à chaque déplacement de la fenêtre)
     skip_3d: bool,
-    /// un export était en cours à la mise à jour précédente
-    was_exporting: bool,
+    /// processus d'export : qualité des exports au lieu de celle de la vue
+    rendering_export: bool,
     /// tailles (pixels) de la vue et du moniteur lors du dernier rendu 3D
     last_render_size: Option<((u32, u32), Option<(u32, u32)>)>,
     key_drag: Option<(i32, i32)>,
@@ -876,9 +880,27 @@ impl StudioApp {
         // agrandie une fois la fenêtre affichée, pour que Windows calcule la bonne taille
         cc.egui_ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(true));
         let rs = cc.wgpu_render_state.clone().expect("le moteur wgpu est requis");
+        let mut app = Self::build(rs, cc.egui_ctx.clone(), Config::load());
+
+        let mut visuals = egui::Visuals::dark();
+        visuals.selection.bg_fill = Color32::from_rgb(200, 120, 30);
+        cc.egui_ctx.set_visuals(visuals);
+
+        app.restore_project =
+            app.config.last_project.as_deref().map(|p| PathBuf::from(p.trim())).filter(|p| p.is_file());
+        // bibliothèque Documents/PlanetStudio/animations (un fichier illisible est ignoré)
+        app.fbx_clips = crate::fbx_library::list(&animations_dir()).into_iter().filter_map(|p| load_fbx_clip(p).ok()).collect();
+        if !app.game_path.is_empty() && app.game_error.is_none() {
+            app.open_game();
+        }
+        app.update_on_start(&cc.egui_ctx);
+        app
+    }
+
+    /// Application vide, sans fenêtre ni jeu ouvert (aussi pour le processus d'export).
+    fn build(rs: egui_wgpu::RenderState, ctx: egui::Context, config: Config) -> Self {
         let renderer = Renderer::new(&rs);
-        let loader = Loader::new(cc.egui_ctx.clone());
-        let config = Config::load();
+        let loader = Loader::new(ctx);
         crate::i18n::set(config.lang.unwrap_or_else(crate::i18n::Lang::from_system));
         let recent_path = config.recent_path.clone().unwrap_or_default();
         let game_path = config.game_path.clone().unwrap_or_default().trim().to_string();
@@ -886,20 +908,13 @@ impl StudioApp {
         let game_error = (!game_path.is_empty() && !game_ok).then(|| {
             trf!("Le dossier enregistré ne contient plus les fichiers du jeu :\n{game_path}", "The saved folder no longer contains the game files:\n{game_path}")
         });
-        let restore_project =
-            config.last_project.as_deref().map(|p| PathBuf::from(p.trim())).filter(|p| p.is_file());
-
-        let mut visuals = egui::Visuals::dark();
-        visuals.selection.bg_fill = Color32::from_rgb(200, 120, 30);
-        cc.egui_ctx.set_visuals(visuals);
-
-        let mut app = Self {
+        Self {
             rs,
             renderer,
             loader,
             config,
             game: None,
-            game_path: game_path.clone(),
+            game_path,
             recent_path,
             game_error,
             game_setup: false,
@@ -951,7 +966,7 @@ impl StudioApp {
             idle_prev: false,
             force_render: true,
             skip_3d: false,
-            was_exporting: false,
+            rendering_export: false,
             last_render_size: None,
             key_drag: None,
             sun_drag: None,
@@ -1005,7 +1020,7 @@ impl StudioApp {
             project_file: None,
             saved_json: None,
             opening: false,
-            restore_project,
+            restore_project: None,
             last_autosave: Instant::now(),
             dialog: None,
             export: ExportState::default(),
@@ -1044,19 +1059,13 @@ impl StudioApp {
             dance_loops: 1,
             clip_preview: true,
             preview: None,
-            // bibliothèque Documents/PlanetStudio/animations (un fichier illisible est ignoré)
-            fbx_clips: crate::fbx_library::list(&animations_dir()).into_iter().filter_map(|p| load_fbx_clip(p).ok()).collect(),
+            fbx_clips: Vec::new(),
             fbx_last_dir: None,
             decor: Default::default(),
             particles: Default::default(),
             post_fx: Default::default(),
             post_fx_open: false,
-        };
-        if game_ok {
-            app.open_game();
         }
-        app.update_on_start(&cc.egui_ctx);
-        app
     }
 
     fn open_game(&mut self) {
@@ -1559,9 +1568,9 @@ impl StudioApp {
         }
     }
 
-    /// Qualité en vigueur : celle des exports pendant un export, sinon celle de la vue.
+    /// Qualité en vigueur : celle des exports dans leur processus, sinon celle de la vue.
     fn active_quality(&self) -> RenderQuality {
-        if self.export.busy() {
+        if self.rendering_export {
             self.export_quality()
         } else {
             self.config.quality
@@ -2947,7 +2956,7 @@ impl StudioApp {
     /// Cadence de l'animation, dans la timeline.
     fn rate_ui(&mut self, ui: &mut egui::Ui) {
         let mut v = self.fps_drag.unwrap_or(self.fps);
-        let free = !self.export.busy() && !self.export.queue_running() && self.cam_rec.is_none();
+        let free = self.cam_rec.is_none();
         let r = ui
             .add_enabled(free, crate::calc::drag(&mut v).suffix(tr!(" ips", " fps")).range(1.0..=240.0).update_while_editing(false))
             .on_hover_text(tr!(
@@ -3104,8 +3113,7 @@ impl StudioApp {
             self.saved_json = self.project_json().ok();
         }
         let a = self.config.autosave;
-        // file d'attente en cours : la scène est celle d'un export, pas le projet de l'utilisateur
-        if !a.enabled || self.export.queue_running() {
+        if !a.enabled {
             return;
         }
         let every = std::time::Duration::from_secs(u64::from(a.minutes.max(1)) * 60);
@@ -3169,6 +3177,19 @@ impl StudioApp {
         if self.config.autosave.enabled && self.project_file.as_ref() != Some(&path) {
             self.autosave();
         }
+        self.load_project(pf);
+        self.config.last_project = Some(path.display().to_string());
+        self.config.save();
+        self.project_path = path.display().to_string();
+        self.project_file = Some(path.clone());
+        self.saved_json = None;
+        self.opening = true;
+        self.last_autosave = Instant::now();
+        self.status = trf!("Projet ouvert : {}", "Project opened: {}", path.display());
+    }
+
+    /// Remplace la scène par celle d'un projet (ses modèles et son décor se chargent ensuite).
+    fn load_project(&mut self, pf: ProjectFile) {
         for a in &self.scene.actors {
             self.renderer.forget_actor(a.id);
         }
@@ -3215,14 +3236,6 @@ impl StudioApp {
             let asset = af.asset.clone();
             self.request_model(&asset, PendingAdd { attach: None, file: Some(af), select: false, children: Vec::new(), ..Default::default() });
         }
-        self.config.last_project = Some(path.display().to_string());
-        self.config.save();
-        self.project_path = path.display().to_string();
-        self.project_file = Some(path.clone());
-        self.saved_json = None;
-        self.opening = true;
-        self.last_autosave = Instant::now();
-        self.status = trf!("Projet ouvert : {}", "Project opened: {}", path.display());
     }
 
     // -------------------------------------------------------------- vue
@@ -6596,9 +6609,8 @@ impl StudioApp {
     }
 
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        // file d'attente en cours : le projet affiché est celui de l'export, on n'y touche pas ;
         // fenêtre de mise à jour : elle s'ouvre toute seule, une touche ne doit rien changer derrière
-        if ctx.wants_keyboard_input() || self.help.capturing() || self.export.queue_running() || self.update_window_open() {
+        if ctx.wants_keyboard_input() || self.help.capturing() || self.update_window_open() {
             return;
         }
         // clic droit tenu = mode vol : les lettres servent au déplacement, pas aux raccourcis
@@ -6999,8 +7011,6 @@ pub(crate) fn write_png(path: &std::path::Path, w: u32, h: u32, rgba: &[u8]) -> 
 impl eframe::App for StudioApp {
     /// Fermeture de la fenêtre : enregistre le projet s'il a changé.
     fn on_exit(&mut self) {
-        // file d'attente en cours : remettre le projet de l'utilisateur avant de l'enregistrer
-        self.queue_abort();
         if self.config.autosave.enabled {
             self.autosave();
         }
@@ -7060,10 +7070,6 @@ impl eframe::App for StudioApp {
         let idle = ctx.input(|i| {
             i.events.is_empty() && i.pointer.delta() == egui::Vec2::ZERO && i.raw_scroll_delta == egui::Vec2::ZERO
         });
-        // Un export passe la vue à sa qualité : elle est redessinée à son début et à sa fin. Entre les
-        // deux, la timeline ne bouge pas et la vue non plus : la carte graphique reste à l'export.
-        let exporting = self.export.busy();
-        self.force_render |= std::mem::replace(&mut self.was_exporting, exporting) != exporting;
         self.skip_3d = idle
             && self.idle_prev
             && !self.force_render
@@ -7505,6 +7511,7 @@ impl eframe::App for StudioApp {
                 if self.loader.is_busy() {
                     ui.add(egui::Spinner::new().size(12.0));
                 }
+                self.export_status_ui(ui);
                 ui.label(&self.status);
             });
         });
@@ -7531,7 +7538,8 @@ impl eframe::App for StudioApp {
         self.help_window(ctx);
         self.game_setup_ui(ctx);
         self.update_window(ctx);
-        self.export_step(ctx);
+        self.export_tick(ctx);
+        self.export_close_modal(ctx);
         // après toutes les listes : l'asset survolé à cette image est connu
         self.update_asset_preview(ctx);
 

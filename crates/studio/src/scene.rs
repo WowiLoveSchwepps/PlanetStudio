@@ -711,18 +711,6 @@ impl Scene {
         self.timeline = s.timeline.clone();
     }
 
-    /// Remet exactement l'état mémorisé, acteurs entiers compris (visibilité, camouflage...) :
-    /// pour rendre un export de la file d'attente tel qu'il était à son ajout.
-    pub fn replace(&mut self, s: &Snapshot) {
-        self.actors = s.actors.clone();
-        self.camera = s.camera.clone();
-        self.sun = s.sun.clone();
-        self.ambiance = s.ambiance.clone();
-        self.impacts = s.impacts.clone();
-        self.gunfire = s.gunfire.clone();
-        self.timeline = s.timeline.clone();
-        self.next_id = self.next_id.max(self.actors.iter().map(|a| a.id + 1).max().unwrap_or(1));
-    }
 }
 
 #[derive(Clone)]

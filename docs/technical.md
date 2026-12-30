@@ -174,6 +174,10 @@ crates/studio       the editor (eframe/egui + wgpu)
   export.rs         export writing thread: 1- or 2-pass MP4, animated GIF, images and sequences
   app/gunfire_ui.rs shots: aiming, menu, inspector, timeline keys
   app/export_ui.rs  Export window: Video / Image tabs, preview, transport, in and out markers
+  app/export_job.rs video export in a second windowless process (`--export-job`): the app sends the
+                    project, scenery and settings as one JSON line on stdin, then `stop` if needed;
+                    progress comes back on stdout as `@export {json}` lines. A second `stop`, or a closed
+                    stdin, also abandons a 2-pass encode
   quality.rs        graphics quality: settings, presets, applying them to rendering
   post.rs           post-processing: ambient occlusion, bloom, final composite
   app.rs            interface, gizmos, timeline

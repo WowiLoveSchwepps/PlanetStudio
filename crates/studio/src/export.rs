@@ -10,8 +10,8 @@ use anyhow::{anyhow, bail, Context as _, Result};
 use serde::{Deserialize, Serialize};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TrySendError};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 
@@ -173,6 +173,8 @@ pub struct Progress {
     pub stage: AtomicUsize,
     /// à dire à l'utilisateur, l'export réussi (son à côté de la vidéo)
     pub note: Mutex<Option<String>>,
+    /// abandonne les 2 passes : leurs fichiers temporaires sont effacés, la vidéo n'est pas écrite
+    pub cancel: AtomicBool,
 }
 
 /// Le HEVC n'a pas d'encodeur intégré.
@@ -206,20 +208,15 @@ impl Exporter {
         Ok(Self { tx: Some(tx), handle: Some(handle), progress })
     }
 
-    /// Envoie une image RGBA. Renvoie l'image si la file est pleine (à réessayer plus tard).
-    pub fn try_push(&self, rgba: Vec<u8>) -> Result<Option<Vec<u8>>> {
-        let tx = self.tx.as_ref().ok_or_else(|| anyhow!(tr!("export fermé", "export closed")))?;
-        match tx.try_send(rgba) {
-            Ok(()) => Ok(None),
-            Err(TrySendError::Full(img)) => Ok(Some(img)),
-            Err(TrySendError::Disconnected(_)) => bail!(tr!("l'export s'est arrêté", "the export stopped")),
-        }
-    }
-
     /// Envoie une image en attendant une place dans la file.
     pub fn push_blocking(&self, rgba: Vec<u8>) -> Result<()> {
         let tx = self.tx.as_ref().ok_or_else(|| anyhow!(tr!("export fermé", "export closed")))?;
         tx.send(rgba).map_err(|_| anyhow!(tr!("l'export s'est arrêté", "the export stopped")))
+    }
+
+    /// Abandonne les 2 passes en cours (sans effet sur un encodage en une passe, vite terminé).
+    pub fn cancel(&self) {
+        self.progress.cancel.store(true, Ordering::Relaxed);
     }
 
     /// Ferme l'entrée : le fil termine puis écrit le fichier.
@@ -303,9 +300,13 @@ fn run(job: Job, track: Option<Soundtrack>, rx: Receiver<Vec<u8>>, progress: &Pr
                 }
                 let _logs = Remove(ffmpeg::pass_log_files(&log));
                 begin(progress, 2);
-                encode(ffmpeg::Pass::First(&log), &mut *staged.frames()?)?;
+                encode(ffmpeg::Pass::First(&log), &mut *staged.frames(progress)?)?;
                 begin(progress, 3);
-                encode(ffmpeg::Pass::Second(&log), &mut *staged.frames()?)?;
+                let second = encode(ffmpeg::Pass::Second(&log), &mut *staged.frames(progress)?);
+                if second.is_err() && progress.cancel.load(Ordering::Relaxed) {
+                    let _ = std::fs::remove_file(&film);
+                }
+                second?;
             } else {
                 let (w, h) = (p.width, p.height);
                 let mut next = || -> Result<Option<Yuv>> { Ok(rx.recv().ok().map(|rgba| video::rgba_to_yuv(&rgba, w, h))) };
@@ -375,23 +376,23 @@ fn two_pass(path: &Path, p: &VideoParams, rx: Receiver<Vec<u8>>, progress: &Prog
         Codec::Hevc => bail!(needs_ffmpeg()),
         Codec::Av1 => {
             begin(progress, 2);
-            let (_, data) = video::encode_av1(p, Av1Pass::First, &mut *staged.frames()?, &progress.done)?;
+            let (_, data) = video::encode_av1(p, Av1Pass::First, &mut *staged.frames(progress)?, &progress.done)?;
             let data = data.context("première passe AV1")?;
             begin(progress, 3);
-            Ok(video::encode_av1(p, Av1Pass::Second(&data.summary, &data.frames), &mut *staged.frames()?, &progress.done)?.0)
+            Ok(video::encode_av1(p, Av1Pass::Second(&data.summary, &data.frames), &mut *staged.frames(progress)?, &progress.done)?.0)
         }
         Codec::H264 => {
             // 1re passe : quantificateur fixe, pour mesurer la complexité de chaque passage
             begin(progress, 2);
             let first =
-                video::encode_h264(p, H264Rate::ConstantQp(26), video::Speed::Fast, &[], &mut *staged.frames()?, &progress.done)?;
+                video::encode_h264(p, H264Rate::ConstantQp(26), video::Speed::Fast, &[], &mut *staged.frames(progress)?, &progress.done)?;
             let sizes: Vec<usize> = first.samples.iter().map(|s| s.0.len()).collect();
             let schedule = video::two_pass_schedule(&sizes, p.rate.fps(), p.target_bps, p.max_bps);
             // 2e passe : débit réparti seconde par seconde selon la complexité mesurée
             begin(progress, 3);
             let start = schedule.first().map(|s| s.1).unwrap_or(p.target_bps);
             let rate = H264Rate::Bitrate { target: start, max: p.max_bps, qp: (0, 51) };
-            video::encode_h264(p, rate, p.speed, &schedule, &mut *staged.frames()?, &progress.done)
+            video::encode_h264(p, rate, p.speed, &schedule, &mut *staged.frames(progress)?, &progress.done)
         }
     }
 }
@@ -438,11 +439,14 @@ impl Staged {
     }
 
     /// Relit les images depuis le début.
-    fn frames(&self) -> Result<Box<dyn FnMut() -> Result<Option<Yuv>> + '_>> {
+    fn frames<'a>(&'a self, progress: &'a Progress) -> Result<Box<dyn FnMut() -> Result<Option<Yuv>> + 'a>> {
         let (w, h) = (self.w, self.h);
         let frame_len = Yuv::byte_len(w, h);
         let mut r = BufReader::with_capacity(1 << 22, std::fs::File::open(&self.tmp)?);
         Ok(Box::new(move || {
+            if progress.cancel.load(Ordering::Relaxed) {
+                bail!(tr!("export abandonné", "export abandoned"));
+            }
             let mut buf = vec![0u8; frame_len];
             match r.read_exact(&mut buf) {
                 Ok(()) => Ok(Some(Yuv::from_bytes(&buf, w, h))),
@@ -540,6 +544,34 @@ mod tests {
         let d = std::env::temp_dir().join("planet_studio_export_tests");
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// Un export en 2 passes abandonné ne laisse ni vidéo ni fichier temporaire.
+    #[test]
+    fn cancelled_two_pass_leaves_nothing() {
+        let (w, h) = (320, 180);
+        let params = VideoParams {
+            codec: Codec::H264,
+            width: w,
+            height: h,
+            rate: FrameRate::new(30, 1),
+            mode: RateMode::Vbr2,
+            target_bps: 800_000,
+            max_bps: 1_200_000,
+            crf: 23,
+            speed: Speed::Fast,
+        };
+        let path = out_dir().join("abandon.mp4");
+        let _ = std::fs::remove_file(&path);
+        let mut e = Exporter::start(Job::Video { path: path.clone(), params }, None).unwrap();
+        for f in frames(w, h, 8) {
+            e.push_blocking(f).unwrap();
+        }
+        e.cancel();
+        e.close_input();
+        assert!(e.finish().is_err());
+        assert!(!path.exists());
+        assert!(!path.with_extension("2passes.tmp").exists());
     }
 
     #[test]

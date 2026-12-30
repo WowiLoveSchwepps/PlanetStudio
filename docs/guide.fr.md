@@ -491,6 +491,17 @@ fin), résumé du fichier et bouton d'export en bas. Les réglages sont gardés 
 - **Onglet Image** : l'image courante, en PNG, JPEG (qualité réglable), TIFF, WebP, BMP ou TGA ;
   nom du fichier, numérotation automatique pour ne pas écraser, taille en multiple du format de
   prise (×2 par défaut), post-traitement et qualité du rendu dans la fenêtre.
+- **Travailler pendant un export** : une vidéo s'exporte en arrière-plan, dans un second PlanetStudio
+  sans fenêtre. Il garde le projet, le décor et les réglages tels qu'ils étaient au clic sur
+  Exporter : tu peux continuer à modifier, ou ouvrir un autre projet, sans changer la vidéo. La barre
+  d'état affiche l'avancement ; un clic dessus ouvre la fenêtre, où l'export peut être arrêté. La vue
+  est moins fluide pendant ce temps, et l'export demande de la mémoire graphique pour une seconde
+  copie de la scène. Fermer PlanetStudio pendant un export demande confirmation. Un export
+  arrêté garde les images déjà rendues ; en VBR 2 passes, elles passent encore par les deux passes, sauf si
+  tu cliques sur « Abandonner » (la vidéo n'est alors pas écrite, comme à la fermeture de PlanetStudio).
+- **File d'attente** : le bouton « File d'attente » met une vidéo de côté, « Exporter à la suite » la lance dès
+  que celle en cours est finie. La file peut mélanger projets et cartes ; les exports passent un par
+  un. Elle n'est pas gardée quand PlanetStudio se ferme.
 - **Son** des tirs et des pas (section Options, coché par défaut) : piste AAC stéréo à 192 kbit/s dans les MP4,
   encodée par Windows (ou par ffmpeg s'il encode la vidéo) ; fichier `.wav` à côté d'une séquence
   d'images. Un GIF n'a pas de son, et une plage sans rien à entendre donne une vidéo sans piste son. Si
