@@ -390,10 +390,23 @@ three-step window to create a ready-made camera move around a character.
    the one that gives the framing with that field of view; or set in meters), height (low angle,
    eye level, high angle, top view), side or starting side (from the list, or in degrees next to
    it: 0° in front, 90° on the character's left, 180° behind, -90° on its right; beyond 180° the
-   angle carries on from the other side), direction, duration, smooth or constant speed
-   (a 360° orbit at constant speed loops without a jolt), following the character if it moves,
+   angle carries on from the other side), direction, duration, speed (eased,
+   constant, in bursts, or drawn with the mouse: see below), following the character if it moves,
    erasing the old camera keys (otherwise the move is inserted at the start frame, with a hard
    cut before and after), start frame (the playhead's frame when the window opens, editable).
+
+**Speed curve**: the graph under "Speed" shows the camera's speed (height) over time (left to right),
+with the playhead in red. Drag a point to move it, click elsewhere to add one, right-click to remove
+it; the speed then becomes "custom". Only the shape matters: the duration and the path stay the same,
+the camera goes faster where the curve is high, slower where it is low, and stops where it touches
+the bottom. At constant speed a 360° orbit loops without a jolt; so does a curve that starts and ends
+at the same height, above zero.
+
+**Keeping and sharing a curve**: "💾 My curves" saves the one in the graph under a name and lists the
+ones already saved. "📤 Share" shows its `.pscurve` file in Explorer, ready to send; the other person
+opens it with "📥 Import…", or by dropping it on the PlanetStudio window. Curves are kept in
+`Documents/PlanetStudio/curves`, one file each; an imported curve with the same name as another one
+gets a number and does not replace it.
 
 **Live preview**: while the window is open, the shot camera (Shot view, monitor and aiming
 pyramid in the work view) shows the shot computed with the current settings; changing a setting
@@ -403,8 +416,8 @@ camera. Driving or editing the shot camera by hand pauses the preview until the 
 change.
 
 A summary says what will happen; **OK** writes exactly the preview's path onto the shot camera
-(one key every 10° at most, so the spline stays on the circle) and switches to Shot view: press
-Space to watch the move. The keys stay editable; Ctrl+Z undoes. "🗑 Erase all camera keys", at
+(keys close enough for the spline to stay on the circle and follow the speed curve) and switches to
+Shot view: press Space to watch the move. The keys stay editable; Ctrl+Z undoes. "🗑 Erase all camera keys", at
 the bottom of the window, makes the shot camera still.
 
 <a id="photo"></a>

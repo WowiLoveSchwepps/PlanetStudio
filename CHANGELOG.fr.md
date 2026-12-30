@@ -15,6 +15,8 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 - Export : la file d'attente peut mélanger projets et cartes, et accepte de nouvelles vidéos pendant un export
 - Export : l'avancement s'affiche aussi sur l'icône de l'application, dans la barre des tâches de Windows, même fenêtre réduite ; une fois les exports finis, il passe au rouge si l'un d'eux a échoué en ton absence
 - Caméra prédéfinie : le côté se règle aussi en degrés, à côté de la liste (face, dos, profil…)
+- Caméra prédéfinie : dessine la vitesse de la caméra au fil du temps sur un graphique, point par point, ou choisis la nouvelle vitesse « par élans »
+- Caméra prédéfinie : enregistre tes courbes de vitesse sous un nom et partage-les par fichier ; ouvre celle qu'on t'envoie avec « Importer » ou en la glissant sur la fenêtre
 - Impacts : le clic droit sur une surface affiche sa matière (métal, roche, terre, neige…) et propose les impacts que le jeu y laisse, dans toutes les tailles
 - Impacts : « Encore » s'adapte à la surface : un trou de balle dans le métal devient un trou dans la roche sur un rocher, de la taille la plus proche
 

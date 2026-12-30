@@ -408,10 +408,24 @@ trois étapes pour créer un mouvement de caméra tout prêt autour d'un personn
    (contre-plongée, à hauteur, plongée, vue du dessus), côté ou côté de départ (dans la liste, ou
    en degrés juste à côté : 0° de face, 90° à la gauche du personnage, 180° de dos, -90° à sa
    droite ; au-delà de 180°, l'angle continue de l'autre côté), sens, durée, vitesse
-   douce ou constante (un tour à 360° à vitesse constante boucle sans à-coup), suivi du
+   (douce, constante, par élans, ou dessinée à la souris : voir plus bas), suivi du
    personnage s'il bouge, effacement des anciennes clés de caméra (sinon le mouvement est
    inséré à l'image de début, avec une coupe franche avant et après), image de début (celle de
    la tête de lecture à l'ouverture, modifiable).
+
+**Courbe de vitesse** : le graphique sous « Vitesse » montre la vitesse de la caméra (en hauteur) au
+fil du temps (de gauche à droite), avec la tête de lecture en rouge. Glissez un point pour le
+déplacer, cliquez à côté pour en ajouter un, clic droit pour l'enlever ; la vitesse devient alors
+« perso ». Seule la forme compte : la durée et le trajet ne changent pas, la caméra va plus vite là
+où la courbe est haute, plus lentement là où elle est basse, et s'arrête là où elle touche le bas.
+À vitesse constante, un tour à 360° boucle sans à-coup ; une courbe qui commence et finit à la même
+hauteur, au-dessus de zéro, aussi.
+
+**Garder et partager une courbe** : « 💾 Mes courbes » enregistre celle du graphique sous un nom et
+liste celles déjà enregistrées. « 📤 Partager » montre son fichier `.pscurve` dans l'Explorateur, prêt
+à envoyer ; l'autre personne l'ouvre avec « 📥 Importer… », ou en le glissant sur la fenêtre de
+PlanetStudio. Les courbes sont dans `Documents/PlanetStudio/curves`, un fichier par courbe ; une
+courbe importée qui porte le nom d'une autre prend un numéro, sans la remplacer.
 
 **Aperçu en direct** : tant que la fenêtre est ouverte, la caméra de prise (vue Prise, moniteur
 et pyramide de visée de la vue de travail) montre le plan calculé avec les réglages du moment ;
@@ -421,7 +435,8 @@ utilisent toujours la vraie caméra. Piloter ou modifier la caméra de prise à 
 l'aperçu en pause jusqu'au prochain changement de réglage.
 
 Un résumé dit ce qui va se passer ; **OK** écrit sur la caméra de prise exactement la piste de
-l'aperçu (une clé tous les 10° au plus, la spline reste sur le cercle) et passe en vue
+l'aperçu (des clés assez serrées pour que la spline reste sur le cercle et suive la courbe de
+vitesse) et passe en vue
 Prise : Espace pour voir le mouvement. Les clés restent modifiables ; Ctrl+Z annule.
 « 🗑 Effacer toutes les clés de caméra », en bas de la fenêtre, rend la caméra de prise fixe.
 
