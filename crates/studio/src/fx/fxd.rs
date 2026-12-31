@@ -586,6 +586,8 @@ fn system(d: &[u8], r: usize, m: Mat4, tint: [f32; 3], range: f32, burst: Option
     // en continu
     let mut rate = start(d, r + 0x20, 0.0).max(0.0);
     let once = fin(f32a(d, r + 0x84), 0.0, 4000.0);
+    // (vrai débit : l'émetteur ne s'arrête pas de lui-même)
+    let steady = rate > 0.0 && burst.is_none();
     if rate <= 0.0 && once >= 1.0 {
         rate = once / life;
     }
@@ -689,6 +691,7 @@ fn system(d: &[u8], r: usize, m: Mat4, tint: [f32; 3], range: f32, burst: Option
         u.vel2 = [(s.speed.0 + s.speed.1).max(0.0), 0.0, drag, 1.0];
         u.fx2 = [s.cone.0, s.cone.1, 0.0, 1.0];
         u.fx3 = fx3;
+        u.once[1] = if steady { 2.0 } else { 0.0 };
         // accélération dans le repère de l'effet, ramenée dans celui du générateur
         let inv3 = m3.inverse();
         let a = inv3 * f.acc;

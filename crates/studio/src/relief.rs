@@ -537,7 +537,7 @@ impl Footing {
     }
 
     /// Hauteur du terrain seul (y du studio).
-    fn terrain_y(&self, x: f32, z: f32) -> Option<f32> {
+    pub fn terrain_y(&self, x: f32, z: f32) -> Option<f32> {
         self.relief.height(x, z).map(|h| h - self.ground)
     }
 

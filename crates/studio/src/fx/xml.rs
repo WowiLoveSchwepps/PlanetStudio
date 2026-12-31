@@ -17,7 +17,8 @@
 //! vitesse à l'écran : longueur × max(1, 2 · Δt · `Elasticity` · vitesse / taille). Les faisceaux
 //! (`BeamEmitter`, shader `beamParticle`) sont des rubans de `Segments` morceaux qui suivent le
 //! chemin de la particule depuis sa naissance (`Length` : part de la vie), avec `MaskTexture`,
-//! `Scroll`, `Tiling` et `HideFlatness`.
+//! `Scroll`, `Tiling` et `HideFlatness` ; ils brillent d'eux-mêmes, ou reçoivent le soleil et le
+//! ciel quand leur `LitMode` vaut 1 (fumée des explosions, traînées des avions).
 //!
 //! Comme les shaders du jeu (désassemblés) : sprites et traînées s'effacent contre le décor sur
 //! demi-taille × `Softness` (1 par défaut) ; `DepthBias` avance le sprite vers la caméra de
@@ -164,8 +165,10 @@ pub struct EmitterU {
     pub trail: [f32; 4],
     /// effet joué une seule fois (tir) : x part de la vie sur laquelle naissent les particules
     /// (`TimeDistribution`), y 1 si l'émetteur émet sans arrêt pendant la durée de l'effet
-    /// (`Continuous`), z durée de l'effet (`EndTime`, s ; 0 : tant qu'on le joue), w 1 si ses
-    /// particules restent où elles sont nées (`ParticleCoordinates="World"`)
+    /// (`Continuous` ; 2 : débit d'un `.fxd`, seulement si l'effet reste sur place plus longtemps
+    /// que ne vit une particule, sinon toutes d'un coup), z durée de l'effet (`EndTime`, s ; 0 :
+    /// tant qu'on le joue), w 1 si ses particules restent où elles sont nées
+    /// (`ParticleCoordinates="World"`)
     pub once: [f32; 4],
 }
 
@@ -261,8 +264,12 @@ fn emitter(em: Node, inst: Node) -> Option<Emitter> {
     let bump_tex = param("BumpTexture").and_then(|p| p.attribute("File")).map(str::to_string);
     let pv = |name: &str, d: f32| param(name).map_or(d, |p| f(p, "Value", d));
     let frames = pv("FrameCount", 1.0).max(1.0);
-    // traînées et faisceaux : shaders non éclairés
-    let lit = if kind == 0 { pv("LitMode", 1.0) } else { 0.0 };
+    // traînées : shader non éclairé ; faisceaux : l'un ou l'autre des deux shaders du jeu
+    let lit = match kind {
+        0 => pv("LitMode", 1.0),
+        1 => 0.0,
+        _ => pv("LitMode", 0.0),
+    };
     // la `BumpTexture` porte forme et lumière (`_cbt`) pour les particules non éclairées
     // (`Tech_Strip.dds` a la même disposition sans le suffixe : toute `BumpTexture` d'une particule
     // non éclairée qui n'est pas une carte de normales `_n`)

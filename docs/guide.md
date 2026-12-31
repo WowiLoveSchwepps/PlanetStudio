@@ -9,7 +9,7 @@ start with the [README](../README.md).
 
 - Assets and characters: [Asset browser](#asset-browser) · [Base objects](#base-objects) · [Create a soldier](#creating-a-soldier) · [Weapons and tools in hand](#weapons-in-hand) · [Links between actors](#links-between-actors) · [Camos](#camos) · [Decals](#decals)
 - Posing and animation: [Posing](#posing) · [Moving a character with the mouse](#moving-a-character) · [Pose copy-paste](#pose-copy-paste) · [Rotatable ground grid](#ground-grid) · [Ground and automatic walk](#ground-and-walk) · [Keyframe timeline](#timeline) · [Game animations](#game-animations) · [Animation blending](#animation-blending) · [FBX animations (Mixamo)](#fbx-animations) · [Group dances](#group-dances)
-- Combat and sound: [Shots](#shots) · [Impacts](#impacts) · [Footsteps](#footsteps)
+- Combat and sound: [Shots](#shots) · [Grenades](#grenades) · [Impacts](#impacts) · [Footsteps](#footsteps)
 - Cameras and image: [Two cameras](#two-cameras) · [Preset camera](#preset-camera) · [Photo](#photo) · [Post-processing](#post-processing) · [Export window](#export-window)
 - Rendering and light: [Game materials](#game-materials) · [Graphics quality](#graphics-quality) · [Sun](#sun) · [Shadows](#shadows) · [Ambiances](#ambiances)
 - Maps and projects: [Map scenery](#map-scenery) · [Undo / redo](#undo-redo)
@@ -339,6 +339,32 @@ recoil and the impact on what is hit (scenery, ground or another character).
   game gives to that material (metal, dirt, rock, snow, ice, wood, glass, flesh); VS weapons have
   their own. Rockets and grenades explode, with debris and echo, and switch to their distant
   version between 175 and 250 m. For a shotgun, one pellet in three is heard.
+
+<a id="grenades"></a>
+
+## Grenades
+
+**Grenades**: select a soldier, then right-click where the grenade should land: "💣 Throw a grenade
+here", or "💣 Turn and throw here" to face it first. "💣 Throw", in the inspector, throws it straight
+ahead. One key, on the same track as the shots, gives everything else, always the same at a given
+frame: the gesture, the lobbed flight, the bounces, the explosion, the scorch mark and the sounds.
+- **The gesture** is the game's. It plays over any pose, even while walking: the right hand takes the
+  grenade from the belt and lets go half a second after the key, while the left one keeps the weapon.
+  Uncheck "Throwing gesture" to animate the arm yourself: the grenade then leaves the hand on the
+  key's frame.
+- **The grenade**: the frag of the soldier's faction, unless you choose another one in the list (smoke,
+  healing, repair, revive, EMP, flash, concussion, anti-vehicle, incendiary, sticky, throwing
+  knives…). If the soldier already has one [in hand](#weapons-in-hand), that is the one thrown, and it
+  comes back for the next throw.
+- **The flight** lands on the point you clicked, then bounces off the ground, walls, crates, vehicles and
+  other characters. A moving vehicle carries away the grenade that stopped on it. The working view shows it as a dashed line, with a circle per bounce and a sphere where
+  the grenade goes off. "Loft" sets how high it is lobbed, "Bounce" the momentum given back by hard ground
+  (snow, sand and grass give back less).
+- **"Goes off"** chooses what triggers it: the end of the fuse, the first contact or coming to rest. Each
+  grenade comes with the game's setting and fuse; a cloud or a healing field also has its duration.
+  The timeline grows when needed, so that the whole effect is seen.
+- All of it can be undone, is saved with the project and appears in photos and videos. A MAX has no
+  free hand: it throws nothing.
 
 <a id="impacts"></a>
 
@@ -914,6 +940,9 @@ The 🚁 menu at the top of the view sets speed, mouse sensitivity, inertia and 
   would not be visible. Beyond the loading radius (1 km at most), the ground material is unknown: it is
   the map's usual one. "Turn and shoot here" only turns the
   body around the vertical: for a target high up or at the soldier's feet, adjust the pose.
+- Grenades: the gesture, effects, sounds, fuse and highest throwing speed are the game's; the bounces are
+  studio values. The effect is deduced from the model's name. Water does not stop a grenade, and the
+  explosion neither pushes nor hurts anyone.
 - Camos only apply to character materials that have a camo slot and a relief map; vehicles are not
   covered. A camo or decal change does not go through Undo / redo. The decal cannot be moved (no
   position, scale or rotation setting).

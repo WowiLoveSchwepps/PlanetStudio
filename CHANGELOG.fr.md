@@ -19,6 +19,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 - Caméra prédéfinie : dessine la vitesse de la caméra au fil du temps sur un graphique, point par point, ou choisis la nouvelle vitesse « par élans »
 - Caméra prédéfinie : enregistre tes courbes de vitesse sous un nom et partage-les par fichier ; ouvre celle qu'on t'envoie avec « Importer » ou en la glissant sur la fenêtre
 - Personnages : clic droit sur un personnage pour lui mettre en main une arme ou un outil du jeu, en joue ou baissé : fusils, lance-roquettes, couteaux, grenades, outils de médecin, d'ingénieur et de reconnaissance, bras de MAX…
+- Grenades : clic droit là où un soldat doit lancer une grenade ; le geste, le vol, les rebonds, l'explosion, la brûlure au sol et les bruits découlent d'une seule clé de la timeline (à fragmentation, fumigène, de soin, IEM, flash, collante, couteaux de lancer…)
 - Impacts : le clic droit sur une surface affiche sa matière (métal, roche, terre, neige…) et propose les impacts que le jeu y laisse, dans toutes les tailles
 - Impacts : « Encore » s'adapte à la surface : un trou de balle dans le métal devient un trou dans la roche sur un rocher, de la taille la plus proche
 
@@ -28,6 +29,8 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 - Export : les chenilles des chars tournent maintenant dans les vidéos exportées
 - Tirs : une balle qui touche le décor laisse l'impact, l'effet et le bruit de ce qu'elle touche (roche, bois, verre, chaque type de sol), et plus toujours ceux du métal ou du sol habituel de la carte
 - Tirs : certains habillages d'armes qui ne pouvaient pas tirer tirent maintenant (NS-11A et Decimator « Heatwave », Decimator « Jackpot », PS1-AV Suppressor…)
+- Tirs : un personnage qui marche tout seul a maintenant du recul quand il tire
+- Tirs : les traînées de fumée des explosions sont éclairées par le soleil comme dans le jeu, au lieu de briller en blanc
 - Pas : chaque pas a le bruit de ce qui est sous le pied (métal, grille, roche, bois, chaque type de sol), et plus celui du métal sur tous les objets et du sol habituel de la carte partout ailleurs
 - Biolabs : la case « Biolab enneigé » ne s'affiche que pour un clic droit sur le Biolab lui-même, plus sur le terrain autour
 - Menu du clic droit : il ne se referme plus aussitôt après un clic rapide dans un décor lourd

@@ -88,6 +88,9 @@ Some option values are French words, as written below (`apercu`, `equilibre`, `c
 - Shots: `--fire 0,1.4,30,5` makes the first weapon of the scene fire 5 shots at the studio point
   (x, y, z) from frame 0; a fifth value replaces the material found there (`METAL`…). The instant shown is that
   of `--bake-frame` or `--time`, and `--video` renders the whole burst.
+- Grenades: `--throw 0,0,14` makes the first soldier throw a grenade at frame 0, toward the surface
+  straight below the point; `--throw 0,0,14,Weapon_NC_HandGrenade001.adr,45` chooses the
+  grenade and the loft angle.
 - Footsteps: `--steps auto` adds them to `--video` (or `--steps SNOW` to force a ground).
 - Without an asset, only the scenery is rendered. `--eye x,y,z`, `--target x,y,z`, `--fov 40` and
   `--size 1280x720` set the camera and the image size.
@@ -151,6 +154,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   decal.rs          decals: catalog, per-actor settings
   impacts.rs        impacts on the scenery (ProjDecal): catalog, random draw, shader data
   gunfire.rs        shots: weapons, the game's effects and fire rates, trajectories, recoil
+  grenade.rs        grenade throws: kinds, gesture, flight and bounces computed in one go
+  hits.rs           first triangle of an actor in the way of a bullet or a grenade
   sound.rs          sounds: the game's events, distance and direction, mixing
   footsteps.rs      footsteps: foot contacts, pace, ground material
   player.rs         sound playback in the view, in step with the timeline
@@ -175,6 +180,7 @@ crates/studio       the editor (eframe/egui + wgpu)
   video.rs          MP4 export: H.264 (OpenH264) and AV1 (rav1e) encoding, bitrate, ISO BMFF muxing
   export.rs         export writing thread: 1- or 2-pass MP4, animated GIF, images and sequences
   app/gunfire_ui.rs shots: aiming, menu, inspector, timeline keys
+  app/throw_ui.rs   grenades: menu, inspector, flight path in the work view
   app/export_ui.rs  Export window: Video / Image tabs, preview, transport, in and out markers
   app/export_job.rs video export in a second windowless process (`--export-job`): the app sends the
                     project, scenery and settings as one JSON line on stdin, then `stop` if needed;

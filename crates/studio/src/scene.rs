@@ -353,8 +353,10 @@ pub struct Scene {
     pub impacts: Vec<crate::impacts::Impact>,
     /// tirs des armes (voir [`crate::gunfire`])
     pub gunfire: Vec<crate::gunfire::Burst>,
-    /// animations de recul, jouées au moment des coups (aucune : pas de recul)
+    /// animations de recul et de lancer, jouées au moment des coups (aucune : pas de geste)
     pub kicks: Option<crate::gunfire::Kicks>,
+    /// trajectoires des grenades lancées, recalculées quand il le faut
+    pub flights: crate::grenade::Flights,
     /// cadence des clés et plage de la timeline, copiées de l'application : annuler un
     /// changement de cadence rend les clés d'avant, il faut donc aussi rendre celle-ci
     pub timeline: Timeline,
@@ -402,6 +404,7 @@ impl Default for Scene {
             impacts: Vec::new(),
             gunfire: Vec::new(),
             kicks: None,
+            flights: Default::default(),
             timeline: Timeline::default(),
             shown: f32::NAN,
         }
@@ -454,6 +457,35 @@ impl Scene {
             .filter(|a| crate::loadout::is_weapon_file(&a.asset))
             .map(|a| a.id)
             .collect()
+    }
+
+    /// Grenade qu'un personnage a en main droite.
+    pub fn held_grenade(&self, who: u64) -> Option<u64> {
+        self.held(who, Some("R_WEAPON")).into_iter().find(|&id| self.actor(id).is_some_and(|a| crate::loadout::is_grenade(&a.asset)))
+    }
+
+    /// Modèle que lance `b` : la grenade que le soldat a en main, sinon celle du lancer.
+    pub fn grenade_thrown(&self, b: &crate::gunfire::Burst) -> Option<String> {
+        let own = &b.throw.as_ref()?.grenade;
+        Some(self.held_grenade(b.weapon).and_then(|id| self.actor(id)).map_or(own, |a| &a.asset).clone())
+    }
+
+    /// Cette grenade a-t-elle quitté la main qui la tient ? Elle y revient pour le lancer suivant.
+    fn thrown_away(&self, a: &Actor, frame: f32) -> bool {
+        if !self.gunfire.iter().any(|b| b.throw.is_some()) || !crate::loadout::is_grenade(&a.asset) {
+            return false;
+        }
+        let Some(who) = self.holder(a.id).filter(|w| self.held_grenade(*w) == Some(a.id)) else { return false };
+        let begun = || self.gunfire.iter().filter(|b| b.throw.is_some() && b.weapon == who && b.frame as f32 <= frame);
+        let Some(last) = begun().max_by_key(|b| b.frame) else { return false };
+        let taken = last.recoil > 0.0 && (frame - last.frame as f32) / self.fps() >= crate::grenade::GRAB;
+        // (celle du premier lancer était déjà dans la main)
+        last.leaves(self.fps()) <= frame || (!taken && begun().any(|b| b.frame < last.frame))
+    }
+
+    /// Images par seconde de la timeline.
+    fn fps(&self) -> f32 {
+        if self.timeline.fps > 0.0 { self.timeline.fps } else { 30.0 }
     }
 
     /// Met l'acteur `new` dans la main `bone` de `who`, à la place de ce qui s'y trouve ; les tirs de
@@ -513,7 +545,8 @@ impl Scene {
 
     /// Acteurs à dessiner : visibles, et dont l'emplacement n'est pas couvert par une autre pièce
     /// visible du même personnage (comme dans le jeu, une cagoule intégrale `CoveredSlots
-    /// CustomizationHead` masque la tête ; la tête revient si on masque le casque).
+    /// CustomizationHead` masque la tête ; la tête revient si on masque le casque). Une grenade
+    /// lancée n'est plus dans la main.
     pub fn drawn_actors(&self) -> impl Iterator<Item = &Actor> {
         let mut covered: Vec<(u64, &str)> = Vec::new();
         for a in self.actors.iter().filter(|a| a.visible && !a.model.covered_slots.is_empty()) {
@@ -534,7 +567,7 @@ impl Scene {
                 .map(|a| a.id)
                 .collect()
         };
-        self.actors.iter().filter(move |a| a.visible && !hidden.contains(&a.id))
+        self.actors.iter().filter(move |a| a.visible && !hidden.contains(&a.id) && !self.thrown_away(a, self.shown))
     }
 
     /// Personnage auquel une pièce est fusionnée (en remontant les fusions) ; l'acteur lui-même sinon.
@@ -614,24 +647,28 @@ impl Scene {
     /// sans `grounded`, les racines ne sont pas mises à la hauteur du sol.
     fn evaluate_local(&mut self, frame: f32, only: Option<&[usize]>, grounded: bool) {
         let kicks = self.kicks_at(frame);
+        let throws = self.throws_at(frame);
         let ground = self.ground.as_ref();
         for (i, a) in self.actors.iter_mut().enumerate() {
             if only.is_some_and(|o| !o.contains(&i)) {
                 continue;
             }
             a.evaluate_local(frame);
+            if a.attachment.is_none() {
+                if let Some(g) = ground.filter(|_| grounded) {
+                    a.follow_ground(g, frame);
+                }
+                if let Some(w) = &self.walking {
+                    a.walk(w, ground, frame);
+                }
+            }
+            // (après la marche automatique, qui écrit tout le corps : on tire et on lance en marchant)
             for (_, k, name, t, w) in kicks.iter().filter(|x| x.0 == a.id) {
                 let Some(clip) = k.clips.get(name) else { continue };
                 crate::gunfire::Kicks::apply(clip, &a.model.skeleton, &mut a.pose, *t, *w);
             }
-            if a.attachment.is_some() {
-                continue;
-            }
-            if let Some(g) = ground.filter(|_| grounded) {
-                a.follow_ground(g, frame);
-            }
-            if let Some(w) = &self.walking {
-                a.walk(w, ground, frame);
+            if let Some((k, (_, _, g))) = self.kicks.as_ref().zip(throws.iter().find(|x| x.1 == a.id)) {
+                k.throws.apply(g, &a.model.skeleton, &mut a.pose);
             }
         }
     }
@@ -673,6 +710,28 @@ impl Scene {
             }
         }
         out.into_iter().map(|(_, kick)| kick).collect()
+    }
+
+    /// Lancers en cours, un par soldat (le dernier commencé) : image du départ, soldat, geste.
+    fn throws_at(&self, frame: f32) -> Vec<(i32, u64, crate::grenade::Gesture)> {
+        use crate::grenade::{Family, Gesture};
+        let Some(k) = self.kicks.as_ref() else { return Vec::new() };
+        let mut out: Vec<(i32, u64, Gesture)> = Vec::new();
+        for b in self.gunfire.iter().filter(|b| b.throw.is_some() && b.recoil > 0.0 && b.frame as f32 <= frame) {
+            let held = self.held(b.weapon, Some("R_WEAPON"));
+            let held = held.first().and_then(|id| self.actor(*id)).map(|a| a.asset.as_str());
+            let family = Family::of(held);
+            let since = (frame - b.frame as f32) / k.fps.max(1.0);
+            if since >= k.throws.duration(family) {
+                continue;
+            }
+            let passes = held.is_some_and(|h| !crate::loadout::is_grenade(h));
+            out.retain(|o| o.1 != b.weapon || o.0 > b.frame);
+            if !out.iter().any(|o| o.1 == b.weapon) {
+                out.push((b.frame, b.weapon, Gesture { family, since, passes }));
+            }
+        }
+        out
     }
 
     /// Place d'un acteur dans le monde à l'image `frame`, sans toucher à la pose courante : seuls
@@ -1161,6 +1220,7 @@ mod tests {
                 tracer: true,
                 recoil: 1.0,
                 seed: 0,
+                throw: None,
             });
         }
         (scene, who, guns)

@@ -5,6 +5,7 @@ mod decor_ui;
 pub mod export_job;
 mod export_ui;
 mod gunfire_ui;
+mod throw_ui;
 mod help_ui;
 mod hold_ui;
 mod impacts_ui;
@@ -2965,6 +2966,7 @@ impl StudioApp {
         }
         self.scene.timeline = self.timeline();
         let before: Vec<u64> = self.scene.actors.iter().map(|a| a.id).collect();
+        let shots: Vec<u64> = self.scene.gunfire.iter().map(|b| b.id).collect();
         let done = if redo { self.history.redo(&mut self.scene) } else { self.history.undo(&mut self.scene) };
         if !done {
             return;
@@ -2983,6 +2985,7 @@ impl StudioApp {
         if self.scene.timeline.fps != self.fps {
             self.set_timeline(self.scene.timeline.clone());
         }
+        self.unstretch(&shots);
         self.scene.evaluate(self.frame);
         self.status = if redo { tr!("Rétabli", "Redone") } else { tr!("Annulé", "Undone") }.into();
     }
@@ -3390,6 +3393,7 @@ impl StudioApp {
                 tread: a.tread_distance(self.frame),
                 prev_skin: Vec::new(),
             })
+            .chain(self.gun.flying.iter().cloned())
             .collect()
     }
 
@@ -3411,6 +3415,9 @@ impl StudioApp {
             return;
         }
         let mut prev = self.scene.skins_at(f0);
+        if !self.gun.flying.is_empty() {
+            prev.extend(self.flying(f0).into_iter().map(|g| (g.id, g.skin)));
+        }
         for it in items.iter_mut() {
             it.prev_skin = prev.remove(&it.id).unwrap_or_default();
         }
@@ -3501,6 +3508,9 @@ impl StudioApp {
             for leg in &t.legs {
                 crate::travel::draw(&mut l, leg, self.frame, view.eye, self.sel_actor == Some(*id), soldier_fps);
             }
+        }
+        if !self.shot_view {
+            self.throw_path(&mut l, view.eye);
         }
         // squelettes
         if self.show_skeleton {
@@ -4135,7 +4145,7 @@ impl StudioApp {
             } else if self.shot_view {
                 "Vous pilotez la caméra de prise : clic droit tenu = regarder, clic droit = ajouter un soldat ou un impact, tirer, armer un personnage   ZQSD = voler (A/E = descendre/monter)   molette = avancer   clic droit + molette = vitesse   Alt+clic = orbite   F = cadrer   K = clé caméra   C = travail   P = photo"
             } else {
-                "Clic droit : ajouter un soldat ou un impact, tirer ici ; sur un personnage : son arme   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
+                "Clic droit : ajouter un soldat ou un impact, tirer ou lancer une grenade ici ; sur un personnage : son arme   Clic droit tenu : regarder + ZQSD voler, A/E descendre/monter, molette = vitesse   Maj : vite   Molette : avancer   Alt+clic : orbite   Clic milieu : glisser   Glisser un personnage : le déplacer (Ctrl : grille)   E/W : gizmo   F : cadrer   Espace : lecture   K : clé   C : prise"
             },
             egui::FontId::proportional(11.5),
             Color32::from_gray(140),
@@ -4291,7 +4301,7 @@ impl StudioApp {
             )
         } else {
             format!(
-                "Right click: add a soldier or an impact, shoot here; on a character: their weapon   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
+                "Right click: add a soldier or an impact, shoot or throw a grenade here; on a character: their weapon   Right click held: look + {wasd} fly, {down}/{up} down/up, wheel = speed   Shift: fast   Wheel: forward   \
                  Alt+click: orbit   Middle click: pan   Drag a character: move it (Ctrl: grid)   {}/{}: gizmo   \
                  {frame}: frame   {}: play   {key}: key   {cam}: shot",
                 k(Action::GizmoRotate),
@@ -5673,9 +5683,13 @@ impl StudioApp {
         }
         ui.separator();
 
-        // ---- tirs
+        // ---- tirs et grenades
         if self.gun_of(aid).is_some() {
             self.gunfire_ui(ui, aid);
+            ui.separator();
+        }
+        if let Some(who) = self.thrower(aid) {
+            self.throw_ui(ui, who);
             ui.separator();
         }
 
@@ -6204,11 +6218,11 @@ impl StudioApp {
             let c = if k == cur { Color32::from_rgb(220, 200, 255) } else { Color32::from_rgb(150, 120, 230) };
             diamond(&tp, fx(k as f32), rows_y[3], c);
         }
-        // tirs : un losange au premier coup, une barre jusqu'au dernier
+        // tirs : un losange au premier coup, une barre jusqu'au dernier (ou jusqu'à l'explosion)
         let bursts: Vec<(u64, i32)> = self.scene.gunfire.iter().map(|b| (b.id, b.frame)).collect();
         for b in &self.scene.gunfire {
             let c = if self.gun.sel == Some(b.id) { Color32::from_rgb(255, 170, 150) } else { Color32::from_rgb(225, 85, 70) };
-            let (x0, x1) = (fx(b.frame as f32), fx(b.last_frame(self.fps)));
+            let (x0, x1) = (fx(b.frame as f32), fx(self.burst_end(b)));
             if x1 > x0 + 1.0 {
                 tp.line_segment([Pos2::new(x0, rows_y[4]), Pos2::new(x1, rows_y[4])], Stroke::new(4.0_f32, c.gamma_multiply(0.6)));
             }
@@ -6257,7 +6271,7 @@ impl StudioApp {
         };
         // qui tire, au survol de la piste
         if let Some(b) = resp.hover_pos().and_then(near_burst).and_then(|(id, _)| self.scene.gunfire.iter().find(|b| b.id == id)) {
-            let tip = trf!("{} : {} coup(s)", "{}: {} shot(s)", self.burst_label(b), b.shots);
+            let tip = self.burst_tip(b);
             egui::show_tooltip_at_pointer(ui.ctx(), ui.layer_id(), egui::Id::new("burst_tip"), |ui| ui.label(tip));
         }
         if self.tl_mark_drag.is_none()

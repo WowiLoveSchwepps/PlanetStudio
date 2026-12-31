@@ -308,9 +308,11 @@ horse dance, or any FBX you imported.
 One click on **🔫 Shoot**, or a right click where you want to aim. Muzzle flash, smoke, casings, tracers,
 recoil and impacts all follow, with the fire rate and effects of the game.
 
+The same right click throws a **💣 grenade**: the gesture, the bounces and the explosion all follow.
+
 ![Gunfire and its settings](docs/img/en/gunfire.webp)
 
-[More details](docs/guide.md#shots)
+[More details](docs/guide.md#shots) · [Grenades](docs/guide.md#grenades)
 
 <a id="impacts"></a>
 

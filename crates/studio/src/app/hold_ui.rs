@@ -4,8 +4,8 @@
 //! Le modèle choisi se charge en arrière-plan ; l'arme d'avant ne part qu'à son arrivée (un
 //! chargement raté ne désarme personne) et le tout ne fait qu'une étape d'annulation.
 
-use super::gunfire_ui::{first_hit, posed_triangles};
 use super::{menu_dismissed, PendingAdd, StudioApp};
+use crate::hits::{first_hit, posed_triangles};
 use crate::loadout::{self, Kind};
 use crate::skins;
 use eframe::egui::{self, Color32, Pos2, RichText};
@@ -128,7 +128,7 @@ impl StudioApp {
     }
 
     /// Animations des soldats, lues tout de suite si elles ne l'étaient pas encore.
-    fn soldier_net(&mut self) -> Option<Arc<Network>> {
+    pub(super) fn soldier_net(&mut self) -> Option<Arc<Network>> {
         if self.walk_net.is_none() {
             match self.game.as_ref()?.load_network(crate::walk::NETWORK) {
                 Ok(net) => {
@@ -160,7 +160,7 @@ impl StudioApp {
                 self.held_rows(ui, &menu, kind.is_some_and(|k| k.2 == "Max"), &mut ask);
                 if let Some(ray) = menu.ray {
                     // (il ne se tire pas dessus)
-                    let shooter = self.sel_actor.and_then(|id| self.gun_of(id)).and_then(|(w, _)| self.scene.holder(w));
+                    let shooter = self.sel_actor.and_then(|id| self.scene.holder(self.gun_of(id).map_or(id, |g| g.0)));
                     if shooter != Some(menu.who) {
                         done |= self.gunfire_menu(ui, ray);
                     }

@@ -27,6 +27,8 @@
 //!   [--fire X,Y,Z[,COUPS[,MATIÈRE]]] (la première arme de la scène tire vers ce point à l'image 0,
 //!   sur la matière qu'il touche ou celle donnée ;
 //!   l'instant rendu se choisit avec --bake-frame ou --time, les réglages sont ceux du bouton « Tirer »)
+//!   [--throw X,Y,Z[,GRENADE[,CLOCHE]]] (le premier soldat lance une grenade vers ce point à l'image 0 :
+//!   celle qu'il a en main, sinon GRENADE, un modèle du jeu, ou celle de sa faction ; CLOCHE en degrés)
 //!   [--steps auto|MATIÈRE] (avec --video : bruits de pas, sur le sol du décor ou une matière du jeu)
 //!   [--no-sky] [--sky-file FICHIER.xml] (ciel imposé à la carte : inclus lus à côté, textures du jeu)
 //!   [--sky-hour HEURE] (ciel de la carte, choisi selon l'heure, 0 à 24 ; sans --sun*,
@@ -114,6 +116,7 @@ pub fn run(args: &[String]) -> Result<()> {
     let mut decor_shadow_far: Option<f32> = None;
     let mut impact_args: Vec<String> = Vec::new();
     let mut fire_arg: Option<String> = None;
+    let mut throw_arg: Option<String> = None;
     let mut fire_decor = None;
     let mut steps_arg: Option<String> = None;
     let mut eye_arg: Option<Vec3> = None;
@@ -162,6 +165,7 @@ pub fn run(args: &[String]) -> Result<()> {
             "--decor-shadow" => decor_shadow = Some(it.next().context("--decor-shadow MÈTRES")?.parse()?),
             "--decor-shadow-far" => decor_shadow_far = Some(it.next().context("--decor-shadow-far MÈTRES")?.parse()?),
             "--fire" => fire_arg = Some(it.next().context("--fire X,Y,Z")?.clone()),
+            "--throw" => throw_arg = Some(it.next().context("--throw X,Y,Z")?.clone()),
             "--steps" => steps_arg = Some(it.next().context("--steps auto|MATIÈRE")?.clone()),
             "--impact" => impact_args.push(it.next().context("--impact NOM:X,Z")?.clone()),
             "--eye" => eye_arg = Some(Vec3::from_slice(&floats(it.next().context("--eye X,Y,Z")?, 3)?)),
@@ -654,14 +658,21 @@ pub fn run(args: &[String]) -> Result<()> {
         scene.evaluate(0.0);
     }
 
-    let arsenal = match &fire_arg {
-        Some(a) => Some(place_shot(&gd, &mut renderer, &mut scene, a, fire_decor.as_ref())?),
-        None => None,
-    };
+    let place = fire_decor.as_ref().map(|(relief, s)| crate::gunfire::Place {
+        zone: s.zone.clone(),
+        origin: Vec3::new(s.center[0], s.ground.unwrap_or(0.0), s.center[1]),
+        relief: Some(relief.clone()),
+    });
+    if let Some(a) = &fire_arg {
+        place_shot(&mut scene, a, place.as_ref())?;
+    }
+    if let Some(a) = &throw_arg {
+        place_throw(&mut scene, a, place.as_ref())?;
+    }
+    let arsenal = if scene.gunfire.is_empty() { None } else { Some(load_shots(&gd, &mut renderer, &mut scene)?) };
     let shoot = |renderer: &mut Renderer, scene: &mut Scene, frame: f32| {
         let Some((arsenal, catalog)) = &arsenal else { return };
-        let decor = fire_decor.as_ref().map(|(_, s)| (s.zone.as_str(), Vec3::new(s.center[0], s.ground.unwrap_or(0.0), s.center[1])));
-        let fired = crate::gunfire::fire(scene, arsenal, frame, 30.0, decor, catalog);
+        let fired = crate::gunfire::fire(scene, arsenal, frame, 30.0, place.as_ref(), catalog);
         if std::env::var_os("PS2_TIRS").is_some() {
             println!("tirs, image {frame} : {} lumière(s), {} trou(s)", fired.lights.len(), fired.marks.len());
             for l in &fired.lights {
@@ -675,6 +686,10 @@ pub fn run(args: &[String]) -> Result<()> {
             println!("  effets : {}", files.join(", "));
         }
         renderer.set_shots(fired, catalog);
+    };
+    let flying = |scene: &mut Scene, frame: f32| match &arsenal {
+        Some((a, _)) => crate::gunfire::flying(scene, a, frame, 30.0, place.as_ref()),
+        None => Vec::new(),
     };
 
     if let Some((file, n)) = &video {
@@ -701,7 +716,7 @@ pub fn run(args: &[String]) -> Result<()> {
             let ear = crate::sound::Ear::of(&ViewParams::new(c + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5, c, 40.0));
             let end = *n as f32 + 1.0;
             let mut voices = match &arsenal {
-                Some((a, _)) => crate::gunfire::sounds_between(&mut scene, a, 0.0, end, 30.0, |_, _| ear),
+                Some((a, _)) => crate::gunfire::sounds_between(&mut scene, a, (0.0, end), 30.0, place.as_ref(), |_, _| ear),
                 None => Vec::new(),
             };
             if let Some(m) = &steps_arg {
@@ -730,9 +745,11 @@ pub fn run(args: &[String]) -> Result<()> {
             let y = yaw.to_radians();
             let eye = center + Vec3::new(y.sin(), 0.25, y.cos()) * 3.5;
             let view = ViewParams::new(eye, center, 40.0);
+            let thrown = flying(&mut scene, f as f32);
             let items: Vec<DrawItem> = scene
                 .drawn_actors()
                 .map(|a| DrawItem { id: a.id, asset: a.asset.clone(), skin: a.skin_matrices(), root: a.root_world, highlight: false, camo: a.camo.clone(), decal: a.decal.clone(), tread: a.tread_distance(f as f32) + tread, prev_skin: Vec::new() })
+                .chain(thrown)
                 .collect();
             let mut lines = Lines::default();
             for i in -40..=40 {
@@ -774,8 +791,15 @@ pub fn run(args: &[String]) -> Result<()> {
         println!("caméra embarquée en {:?} : {view:.2?}", t0.elapsed());
     }
     let eye = view.eye;
-    let mut prev = if fx.motion_blur > 0.0 && (!layers.is_empty() || dance.is_some()) {
-        scene.skins_at(frame - 30.0 * crate::post::MOTION_SHUTTER * fx.motion_blur.clamp(0.0, 2.0))
+    let mut thrown = flying(&mut scene, frame);
+    let mut prev = if fx.motion_blur > 0.0 && (!layers.is_empty() || dance.is_some() || throw_arg.is_some()) {
+        let f0 = frame - 30.0 * crate::post::MOTION_SHUTTER * fx.motion_blur.clamp(0.0, 2.0);
+        for g in flying(&mut scene, f0) {
+            if let Some(t) = thrown.iter_mut().find(|t| t.id == g.id) {
+                t.prev_skin = g.skin;
+            }
+        }
+        scene.skins_at(f0)
     } else {
         Default::default()
     };
@@ -792,6 +816,7 @@ pub fn run(args: &[String]) -> Result<()> {
             tread: a.tread_distance(frame) + tread,
             prev_skin: prev.remove(&a.id).unwrap_or_default(),
         })
+        .chain(thrown)
         .collect();
     let mut lines = Lines::default();
     for i in -6..=6 {
@@ -851,33 +876,28 @@ fn lighting_for(renderer: &mut Renderer, lighting: &Lighting, sun: &SunTrack, am
 }
 
 /// « 1,2,3 » → n nombres
+/// Ce que touche, le long du rayon (o, d), un tir ou un lancer vers `target` : le point, la normale et
+/// la matière. Sans décor : le sol du studio si le point y est, sinon une surface face au tireur.
+fn aimed(o: Vec3, d: Vec3, target: Vec3, place: Option<&crate::gunfire::Place>) -> Result<(Vec3, Vec3, String)> {
+    let Some(place) = place else {
+        return Ok((target, if target.y.abs() < 0.01 { Vec3::Y } else { -d }, "METAL".into()));
+    };
+    let hit = place.floor().and_then(|f| f.ray_surface(o, d, 3000.0)).context("aucune surface touchée")?;
+    Ok((hit.point, hit.normal, crate::gunfire::surface_material(&hit, &place.zone)))
+}
+
 /// Tir de `--fire` : la première arme de la scène vise le point donné, à l'image 0.
-fn place_shot(
-    gd: &GameData,
-    renderer: &mut Renderer,
-    scene: &mut Scene,
-    arg: &str,
-    decor: Option<&(Arc<crate::relief::Relief>, crate::decor::DecorSettings)>,
-) -> Result<(crate::gunfire::Arsenal, crate::impacts::Catalog)> {
-    use crate::gunfire::{needs, Arsenal, Burst, Kicks, Weapon};
+fn place_shot(scene: &mut Scene, arg: &str, place: Option<&crate::gunfire::Place>) -> Result<()> {
+    use crate::gunfire::{Burst, Weapon};
     let part: Vec<&str> = arg.split(',').map(str::trim).collect();
     anyhow::ensure!(part.len() >= 3, "--fire X,Y,Z[,COUPS[,MATIÈRE]]");
     let v = floats(&part[..3].join(","), 3)?;
-    let (weapon, asset, w) =
-        scene.actors.iter().find_map(|a| Some((a.id, a.asset.clone(), Weapon::of(&a.asset)?))).context("--fire : aucune arme à feu dans la scène")?;
-    let mut target = Vec3::new(v[0], v[1], v[2]);
+    let (weapon, w) =
+        scene.actors.iter().find_map(|a| Some((a.id, Weapon::of(&a.asset)?))).context("--fire : aucune arme à feu dans la scène")?;
+    let target = Vec3::new(v[0], v[1], v[2]);
     let from = scene.world_at(weapon, 0.0).context("arme")?.w_axis.truncate();
-    let dir = (target - from).normalize_or(Vec3::Z);
-    // sans décor : le sol du studio si le point y est, sinon une surface face au tireur
-    let mut normal = if target.y.abs() < 0.01 { Vec3::Y } else { -dir };
-    let mut material = "METAL".to_string();
-    if let Some((relief, s)) = decor {
-        let footing = crate::relief::Footing { relief: relief.clone(), ground: s.ground.unwrap_or(0.0), max_slope: 90.0 };
-        let hit = footing.ray_surface(from, dir, 3000.0).context("--fire : aucune surface touchée")?;
-        material = crate::gunfire::surface_material(&hit, &s.zone);
-        (target, normal) = (hit.point, hit.normal);
-    }
-    let mut b = Burst {
+    let (target, normal, material) = aimed(from, (target - from).normalize_or(Vec3::Z), target, place).context("--fire")?;
+    scene.gunfire.push(Burst {
         id: 1,
         weapon,
         frame: 0,
@@ -891,15 +911,63 @@ fn place_shot(
         tracer: true,
         recoil: 1.0,
         seed: 1,
-    };
-    scene.gunfire.push(b.clone());
+        throw: None,
+    });
+    Ok(())
+}
+
+/// Lancer de `--throw` : le premier soldat de la scène, à l'image 0, vers la surface à la verticale du
+/// point donné.
+fn place_throw(scene: &mut Scene, arg: &str, place: Option<&crate::gunfire::Place>) -> Result<()> {
+    use crate::grenade::{standard, Throw};
+    let part: Vec<&str> = arg.split(',').map(str::trim).collect();
+    anyhow::ensure!(part.len() >= 3, "--throw X,Y,Z[,GRENADE[,CLOCHE]]");
+    let v = floats(&part[..3].join(","), 3)?;
+    let who = scene.actors.iter().find(|a| a.is_soldier()).context("--throw : aucun soldat dans la scène")?;
+    let faction = crate::skins::soldier_kind(&who.asset).map_or("", |k| k.0);
+    let mut throw = Throw::new(part.get(3).filter(|g| !g.is_empty()).unwrap_or(&standard(faction).as_str()));
+    if let Some(l) = part.get(4) {
+        throw.loft = l.parse().context("--throw : CLOCHE en degrés")?;
+    }
+    let who = who.id;
+    let target = Vec3::new(v[0], v[1], v[2]);
+    let (target, normal, material) = aimed(target + Vec3::Y, Vec3::NEG_Y, target, place).context("--throw")?;
+    scene.gunfire.push(crate::gunfire::Burst {
+        id: 2,
+        weapon: who,
+        frame: 0,
+        shots: 1,
+        rate: 60.0,
+        target: target.to_array(),
+        normal: Some(normal.to_array()),
+        material,
+        spread: 0.0,
+        speed: 0.0,
+        tracer: false,
+        recoil: 1.0,
+        seed: 1,
+        throw: Some(throw),
+    });
+    Ok(())
+}
+
+/// Lit les effets, les gestes et les trous de balles des tirs placés dans la scène.
+fn load_shots(gd: &GameData, renderer: &mut Renderer, scene: &mut Scene) -> Result<(crate::gunfire::Arsenal, crate::impacts::Catalog)> {
+    use crate::gunfire::{needs, Arsenal, Kicks, Weapon};
     let mut arsenal = Arsenal::load(gd, needs(scene));
-    b.rate = arsenal.rate(&asset, &w);
-    println!("tir : {asset} vers {target:.2} (normale {normal:.2}, {}), {} coup(s), {} coups/min, {} m/s", b.material, b.shots, b.rate, b.speed);
-    scene.gunfire = vec![b];
-    renderer.set_shot_effects(&std::mem::take(&mut arsenal.effects));
-    let clips = Kicks::load(&gd.load_network(crate::walk::NETWORK)?);
-    scene.kicks = Some(Kicks { clips: Arc::new(clips), fps: 30.0 });
+    for mut b in std::mem::take(&mut scene.gunfire) {
+        let asset = scene.actor(b.weapon).map(|a| a.asset.clone()).unwrap_or_default();
+        let target = Vec3::from(b.target);
+        if let Some(t) = &b.throw {
+            println!("lancer : {} vers {target:.2} ({}), {t:?}", scene.grenade_thrown(&b).unwrap_or_default(), b.material);
+        } else if let Some(w) = Weapon::of(&asset) {
+            b.rate = arsenal.rate(&asset, &w);
+            println!("tir : {asset} vers {target:.2} (normale {:.2?}, {}), {} coup(s), {} coups/min, {} m/s", b.normal, b.material, b.shots, b.rate, b.speed);
+        }
+        scene.gunfire.push(b);
+    }
+    arsenal.upload(renderer);
+    scene.kicks = Some(Kicks::new(&gd.load_network(crate::walk::NETWORK)?, 30.0));
     let catalog = crate::impacts::Catalog::load(gd);
     if let Some(sheet) = crate::impacts::load_sheet(gd, &catalog) {
         renderer.set_impact_sheet([&sheet[0], &sheet[1], &sheet[2]]);

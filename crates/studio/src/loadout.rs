@@ -232,6 +232,11 @@ fn kind_of(asset: &str) -> Option<Kind> {
     items().iter().find(|i| i.asset.eq_ignore_ascii_case(asset)).map(|i| i.kind).or_else(|| Kind::from_file(asset))
 }
 
+/// Une grenade, ou autre chose qui se lance ?
+pub fn is_grenade(asset: &str) -> bool {
+    is_weapon_file(asset) && kind_of(asset) == Some(Kind::Grenade)
+}
+
 /// Façon de tenir un modèle du jeu ; `None` pour ce qui n'est pas une arme de fantassin.
 pub fn stance_of(asset: &str) -> Option<Stance> {
     let kind = kind_of(asset)?;
