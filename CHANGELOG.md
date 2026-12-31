@@ -7,7 +7,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 [CHANGELOG.fr.md](CHANGELOG.fr.md). When publishing, rename that heading to the version number
 (`## 0.12.0`) in both files.
 
-## Unreleased
+## 0.13.0
 
 ### Features
 
@@ -30,6 +30,7 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 - Shots: a bullet that hits scenery leaves the mark, effect and sound of what it hits (rock, wood, glass, each kind of ground), no longer always those of metal or of the map's usual ground
 - Shots: some weapon skins that could not fire now do ("Heatwave" NS-11A and Decimator, "Jackpot" Decimator, PS1-AV Suppressor…)
 - Shots: a character that walks on its own now recoils when firing
+- Shots: shortening the timeline no longer moves the selected shot
 - Shots: the smoke streaks of explosions are lit by the sun like in the game, no longer glowing white
 - Footsteps: each step sounds like what is under the foot (metal, grate, rock, wood, each kind of ground), no longer like metal on every object and the map's usual ground everywhere else
 - Biolabs: the "Snowy Biolab" box only shows when you right-click the Biolab itself, no longer the ground around it

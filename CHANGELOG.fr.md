@@ -7,7 +7,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 À la publication, « Non publié » devient le numéro de version (`## 0.12.0`), ici comme dans
 `CHANGELOG.md`.
 
-## Non publié
+## 0.13.0
 
 ### Nouveautés
 
@@ -30,6 +30,7 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 - Tirs : une balle qui touche le décor laisse l'impact, l'effet et le bruit de ce qu'elle touche (roche, bois, verre, chaque type de sol), et plus toujours ceux du métal ou du sol habituel de la carte
 - Tirs : certains habillages d'armes qui ne pouvaient pas tirer tirent maintenant (NS-11A et Decimator « Heatwave », Decimator « Jackpot », PS1-AV Suppressor…)
 - Tirs : un personnage qui marche tout seul a maintenant du recul quand il tire
+- Tirs : raccourcir la timeline ne déplace plus le tir sélectionné
 - Tirs : les traînées de fumée des explosions sont éclairées par le soleil comme dans le jeu, au lieu de briller en blanc
 - Pas : chaque pas a le bruit de ce qui est sous le pied (métal, grille, roche, bois, chaque type de sol), et plus celui du métal sur tous les objets et du sol habituel de la carte partout ailleurs
 - Biolabs : la case « Biolab enneigé » ne s'affiche que pour un clic droit sur le Biolab lui-même, plus sur le terrain autour
