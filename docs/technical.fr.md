@@ -78,7 +78,9 @@ pose là où le rayon partant de (x, y, z) dans la direction (dx, dy, dz) touche
 répétable). Avec `auto` pour nom, c'est le trou de balle que le jeu laisse sur la matière touchée ; l'objet et
 sa matière sont affichés. `--fire 0,1.4,30,5` fait tirer 5 coups à la première arme de la scène vers le point (x, y, z) du
 studio, à partir de l'image 0 ; une cinquième valeur remplace la matière trouvée là (`METAL`…). L'instant montré
-est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. `--steps auto` ajoute à
+est celui de `--bake-frame` ou `--time`, et `--video` rend toute la rafale. `--throw 0,0,14` fait lancer une grenade au premier soldat à l'image 0, vers la
+surface à la verticale du point ; `--throw 0,0,14,Weapon_NC_HandGrenade001.adr,45` choisit la grenade
+et l'angle de la cloche. `--steps auto` ajoute à
 `--video` les bruits de pas (ou `--steps SNOW` pour imposer un sol). Sans asset, seul le décor est rendu. `--eye x,y,z`,
 `--target x,y,z`, `--fov 40` et `--size 1280x720` imposent la caméra et la taille de l'image.
 
@@ -141,6 +143,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   decal.rs          décalcomanies : catalogue, réglages par acteur
   impacts.rs        impacts posés sur le décor (ProjDecal) : catalogue, tirage, données du shader
   gunfire.rs        tirs : armes, effets et cadences du jeu, trajectoires, recul
+  grenade.rs        lancers de grenades : sortes, geste, vol et rebonds calculés d'un coup
+  hits.rs           premier triangle d'un acteur sur le trajet d'une balle ou d'une grenade
   sound.rs          sons : événements du jeu, distance et direction, mélange
   footsteps.rs      bruits de pas : contacts des pieds, allure, matière du sol
   player.rs         lecture du son dans la vue, calée sur la timeline
@@ -165,6 +169,7 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   video.rs          export MP4 : encodage H.264 (OpenH264) et AV1 (rav1e), débit, multiplexage ISO BMFF
   export.rs         fil d'écriture des exports : MP4 1 ou 2 passes, GIF animé, images et séquences
   app/gunfire_ui.rs tirs : visée, menu, inspecteur, clés de la timeline
+  app/throw_ui.rs   grenades : menu, inspecteur, trajectoire dans la vue de travail
   app/export_ui.rs  fenêtre Exporter : onglets Vidéo / Image, aperçu, transport, repères d'entrée et de sortie
   app/export_job.rs export vidéo dans un second processus sans fenêtre (`--export-job`) : l'application
                     envoie projet, décor et réglages en une ligne JSON sur stdin, puis `stop` au besoin ;

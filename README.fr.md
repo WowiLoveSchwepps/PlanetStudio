@@ -313,9 +313,11 @@ danse du cheval, ou n'importe quel FBX importé.
 Un clic sur **🔫 Tirer**, ou un clic droit là où tu veux viser. Flamme, fumée, douilles, traçantes, recul
 et impacts suivent, avec la cadence et les effets du jeu.
 
+Le même clic droit lance une **💣 grenade** : le geste, les rebonds et l'explosion en découlent.
+
 ![Un tir et ses réglages](docs/img/fr/gunfire.webp)
 
-[En détail](docs/guide.fr.md#tirs)
+[En détail](docs/guide.fr.md#tirs) · [Grenades](docs/guide.fr.md#grenades)
 
 <a id="impacts"></a>
 

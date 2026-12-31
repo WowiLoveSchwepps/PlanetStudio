@@ -1,19 +1,19 @@
 //! Interface des tirs (voir `crate::gunfire`) : bouton « Tirer » d'un soldat armé, « Tirer ici » au
-//! clic droit dans la vue, réglages d'une rafale, et piste de la timeline.
+//! clic droit dans la vue, réglages d'une rafale, et piste de la timeline. Les lancers de grenades,
+//! sur la même piste, ont la leur (`throw_ui`).
 
 use super::StudioApp;
 use crate::anim::Interp;
 use crate::gunfire::{self, Arsenal, Burst, Needs, Weapon, MATERIALS};
-use crate::scene::Actor;
+use crate::hits::{first_hit, posed_triangles};
 use crate::sound::Ear;
 use eframe::egui::{self, Color32, RichText};
 use glam::{Mat4, Quat, Vec2, Vec3};
-use std::sync::Arc;
 
 /// État des tirs dans l'application.
 #[derive(Default)]
 pub(super) struct GunfireState {
-    arsenal: Arsenal,
+    pub(super) arsenal: Arsenal,
     /// effets en cours de lecture
     loading: Option<Needs>,
     kicks: Option<gunfire::Kicks>,
@@ -21,73 +21,22 @@ pub(super) struct GunfireState {
     steps: Option<crate::footsteps::Steps>,
     steps_loading: bool,
     trace: crate::footsteps::Trace,
-    /// rafale choisie (réglages affichés)
+    /// grenades en l'air ou au sol à l'image courante
+    pub(super) flying: Vec<crate::render::DrawItem>,
+    /// rafale ou lancer choisi (réglages affichés)
     pub(super) sel: Option<u64>,
     /// rafale glissée dans la timeline : son numéro et sa dernière image
     pub(super) drag: Option<(u64, i32)>,
+    /// lancers qui ont allongé la timeline : leur numéro, sa fin avant et après
+    pub(super) stretched: Vec<(u64, i32, i32)>,
 }
 
 /// Où va un tir.
 #[derive(Clone, Debug)]
 pub(super) struct Aim {
-    point: Vec3,
-    normal: Option<Vec3>,
-    material: String,
-}
-
-/// Distance où le rayon (o, d) traverse un triangle, et sa normale (non orientée).
-fn ray_triangle(o: Vec3, d: Vec3, [a, b, c]: [Vec3; 3]) -> Option<(f32, Vec3)> {
-    let (e1, e2) = (b - a, c - a);
-    let p = d.cross(e2);
-    let det = e1.dot(p);
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let s = o - a;
-    let u = s.dot(p) / det;
-    let q = s.cross(e1);
-    let v = d.dot(q) / det;
-    if u < 0.0 || v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = e2.dot(q) / det;
-    (t > 1e-3).then(|| (t, e1.cross(e2)))
-}
-
-/// Triangles d'un acteur dans sa pose courante.
-pub(super) fn posed_triangles(a: &Actor) -> Vec<[Vec3; 3]> {
-    let skin = a.skin_matrices();
-    let mut out = Vec::new();
-    for m in &a.model.meshes {
-        let pts: Vec<Vec3> = m
-            .vertices
-            .iter()
-            .map(|v| {
-                let p = Vec3::from(v.position);
-                if skin.len() == 1 {
-                    return skin[0].transform_point3(p);
-                }
-                let mut out = Vec3::ZERO;
-                for (j, w) in v.joints.iter().zip(v.weights) {
-                    if w > 0.0 {
-                        out += skin.get(*j as usize).copied().unwrap_or(a.root_world).transform_point3(p) * w;
-                    }
-                }
-                out
-            })
-            .collect();
-        for t in m.indices.chunks_exact(3) {
-            if let (Some(&x), Some(&y), Some(&z)) = (pts.get(t[0] as usize), pts.get(t[1] as usize), pts.get(t[2] as usize)) {
-                out.push([x, y, z]);
-            }
-        }
-    }
-    out
-}
-
-/// Premier de ces triangles que touche le rayon : sa distance et sa normale (non orientée).
-pub(super) fn first_hit(triangles: &[[Vec3; 3]], o: Vec3, d: Vec3) -> Option<(f32, Vec3)> {
-    triangles.iter().filter_map(|t| ray_triangle(o, d, *t)).min_by(|a, b| a.0.total_cmp(&b.0))
+    pub(super) point: Vec3,
+    pub(super) normal: Option<Vec3>,
+    pub(super) material: String,
 }
 
 impl StudioApp {
@@ -104,8 +53,7 @@ impl StudioApp {
         if self.gun.arsenal.ready() && !self.gun.arsenal.needs.is_subset(&a.needs) {
             return;
         }
-        let fx = std::mem::take(&mut a.effects);
-        self.renderer.set_shot_effects(&fx);
+        a.upload(&mut self.renderer);
         self.gun.arsenal = a;
         self.force_render = true;
     }
@@ -130,9 +78,10 @@ impl StudioApp {
             }
         }
         if self.gun.kicks.is_none() && !self.scene.gunfire.is_empty() {
-            if let Some(net) = &self.walk_net {
-                self.gun.kicks = Some(gunfire::Kicks { clips: Arc::new(gunfire::Kicks::load(net)), fps: self.fps });
-            }
+            // (sans son geste, un lancer partirait d'une main immobile : pas question d'attendre)
+            let throws = self.scene.gunfire.iter().any(|b| b.throw.is_some());
+            let net = if throws { self.soldier_net() } else { self.walk_net.clone() };
+            self.gun.kicks = net.map(|net| gunfire::Kicks::new(&net, self.fps));
         }
         if let Some(k) = &mut self.gun.kicks {
             k.fps = self.fps;
@@ -172,9 +121,7 @@ impl StudioApp {
     /// Bruits des pas de l'image `from` à l'image `to`.
     fn footstep_sounds(&mut self, from: f32, to: f32, ear: impl Fn(&mut crate::scene::Scene, f32) -> Ear) -> Vec<crate::sound::Voice> {
         let Some(lib) = self.gun.steps.as_ref().filter(|_| self.config.sound.steps) else { return Vec::new() };
-        let decor = self.decor_origin().zip(self.decor.relief.clone()).map(|((zone, origin), relief)| {
-            (crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 }, zone)
-        });
+        let decor = self.place().and_then(|p| Some((p.floor()?, p.zone)));
         let water = if decor.is_some() { self.renderer.water_planes() } else { Vec::new() };
         let floor = crate::footsteps::Floor { decor, water: &water, material: &self.config.sound.steps_on };
         let voices = crate::footsteps::sounds_between(&mut self.scene, lib, &floor, &mut self.gun.trace, from, to, self.fps, ear);
@@ -184,10 +131,10 @@ impl StudioApp {
 
     /// Envoie au rendu les tirs de l'image `frame`.
     pub(super) fn apply_gunfire(&mut self, frame: f32) {
-        let decor = self.decor_origin();
-        let decor = decor.as_ref().map(|(z, o)| (z.as_str(), *o));
-        let fired = gunfire::fire(&mut self.scene, &self.gun.arsenal, frame, self.fps, decor, &self.impact_catalog);
+        let place = self.place();
+        let fired = gunfire::fire(&mut self.scene, &self.gun.arsenal, frame, self.fps, place.as_ref(), &self.impact_catalog);
         self.renderer.set_shots(fired, &self.impact_catalog);
+        self.gun.flying = self.flying(frame);
     }
 
     /// Fait entendre les tirs et les pas pendant la lecture, depuis la caméra affichée.
@@ -215,7 +162,8 @@ impl StudioApp {
         let through = self.shot_view && self.cam_rec.is_none() && self.shot_preview.is_none();
         let now = Ear::of(&self.current_view());
         let ear = |s: &mut crate::scene::Scene, f: f32| if through { Ear::of(&s.shot_view(f)) } else { now };
-        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, to, fps, ear);
+        let place = self.place();
+        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, (from, to), fps, place.as_ref(), ear);
         voices.extend(self.footstep_sounds(steps_from, to, ear));
         self.gun.player.play(voices);
     }
@@ -230,7 +178,8 @@ impl StudioApp {
         let fps = self.fps.max(1.0);
         let ear = |s: &mut crate::scene::Scene, f: f32| Ear::of(&s.shot_view(f));
         let from = gunfire::ringing(first, fps);
-        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, from, first + frames as f32, fps, ear);
+        let place = self.place();
+        let mut voices = gunfire::sounds_between(&mut self.scene, &self.gun.arsenal, (from, first + frames as f32), fps, place.as_ref(), ear);
         self.gun.trace.clear();
         voices.extend(self.footstep_sounds(crate::footsteps::ringing(first, fps), first + frames as f32, ear));
         self.gun.trace.clear();
@@ -304,16 +253,19 @@ impl StudioApp {
     /// Ce que touche un tir le long du rayon : un autre acteur, le décor, ou la grille quand il n'y
     /// a pas de décor. `shooter` : le tireur, que ses propres balles ne touchent pas.
     pub(super) fn aim_along(&self, o: Vec3, d: Vec3, shooter: u64) -> Aim {
+        let own: Vec<u64> = std::iter::once(shooter).chain(self.scene.descendants(shooter)).collect();
+        self.aim_past(o, d, &own)
+    }
+
+    /// Comme [`Self::aim_along`], à travers les acteurs `own`.
+    pub(super) fn aim_past(&self, o: Vec3, d: Vec3, own: &[u64]) -> Aim {
         let d = d.normalize_or(Vec3::Z);
         let mut aim = Aim { point: o + d * gunfire::FAR, normal: None, material: MATERIALS[0].0.into() };
         let mut best = gunfire::FAR;
-        if let Some((zone, origin)) = self.decor_origin() {
-            if let Some(relief) = self.decor.relief.clone() {
-                let f = crate::relief::Footing { relief, ground: origin.y, max_slope: 90.0 };
-                if let Some(hit) = f.ray_surface(o, d, 3000.0) {
-                    best = hit.point.distance(o);
-                    aim = Aim { point: hit.point, normal: Some(hit.normal), material: gunfire::surface_material(&hit, &zone) };
-                }
+        if let Some(place) = self.place() {
+            if let Some(hit) = place.floor().and_then(|f| f.ray_surface(o, d, 3000.0)) {
+                best = hit.point.distance(o);
+                aim = Aim { point: hit.point, normal: Some(hit.normal), material: gunfire::surface_material(&hit, &place.zone) };
             }
         } else if d.y < -1e-4 && o.y > 0.0 {
             let t = -o.y / d.y;
@@ -322,7 +274,6 @@ impl StudioApp {
                 aim = Aim { point: o + d * t, normal: Some(Vec3::Y), material: "METAL".into() };
             }
         }
-        let own: Vec<u64> = std::iter::once(shooter).chain(self.scene.descendants(shooter)).collect();
         for a in self.scene.drawn_actors().filter(|a| !own.contains(&a.id)) {
             if let Some((t, n)) = first_hit(&posed_triangles(a), o, d).filter(|h| h.0 < best) {
                 best = t;
@@ -393,6 +344,7 @@ impl StudioApp {
             tracer: true,
             recoil: 1.0,
             seed: (id as u32).wrapping_mul(0x9e37_79b9) ^ frame as u32,
+            throw: None,
         });
         self.gun.sel = Some(id);
         self.force_render = true;
@@ -401,15 +353,26 @@ impl StudioApp {
 
     pub(super) fn delete_burst(&mut self, id: u64) {
         self.history.push(self.scene.snapshot());
+        let throw = self.scene.gunfire.iter().any(|b| b.id == id && b.throw.is_some());
         self.scene.gunfire.retain(|b| b.id != id);
         self.gun.sel = self.gun.sel.filter(|s| *s != id);
         self.force_render = true;
-        self.status = tr!("Tir supprimé", "Shot deleted").into();
+        self.status = if throw { tr!("Lancer supprimé", "Throw deleted") } else { tr!("Tir supprimé", "Shot deleted") }.into();
+    }
+
+    /// Tourne le tireur du dernier tir ajouté vers sa cible : un seul Ctrl+Z pour les deux.
+    pub(super) fn turn_last_shot(&mut self) {
+        if let Some(b) = self.scene.gunfire.last().cloned() {
+            if self.turn_to_target(&b) {
+                self.history.merge_last();
+            }
+        }
     }
 
     /// Tourne le tireur (autour de la verticale) pour que son canon pointe vers la cible à l'image
-    /// du tir. Faux s'il ne peut pas tourner (il suit autre chose) : rien n'a changé.
-    fn turn_to_target(&mut self, b: &Burst) -> bool {
+    /// du tir ; pour un lancer, le soldat lui fait face. Faux s'il ne peut pas tourner (il suit autre
+    /// chose) : rien n'a changé.
+    pub(super) fn turn_to_target(&mut self, b: &Burst) -> bool {
         let who = self.shooter(b.weapon);
         let Some(a) = self.scene.actor(who) else { return false };
         if a.attachment.is_some() {
@@ -419,7 +382,8 @@ impl StudioApp {
         let animated = !a.anim.root.is_empty();
         let at = b.frame as f32;
         self.history.push(self.scene.snapshot());
-        let Some(m) = self.barrel(b.weapon, at) else { return false };
+        let m = if b.throw.is_some() { self.scene.world_at(who, at) } else { self.barrel(b.weapon, at) };
+        let Some(m) = m else { return false };
         let Some(a) = self.scene.actor_mut(who) else { return false };
         let mut t = a.anim.root.sample(at).unwrap_or(a.anim.root_static);
         let yaw = yaw_to(t.translation, m.w_axis.truncate(), m.transform_vector3(Vec3::Z), b.target.into());
@@ -430,10 +394,18 @@ impl StudioApp {
         true
     }
 
-    /// Entrées « tirer » du menu du clic droit : l'arme du soldat sélectionné vers le point cliqué.
+    /// Entrées « tirer » et « lancer » du menu du clic droit : le soldat sélectionné, vers le point
+    /// cliqué.
     pub(super) fn gunfire_menu(&mut self, ui: &mut egui::Ui, ray: (Vec3, Vec3)) -> bool {
-        let Some((weapon, w)) = self.sel_actor.and_then(|id| self.gun_of(id)) else { return false };
-        ui.separator();
+        let gun = self.sel_actor.and_then(|id| self.gun_of(id));
+        if gun.is_some() || self.sel_actor.is_some_and(|id| self.thrower(id).is_some()) {
+            ui.separator();
+        }
+        let shot = gun.is_some_and(|(weapon, w)| self.shoot_menu(ui, ray, weapon, w));
+        self.throw_menu(ui, ray) || shot
+    }
+
+    fn shoot_menu(&mut self, ui: &mut egui::Ui, ray: (Vec3, Vec3), weapon: u64, w: Weapon) -> bool {
         let mut done = false;
         let who = self.shooter(weapon);
         let name = self.scene.actor(who).map(|a| a.name.clone()).unwrap_or_default();
@@ -446,12 +418,7 @@ impl StudioApp {
             let aim = self.aim_along(ray.0, ray.1, who);
             self.shoot(weapon, &w, Some(aim));
             if turn.clicked() {
-                if let Some(b) = self.scene.gunfire.last().cloned() {
-                    if self.turn_to_target(&b) {
-                        // un seul Ctrl+Z pour les deux
-                        self.history.merge_last();
-                    }
-                }
+                self.turn_last_shot();
             }
             done = true;
         }
@@ -504,7 +471,8 @@ impl StudioApp {
         let mut b = old.clone();
         egui::Grid::new(("burst", b.id)).num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
             ui.label(tr!("Image", "Frame"));
-            ui.add(crate::calc::drag(&mut b.frame).range(self.start..=self.end));
+            // (raccourcir la timeline ne déplace pas ses clés)
+            ui.add(crate::calc::drag(&mut b.frame).range(self.start..=self.end).clamp_existing_to_range(false));
             ui.end_row();
             ui.label(tr!("Coups", "Shots"));
             ui.add(crate::calc::drag(&mut b.shots).range(1..=gunfire::MAX_SHOTS));
@@ -588,9 +556,10 @@ impl StudioApp {
 
     /// Choisit une rafale : son tireur est sélectionné, ses réglages s'affichent.
     pub(super) fn select_burst(&mut self, id: u64) {
-        let Some(weapon) = self.scene.gunfire.iter().find(|b| b.id == id).map(|b| b.weapon) else { return };
+        let Some((weapon, throw)) = self.scene.gunfire.iter().find(|b| b.id == id).map(|b| (b.weapon, b.throw.is_some())) else { return };
         self.gun.sel = Some(id);
-        if self.sel_actor.and_then(|a| self.gun_of(a)).is_none_or(|g| g.0 != weapon) {
+        let shown = self.sel_actor.and_then(|a| if throw { self.thrower(a) } else { self.gun_of(a).map(|g| g.0) });
+        if shown != Some(weapon) {
             self.sel_actor = Some(self.shooter(weapon));
             self.sel_bone = None;
         }
@@ -636,15 +605,5 @@ mod tests {
                 assert!(d.dot(to) > 0.9999, "{far} m, {i} : {d} au lieu de {to}");
             }
         }
-    }
-
-    #[test]
-    fn ray_hits_triangle() {
-        let t = [Vec3::new(-1.0, -1.0, 5.0), Vec3::new(1.0, -1.0, 5.0), Vec3::new(0.0, 1.0, 5.0)];
-        let (d, n) = ray_triangle(Vec3::ZERO, Vec3::Z, t).unwrap();
-        assert!((d - 5.0).abs() < 1e-5 && n.normalize().z.abs() > 0.999);
-        assert!(ray_triangle(Vec3::new(2.0, 0.0, 0.0), Vec3::Z, t).is_none());
-        // derrière le tireur
-        assert!(ray_triangle(Vec3::ZERO, Vec3::NEG_Z, t).is_none());
     }
 }

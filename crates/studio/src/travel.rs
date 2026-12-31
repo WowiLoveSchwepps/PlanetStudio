@@ -372,6 +372,7 @@ mod tests {
             tracer: false,
             recoil: 1.0,
             seed: 0,
+            throw: None,
         };
         scene.gunfire = vec![burst(weapon, 20), burst(weapon, 60), burst(weapon, 100), burst(other, 100)];
         let step = legs(&scene.actor(id).unwrap().anim.root, None)[0].steps[0];

@@ -9,7 +9,7 @@ rapide en images, commence par le [README](../README.fr.md).
 
 - Assets et personnages : [Navigateur d'assets](#navigateur-dassets) · [Objets de base](#objets-de-base) · [Créer un soldat](#creer-un-soldat) · [Armes et outils en main](#armes-en-main) · [Liens entre acteurs](#liens-entre-acteurs) · [Camouflages](#camouflages) · [Décalcomanies](#decalcomanies)
 - Pose et animation : [Pose](#pose) · [Déplacer un personnage à la souris](#deplacer-un-personnage) · [Copier-coller de pose](#copier-coller-de-pose) · [Grille au sol orientable](#grille-au-sol) · [Sol et marche automatique](#sol-et-marche) · [Timeline à images clés](#timeline) · [Animations du jeu](#animations-du-jeu) · [Mélange d'animations](#melange-danimations) · [Animations FBX (Mixamo)](#animations-fbx) · [Danses de groupe](#danses-de-groupe)
-- Combat et son : [Tirs](#tirs) · [Impacts](#impacts) · [Bruits de pas](#bruits-de-pas)
+- Combat et son : [Tirs](#tirs) · [Grenades](#grenades) · [Impacts](#impacts) · [Bruits de pas](#bruits-de-pas)
 - Caméras et image : [Deux caméras](#deux-cameras) · [Caméra prédéfinie](#camera-predefinie) · [Photo](#photo) · [Post-traitement](#post-traitement) · [Fenêtre Exporter](#fenetre-exporter)
 - Rendu et lumière : [Matériaux du jeu](#materiaux-du-jeu) · [Qualité graphique](#qualite-graphique) · [Soleil](#soleil) · [Ombres](#ombres) · [Ambiances](#ambiances)
 - Cartes et projets : [Décor des cartes](#decor-des-cartes) · [Annuler / rétablir](#annuler-retablir)
@@ -354,6 +354,33 @@ traçantes, recul, et l'impact sur ce qui est touché (décor, sol ou autre pers
   jeu donne à sa matière (métal, terre, roche, neige, glace, bois, verre, chair) ; les armes VS ont
   les leurs. Les roquettes et les grenades explosent, avec débris et écho, et passent à
   leur version lointaine entre 175 et 250 m. Pour un fusil à pompe, un plomb sur trois s'entend.
+
+<a id="grenades"></a>
+
+## Grenades
+
+**Grenades** : sélectionnez un soldat, puis clic droit là où la grenade doit tomber : « 💣 Lancer une
+grenade ici », ou « 💣 Se tourner et lancer ici » pour lui faire face d'abord. « 💣 Lancer », dans
+l'inspecteur, la jette droit devant. Une seule clé, sur la même piste que les tirs, donne tout le
+reste, toujours identique à une image donnée : le geste, le vol en cloche, les rebonds, l'explosion,
+la brûlure au sol et les bruits.
+- **Le geste** est celui du jeu. Il se joue par-dessus n'importe quelle pose, même en marchant : la main
+  droite prend la grenade à la ceinture et la lâche une demi-seconde après la clé, pendant que la
+  gauche garde l'arme. Décochez « Geste du lancer » pour animer le bras vous-même : la grenade part
+  alors de la main à l'image de la clé.
+- **La grenade** : à fragmentation de sa faction, sauf si vous en choisissez une autre dans la liste
+  (fumigène, soin, réparation, résurrection, IEM, flash, commotion, antivéhicule, incendiaire,
+  collante, couteaux de lancer…). Si le soldat en a déjà une [en main](#armes-en-main), c'est elle qui part, et elle
+  y revient pour le lancer suivant.
+- **Le vol** tombe sur le point cliqué, puis rebondit sur le sol, les murs, les caisses, les véhicules et
+  les autres personnages. Un véhicule qui roule emporte la grenade arrêtée sur lui. La vue de travail le montre en pointillés, avec un cercle par rebond et une sphère là où
+  la grenade part. « Cloche » règle la hauteur de l'arc, « Rebond » l'élan rendu par un sol dur (la
+  neige, le sable et l'herbe en rendent moins).
+- **« Part »** choisit ce qui la déclenche : la fin de la mèche, le premier choc ou l'arrêt au sol. Chaque
+  grenade arrive avec le réglage et la mèche du jeu ; un nuage ou un champ de soin a aussi sa durée.
+  La timeline s'allonge au besoin, pour que l'effet se voie en entier.
+- Tout s'annule, s'enregistre avec le projet et se retrouve dans les photos et les vidéos. Un MAX n'a
+  pas de main libre : il ne lance rien.
 
 <a id="impacts"></a>
 
@@ -952,6 +979,9 @@ verticale (enregistrées dans la configuration).
   plus), la matière du sol est inconnue : c'est celle, habituelle, de la carte. « Se
   tourner et tirer ici » ne tourne le corps qu'autour de la verticale : pour une cible en hauteur ou
   aux pieds du soldat, retouchez la pose.
+- Grenades : le geste, les effets, les bruits, la mèche et la vitesse la plus forte sont ceux du jeu ;
+  les rebonds sont des valeurs du studio. L'effet est déduit du nom du modèle. L'eau n'arrête pas une
+  grenade, et l'explosion ne pousse ni ne blesse personne.
 - Les camouflages ne s'appliquent qu'aux matériaux de personnage qui ont un emplacement de
   camouflage et une carte de relief ; les véhicules ne sont pas couverts. Un changement de
   camouflage ou de décalcomanie ne passe pas par Annuler / rétablir. La décalcomanie ne se

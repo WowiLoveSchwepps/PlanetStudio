@@ -2575,6 +2575,8 @@ const SHADOW_LAYERS: usize = 3;
 const DECOR_SHADOW_FAR: f32 = 1500.0;
 /// Pas (m) sur lequel son centre est calé : elle ne suit pas les personnages à chaque image.
 const FAR_SHADOW_STEP: f32 = 64.0;
+/// Distance (m) à un acteur où une grenade lancée a encore son ombre dans la carte des personnages.
+const THROWN_SHADOW: f32 = 3.0;
 /// Recul du plan proche des ombres du décor (m) : un soleil rasant porte l'ombre d'une montagne à
 /// des kilomètres, et le terrain est chargé jusqu'à 2,5 km.
 const DECOR_SHADOW_BACK: f32 = 4000.0;
@@ -4438,6 +4440,7 @@ struct GpuActor {
 }
 
 /// Un acteur à dessiner.
+#[derive(Clone)]
 pub struct DrawItem {
     pub id: u64,
     pub asset: String,
@@ -8692,7 +8695,13 @@ impl Renderer {
     /// pour le lointain.
     fn fit_shadows(&self, items: &[DrawItem]) -> [Option<ShadowFit>; SHADOW_LAYERS] {
         let mut pts: Vec<Vec3> = Vec::new();
+        let at = |it: &DrawItem| it.root.w_axis.truncate();
         for it in items {
+            // une grenade au loin étirerait la carte des personnages, et en brouillerait les ombres
+            let away = |g: &DrawItem| !items.iter().any(|o| o.id & crate::gunfire::FLYING == 0 && at(o).distance(at(g)) < THROWN_SHADOW);
+            if it.id & crate::gunfire::FLYING != 0 && away(it) {
+                continue;
+            }
             let Some(model) = self.models.get(&it.asset) else { continue };
             if !model.bind_bones.is_empty() && model.bind_bones.len() == it.skin.len() {
                 pts.extend(it.skin.iter().zip(&model.bind_bones).map(|(m, p)| m.transform_point3(*p)));

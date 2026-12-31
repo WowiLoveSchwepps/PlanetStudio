@@ -164,6 +164,16 @@ impl Events {
         out
     }
 
+    /// Bruit continu : le jeu le reprend tant que dure ce qui le joue (`…_lp`).
+    pub fn is_loop(&self, id: u32) -> bool {
+        self.names.iter().any(|(n, i)| *i == id && (n.ends_with("_lp") || n.ends_with("_loop")))
+    }
+
+    /// Durée (s) du plus long son d'un événement.
+    pub fn lasts(&self, clips: &Clips, id: u32) -> f32 {
+        self.files(id).iter().filter_map(|f| clips.get(*f)).map(|c| c.data.len() as f32 / c.rate.max(1) as f32).fold(0.0, f32::max)
+    }
+
     fn collect<'a>(&'a self, id: u32, depth: u32, out: &mut Vec<&'a str>) {
         let Some(e) = self.by_id.get(&id).filter(|_| depth > 0) else { return };
         out.extend(e.files.iter().map(|f| f.0.as_str()));

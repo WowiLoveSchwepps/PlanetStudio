@@ -12,16 +12,19 @@
 //! animations de tir. Le lien entre une arme et ses effets n'est dans aucune table lisible : il est
 //! déduit du nom de l'arme ([`Weapon::of`]), comme son bruit ([`Weapon::sound`]). Les vitesses des projectiles et les dispersions sont
 //! des valeurs de ce module, réglables tir par tir.
+//!
+//! Un lancer de grenade est un tir de la même liste ([`Burst::throw`]) : voir [`crate::grenade`].
 
 use crate::clips::{BodyPart, DecodedClip};
 use crate::dance::{Poser, Rig};
 use crate::fx::defs::{FxDefs, LightDef, ParticleDef, Resolved};
 use crate::fx::{self, Anchor, Effects};
+use crate::grenade::{self, Blast, Gestures, Shape, Throw};
 use crate::impacts::{Catalog, Impact};
-use crate::render::DecorLight;
+use crate::render::{DecorLight, DrawItem, Renderer};
 use crate::scene::Scene;
 use crate::sound::{Clip, Clips, Ear, Events, Voice};
-use forgelight::{GameData, Skeleton, Transform};
+use forgelight::{dds, GameData, Model, Skeleton, Transform};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeSet, HashMap};
@@ -59,7 +62,7 @@ const WEAPONS_HASH: u64 = 0xf2de_c8e7_9222_04f4;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Burst {
     pub id: u64,
-    /// arme qui tire (acteur de la scène)
+    /// arme qui tire (acteur de la scène) ; pour un lancer, le soldat lui-même
     pub weapon: u64,
     /// image du premier coup
     pub frame: i32,
@@ -81,9 +84,17 @@ pub struct Burst {
     pub recoil: f32,
     /// tirages au hasard (dispersion, particules)
     pub seed: u32,
+    /// lancer d'une grenade au lieu d'un tir
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub throw: Option<Throw>,
 }
 
 impl Burst {
+    /// Image où la grenade quitte la main : au milieu du geste, ou tout de suite sans lui.
+    pub fn leaves(&self, fps: f32) -> f32 {
+        self.frame as f32 + if self.recoil > 0.0 { grenade::RELEASE * fps } else { 0.0 }
+    }
+
     /// Images entre deux coups.
     pub fn interval(&self, fps: f32) -> f32 {
         60.0 / self.rate.max(1.0) * fps.max(1.0)
@@ -481,7 +492,24 @@ fn sounds(name: &str) -> Vec<String> {
     }
 }
 
-/// Ce que demande une scène : ses armes qui tirent et les matières touchées.
+/// Décor où tombent les balles et les grenades.
+#[derive(Clone)]
+pub struct Place {
+    pub zone: String,
+    /// origine du studio dans le repère de la carte
+    pub origin: Vec3,
+    pub relief: Option<Arc<crate::relief::Relief>>,
+}
+
+impl Place {
+    /// Ses surfaces, toutes pentes comprises.
+    pub fn floor(&self) -> Option<crate::relief::Footing> {
+        Some(crate::relief::Footing { relief: self.relief.clone()?, ground: self.origin.y, max_slope: 90.0 })
+    }
+}
+
+/// Ce que demande une scène : ses armes qui tirent et les matières touchées ; pour une grenade, dont
+/// la chute ne se sait pas d'avance, toutes les matières (nom vide).
 pub type Needs = BTreeSet<(String, String)>;
 
 pub fn needs(scene: &Scene) -> Needs {
@@ -490,6 +518,9 @@ pub fn needs(scene: &Scene) -> Needs {
         .iter()
         .filter_map(|b| {
             let a = scene.actor(b.weapon)?;
+            if b.throw.is_some() {
+                return Some((scene.grenade_thrown(b)?.to_ascii_lowercase(), String::new()));
+            }
             Weapon::of(&a.asset)?;
             Some((a.asset.to_ascii_lowercase(), b.material.to_ascii_uppercase()))
         })
@@ -516,11 +547,85 @@ pub struct Kit {
     impact_life: f32,
 }
 
+/// Une grenade, prête à voler et à exploser.
+pub struct Bomb {
+    pub model: Arc<Model>,
+    /// à envoyer au rendu avec le modèle
+    pub textures: Vec<(String, dds::Image)>,
+    shape: Shape,
+    kind: grenade::Kind,
+    /// effet composite → ce qu'il joue
+    blasts: HashMap<&'static str, Resolved>,
+    /// vie (s) de la dernière particule, l'émission en moins
+    life: f32,
+    /// bruits à la place de ceux de l'effet
+    sounds: Vec<u32>,
+}
+
+impl Bomb {
+    fn load(game: &GameData, d: &FxDefs, asset: &str) -> anyhow::Result<Bomb> {
+        let model = game.load_model(asset)?;
+        let mut textures: Vec<(String, dds::Image)> = Vec::new();
+        for t in model.meshes.iter().flat_map(|m| m.render_textures()) {
+            if textures.iter().any(|(n, _)| n.eq_ignore_ascii_case(t)) {
+                continue;
+            }
+            match game.load_texture_gpu(t) {
+                Ok(img) => textures.push((t.clone(), img)),
+                Err(e) => eprintln!("texture {t} : {e:#}"),
+            }
+        }
+        let kind = grenade::Kind::of(asset);
+        let names = MATERIALS.iter().filter_map(|m| kind.composite(m.0));
+        let mut blasts: HashMap<&'static str, Resolved> = names.map(|n| (n, d.composite(None, n))).collect();
+        if let Blast::Table(shot, material) = kind.blast {
+            blasts.insert(shot, d.impact(shot, material));
+        }
+        for r in blasts.values_mut() {
+            r.particles.retain(|p| !p.first_person);
+        }
+        let sounds = kind.sounds.iter().filter_map(|s| d.sounds.find(s)).collect();
+        Ok(Bomb { shape: Shape::of(model.bounds_min, model.bounds_max), model: Arc::new(model), textures, kind, blasts, life: 0.0, sounds })
+    }
+
+    /// Effet de l'explosion sur une matière.
+    fn blast(&self, material: &str) -> Option<&Resolved> {
+        match self.kind.blast {
+            Blast::Table(shot, _) => self.blasts.get(shot),
+            _ => self.blasts.get(self.kind.composite(material)?),
+        }
+    }
+
+    fn heard<'a>(&'a self, blast: Option<&'a Resolved>) -> &'a [u32] {
+        if self.sounds.is_empty() { blast.map_or(&[], |b| &b.sounds) } else { &self.sounds }
+    }
+
+    /// Squelette au repos du modèle posé en `root`.
+    fn skin(&self, root: Mat4) -> Vec<Mat4> {
+        let sk = &self.model.skeleton;
+        if sk.bones.is_empty() { vec![root] } else { sk.skin_matrices(&sk.world_matrices(&sk.rest_pose(), root)) }
+    }
+}
+
+/// Matière où explose une grenade en l'air.
+const AIR: &str = "METAL";
+
+/// Bruits d'un lancer : le geste, le lâcher, les chocs forts et les petits.
+const GESTURE: &str = "Foly_Grenade_Throw_Start";
+const TOSS: &str = "WPN_Grenade_Toss";
+const KNOCK: &str = "WPN_Grenade_Impact_Heavy";
+const LANDING: &str = "WPN_Grenade_Impact_Landing";
+/// Vitesse (m/s) d'un choc à plein volume, et celle qui sépare les forts des petits.
+const LOUD: f32 = 8.0;
+const HARD: f32 = 3.0;
+
 /// Effets des armes de la scène.
 #[derive(Default)]
 pub struct Arsenal {
     pub needs: Needs,
     pub kits: HashMap<String, Kit>,
+    /// grenades lancées, par modèle (minuscules)
+    pub bombs: HashMap<String, Bomb>,
     /// cadence (coups/min) des armes automatiques, par modèle (minuscules)
     pub rates: HashMap<String, f32>,
     /// à envoyer au rendu ([`crate::render::Renderer::set_shot_effects`])
@@ -560,6 +665,21 @@ fn lasts(fx: &Resolved, span: f32, lives: &HashMap<&str, f32>) -> f32 {
 }
 
 impl Arsenal {
+    /// Envoie au rendu les effets et les grenades.
+    pub fn upload(&mut self, renderer: &mut Renderer) {
+        renderer.set_shot_effects(&std::mem::take(&mut self.effects));
+        for (asset, b) in &mut self.bombs {
+            for (name, img) in std::mem::take(&mut b.textures) {
+                if !renderer.has_texture(&name) {
+                    renderer.upload_texture(&name, &img);
+                }
+            }
+            if !renderer.has_model(&flying_name(asset)) {
+                renderer.upload_model(&flying_name(asset), &b.model);
+            }
+        }
+    }
+
     /// Lit les effets des armes demandées (à faire hors du fil de l'interface : la première lecture
     /// des définitions du jeu prend une à deux secondes).
     pub fn load(game: &GameData, needs: Needs) -> Arsenal {
@@ -567,7 +687,15 @@ impl Arsenal {
         let text = |h: u64| game.index.read_hash(h).map(|d| String::from_utf8_lossy(&d).into_owned()).unwrap_or_default();
         let rates = refire(&text(ITEMS_HASH), &text(WEAPONS_HASH));
         let mut kits: HashMap<String, Kit> = HashMap::new();
+        let mut bombs: HashMap<String, Bomb> = HashMap::new();
         for (asset, material) in &needs {
+            if material.is_empty() {
+                match Bomb::load(game, &defs, asset) {
+                    Ok(b) => drop(bombs.insert(asset.clone(), b)),
+                    Err(e) => eprintln!("grenade {asset} : {e:#}"),
+                }
+                continue;
+            }
             let Some(w) = Weapon::of(asset) else { continue };
             let kit = kits.entry(asset.clone()).or_insert_with(|| {
                 let ms = 60_000.0 / rates.get(asset).copied().unwrap_or(w.rate).max(1.0);
@@ -582,6 +710,9 @@ impl Arsenal {
                 files.extend(r.particles.iter().chain(&r.fxd).map(|p| p.file.to_ascii_lowercase()));
             }
             tracers.extend(k.tracer.iter().map(|t| t.0.clone()));
+        }
+        for r in bombs.values().flat_map(|b| b.blasts.values()) {
+            files.extend(r.particles.iter().chain(&r.fxd).map(|p| p.file.to_ascii_lowercase()));
         }
         let effects = fx::load_files(game, files.iter().map(String::as_str), tracers.iter().map(String::as_str));
         let lives: HashMap<&str, f32> = effects
@@ -599,9 +730,14 @@ impl Arsenal {
             k.flight_life = lasts(&k.flight, 0.0, &lives);
             k.impact_life = k.impacts.values().map(|r| lasts(r, SPAN, &lives)).fold(0.0, f32::max);
         }
+        for b in bombs.values_mut() {
+            b.life = b.blasts.values().map(|r| lasts(r, 0.0, &lives)).fold(0.0, f32::max);
+        }
         let shots = kits.values().filter_map(|k| k.sound).flat_map(|(shot, tail)| [Some(shot), tail]).flatten();
         let hits = kits.values().flat_map(|k| k.impacts.values()).flat_map(|r| r.sounds.iter().copied());
-        let heard = shots.chain(hits).collect::<BTreeSet<_>>().into_iter();
+        let thrown = [GESTURE, TOSS, KNOCK, LANDING].iter().filter(|_| !bombs.is_empty()).filter_map(|n| defs.sounds.find(n));
+        let blasts = bombs.values().flat_map(|b| b.sounds.iter().chain(b.blasts.values().flat_map(|r| &r.sounds)).copied());
+        let heard = shots.chain(hits).chain(thrown).chain(blasts).collect::<BTreeSet<_>>().into_iter();
         let clips = heard
             .flat_map(|id| defs.sounds.files(id))
             .collect::<BTreeSet<_>>()
@@ -614,7 +750,7 @@ impl Arsenal {
                 }
             })
             .collect();
-        Arsenal { needs, kits, rates, effects, clips, defs: Some(defs) }
+        Arsenal { needs, kits, bombs, rates, effects, clips, defs: Some(defs) }
     }
 
     /// Les définitions du jeu sont-elles lues ?
@@ -703,8 +839,96 @@ pub struct Fired {
     pub marks: Vec<Impact>,
 }
 
+/// La trajectoire d'un lancer ; `None` tant que sa grenade n'est pas lue.
+fn trajectory(scene: &mut Scene, arsenal: &Arsenal, b: &Burst, fps: f32, place: Option<&Place>) -> Option<(String, Arc<grenade::Thrown>)> {
+    let asset = scene.grenade_thrown(b)?;
+    let shape = arsenal.bombs.get(&asset.to_ascii_lowercase())?.shape;
+    let t = grenade::thrown(scene, b, &asset, shape, fps, place)?;
+    Some((asset, t))
+}
+
+/// Numéros des grenades en vol au rendu, à part de ceux des acteurs.
+pub const FLYING: u64 = 1 << 62;
+
+/// Nom d'un modèle de grenade au rendu, à part de celui d'un acteur : le rendu oublie les modèles
+/// d'après leur nom.
+fn flying_name(asset: &str) -> String {
+    format!("grenade/{}", asset.to_ascii_lowercase())
+}
+
+/// Les grenades à dessiner à l'image `frame`, en plus de celles que les soldats ont en main : prises
+/// à la ceinture, en vol, ou au sol.
+pub fn flying(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, place: Option<&Place>) -> Vec<DrawItem> {
+    let fps = fps.max(1.0);
+    let throws: Vec<Burst> = scene.gunfire.iter().filter(|b| b.throw.is_some() && b.frame as f32 <= frame).cloned().collect();
+    let mut out = Vec::new();
+    for b in &throws {
+        let (root, asset) = if frame < b.leaves(fps) {
+            // prise à la ceinture, si elle n'était pas déjà dans la main
+            let taken = (frame - b.frame as f32) / fps >= grenade::GRAB;
+            if !taken || scene.held_grenade(b.weapon).is_some() || !scene.actor(b.weapon).is_some_and(|a| a.visible) {
+                continue;
+            }
+            let Some(m) = grenade::in_hand(scene, b.weapon, frame) else { continue };
+            (m, scene.grenade_thrown(b).unwrap_or_default())
+        } else {
+            let Some((asset, t)) = trajectory(scene, arsenal, b, fps, place) else { continue };
+            // une arme de jet reste plantée
+            if frame >= t.last_frame(fps) && t.kind.blast != Blast::Nothing {
+                continue;
+            }
+            (t.matrix(scene, frame, fps), asset)
+        };
+        let Some(bomb) = arsenal.bombs.get(&asset.to_ascii_lowercase()) else { continue };
+        out.push(DrawItem {
+            id: FLYING | b.id,
+            asset: flying_name(&asset),
+            skin: bomb.skin(root),
+            root,
+            highlight: false,
+            camo: Default::default(),
+            decal: Default::default(),
+            tread: 0.0,
+            prev_skin: Vec::new(),
+        });
+    }
+    out
+}
+
+/// Explosion d'une grenade à l'image `frame`. (La trajectoire est calculée même avant le lancer :
+/// la timeline en montre la fin.)
+#[allow(clippy::too_many_arguments)]
+fn explode(scene: &mut Scene, arsenal: &Arsenal, b: &Burst, frame: f32, fps: f32, place: Option<&Place>, catalog: &Catalog, out: &mut Fired) {
+    let Some((asset, t)) = trajectory(scene, arsenal, b, fps, place) else { return };
+    let end = t.end_frame(fps);
+    let Some(bomb) = arsenal.bombs.get(&asset.to_ascii_lowercase()).filter(|_| end <= frame) else { return };
+    let since = (frame - end) / fps + (0.5 / fps).min(MAX_HALF_FRAME);
+    let (at, n, under) = t.blast(scene, frame, fps);
+    let material = under.as_ref().map_or(AIR, |u| &u.material);
+    let seed = |i: u32| (hash([b.seed, 0, 0, 16 + i]) * 8_388_607.0).floor();
+    let span = t.stays.max(SPAN);
+    if let Some(blast) = bomb.blast(material).filter(|_| since < span + bomb.life) {
+        let m = facing(at + n * IMPACT_LIFT, Vec3::Y, n);
+        for (i, x) in blast.particles.iter().chain(&blast.fxd).enumerate() {
+            let a = fx::once(m * x.local, seed(i as u32), since, span, 0.0);
+            out.effects.entry(x.file.to_ascii_lowercase()).or_default().push(a);
+        }
+        // (une lumière sans durée brille tant que l'effet joue)
+        let lit = blast.lights.iter().filter(|l| l.duration > 0.0 || since < span);
+        out.lights.extend(lit.filter_map(|l| fx::once_light(l, m * l.local, since)));
+    }
+    // la brûlure reste sur le décor, pas sur un véhicule ou un soldat
+    let Some((place, under)) = place.zip(under.filter(|u| u.body.is_none())) else { return };
+    let there = t.leave + t.flight.steps.last().map_or(0.0, |s| s.t) * fps;
+    let burn = grenade::scorch_on(&under.material).filter(|_| t.kind.scorch && frame + 1e-3 >= there.max(end));
+    if let Some(def) = burn.and_then(|d| catalog.get(d)) {
+        let came = under.point - t.flight.steps[0].p;
+        out.marks.push(Impact::new(def, &place.zone, under.point + place.origin, under.normal, came, (b.seed as u64) << 32));
+    }
+}
+
 /// Tirage (0 à 1) propre à une rafale, un coup, un projectile et un rang.
-fn hash(parts: [u32; 4]) -> f32 {
+pub fn hash(parts: [u32; 4]) -> f32 {
     let mut h = 0x811c_9dc5u32;
     for p in parts {
         h = (h ^ p).wrapping_mul(0x0100_0193);
@@ -753,18 +977,23 @@ fn facing(p: Vec3, axis: Vec3, dir: Vec3) -> Mat4 {
     Mat4::from_rotation_translation(Quat::from_rotation_arc(axis, dir.normalize_or(axis)), p)
 }
 
-/// Les tirs de la scène à l'image `frame`. `decor` : carte affichée et origine du studio dans son
-/// repère, pour les trous de balles. La pose courante des acteurs n'est pas touchée.
-pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: Option<(&str, Vec3)>, catalog: &Catalog) -> Fired {
+/// Les tirs de la scène à l'image `frame`. `place` : carte affichée, pour les trous de balles et les
+/// rebonds des grenades. La pose courante des acteurs n'est pas touchée.
+pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, place: Option<&Place>, catalog: &Catalog) -> Fired {
     let mut out = Fired::default();
     if scene.gunfire.is_empty() {
         return out;
     }
     let Some(defs) = &arsenal.defs else { return out };
     let fps = fps.max(1.0);
+    scene.flights.recheck();
     let half = (0.5 / fps).min(MAX_HALF_FRAME);
     let bursts = scene.gunfire.clone();
     for b in &bursts {
+        if b.throw.is_some() {
+            explode(scene, arsenal, b, frame, fps, place, catalog, &mut out);
+            continue;
+        }
         if (b.frame as f32) > frame {
             continue;
         }
@@ -840,12 +1069,12 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
                     }
                     out.lights.extend(hit.lights.iter().filter_map(|l| fx::once_light(l, m * l.local, since)));
                 }
-                if let Some((zone, origin)) = decor {
+                if let Some(Place { zone, origin, .. }) = place {
                     let pick = seed(p as u32, 96) as usize;
                     let def = hit.decals.get(pick % hit.decals.len().max(1)).and_then(|d| catalog.get(d));
                     if let Some(def) = def {
                         let s = (b.seed as u64) << 32 | (k as u64) << 8 | p as u64;
-                        out.marks.push(Impact::new(def, zone, end + origin, n, end - start, s));
+                        out.marks.push(Impact::new(def, zone, end + *origin, n, end - start, s));
                     }
                 }
             }
@@ -857,15 +1086,87 @@ pub fn fire(scene: &mut Scene, arsenal: &Arsenal, frame: f32, fps: f32, decor: O
 /// Durée (s) au-delà de laquelle un bruit de tir ou d'impact est fini.
 const RING: f32 = 8.0;
 
+/// Bruits d'un lancer commencés de l'image `from` à l'image `to` : le geste, le lâcher, les rebonds et
+/// l'explosion.
+#[allow(clippy::too_many_arguments)]
+fn throw_sounds(
+    scene: &mut Scene,
+    arsenal: &Arsenal,
+    defs: &FxDefs,
+    b: &Burst,
+    (from, to): (f32, f32),
+    fps: f32,
+    place: Option<&Place>,
+    ear: &impl Fn(&mut Scene, f32) -> Ear,
+    out: &mut Vec<Voice>,
+) {
+    let Some((asset, t)) = trajectory(scene, arsenal, b, fps, place) else { return };
+    let Some(bomb) = arsenal.bombs.get(&asset.to_ascii_lowercase()) else { return };
+    let mut play = |scene: &mut Scene, id: u32, at: f32, pos: Vec3, rank: u64, volume: f32| {
+        if at < from || at >= to {
+            return;
+        }
+        let ear = ear(scene, at);
+        let first = out.len();
+        defs.sounds.play(&arsenal.clips, id, at as f64 / fps as f64, pos, &ear, (b.seed as u64) << 32 | rank, out);
+        let new: Vec<Voice> = out.drain(first..).map(|v| v.scaled(volume)).collect();
+        out.extend(new);
+    };
+    let start = t.flight.steps[0].p;
+    if scene.actor(b.weapon).is_some_and(|a| a.visible) {
+        let gesture = [(GESTURE, b.frame as f32), (TOSS, t.leave)];
+        for (i, (name, at)) in gesture.into_iter().enumerate().skip((b.recoil <= 0.0) as usize) {
+            if let Some(id) = defs.sounds.find(name) {
+                play(scene, id, at, start, i as u64, 1.0);
+            }
+        }
+    }
+    let end = t.end_frame(fps);
+    // (l'explosion couvre le choc qui la déclenche ; une arme de jet n'a que lui)
+    let heard = |k: &grenade::Bounce| k.t != t.flight.end || t.kind.blast == Blast::Nothing;
+    for (i, k) in t.flight.bounces.iter().enumerate().filter(|(_, k)| heard(k)) {
+        let name = if k.speed > HARD { KNOCK } else { LANDING };
+        if let Some(id) = defs.sounds.find(name) {
+            play(scene, id, t.leave + k.t * fps, k.p, 16 + i as u64, (k.speed / LOUD).clamp(0.1, 1.0));
+        }
+    }
+    let (at, _, under) = t.blast(scene, end, fps);
+    let blast = bomb.blast(under.as_ref().map_or(AIR, |u| &u.material));
+    for (i, &id) in bomb.heard(blast).iter().enumerate() {
+        // le bourdonnement d'un champ reprend tant qu'il dure
+        let step = defs.sounds.lasts(&arsenal.clips, id).max(0.1);
+        let times = if t.stays > step { (t.stays / step).ceil() as u32 } else { 1 };
+        let times = if defs.sounds.is_loop(id) { times } else { 1 };
+        for k in 0..times {
+            // (un champ se déplace avec ce qui le porte)
+            let f = end + k as f32 * step * fps;
+            let at = if k == 0 || f < from || f >= to { at } else { t.blast(scene, f, fps).0 };
+            play(scene, id, f, at, 1 << 20 | (i as u64) << 12 | k as u64, 1.0);
+        }
+    }
+}
+
 /// Bruits des tirs et de leurs impacts (à l'arrivée de la balle) commencés de l'image `from` à l'image `to` (exclue), instants comptés depuis
 /// l'image 0. `ear` : la caméra qui écoute, à une image donnée. Aux bornes d'une lecture ou d'un
 /// export, ceux d'avant résonnent encore : voir [`ringing`].
-pub fn sounds_between(scene: &mut Scene, arsenal: &Arsenal, from: f32, to: f32, fps: f32, ear: impl Fn(&mut Scene, f32) -> Ear) -> Vec<Voice> {
+pub fn sounds_between(
+    scene: &mut Scene,
+    arsenal: &Arsenal,
+    (from, to): (f32, f32),
+    fps: f32,
+    place: Option<&Place>,
+    ear: impl Fn(&mut Scene, f32) -> Ear,
+) -> Vec<Voice> {
     let mut out = Vec::new();
     let Some(defs) = &arsenal.defs else { return out };
     let fps = fps.max(1.0);
+    scene.flights.recheck();
     for b in scene.gunfire.clone() {
         if b.frame as f32 >= to {
+            continue;
+        }
+        if b.throw.is_some() {
+            throw_sounds(scene, arsenal, defs, &b, (from, to), fps, place, &ear, &mut out);
             continue;
         }
         let Some(actor) = scene.actor(b.weapon) else { continue };
@@ -918,14 +1219,19 @@ pub fn ringing(frame: f32, fps: f32) -> f32 {
     frame - RING * fps.max(1.0)
 }
 
-/// Animations de tir du soldat, jouées par la scène au moment des coups.
+/// Animations de tir et de lancer du soldat, jouées par la scène au moment des coups.
 #[derive(Clone)]
 pub struct Kicks {
     pub clips: Arc<HashMap<&'static str, DecodedClip>>,
+    pub throws: Arc<Gestures>,
     pub fps: f32,
 }
 
 impl Kicks {
+    pub fn new(net: &forgelight::morpheme::Network, fps: f32) -> Kicks {
+        Kicks { clips: Arc::new(Kicks::load(net)), throws: Arc::new(Gestures::load(net)), fps }
+    }
+
     pub fn load(net: &forgelight::morpheme::Network) -> HashMap<&'static str, DecodedClip> {
         let clips = net.main_clips();
         recoil_clips()
@@ -1013,6 +1319,7 @@ mod tests {
             tracer: true,
             recoil: 1.0,
             seed: 7,
+            throw: None,
         }
     }
 
@@ -1247,6 +1554,45 @@ mod tests {
         }
     }
 
+    /// La marche automatique écrit tout le corps : le recul et le lancer passent par-dessus.
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn one_shoots_and_throws_while_walking() {
+        let game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let net = game.load_network(crate::walk::NETWORK).unwrap();
+        let mut scene = Scene::default();
+        let mut add = |n: &str| scene.add(n, std::sync::Arc::new(game.load_model(n).unwrap()));
+        let (who, gun) = (add("Armor_TR_Male_HeavyAssault_Base.adr"), add("Weapon_TR_AssaultRifle001.adr"));
+        scene.actor_mut(gun).unwrap().attachment = Some(crate::scene::Attachment::Bone { parent: who, bone: "R_WEAPON".into() });
+        for (frame, z) in [(0, 0.0), (90, 5.0)] {
+            let at = Transform { translation: Vec3::Z * z, rotation: Quat::IDENTITY, scale: Vec3::ONE };
+            scene.actor_mut(who).unwrap().key_root(frame, at, crate::anim::Interp::Linear, true);
+        }
+        let gaits = std::sync::Arc::new(crate::walk::Gaits::load(&net, "Rifle").unwrap());
+        scene.walking = Some(crate::walk::Walking { gaits, fps: 30.0 });
+        scene.kicks = Some(Kicks::new(&net, 30.0));
+        // le fusil, la main droite et le pied gauche
+        let at = |scene: &mut Scene, frame: f32| {
+            let bone = |a: &crate::scene::Actor, n: &str| a.world[a.bone_index(n).unwrap()].w_axis.truncate();
+            let gun = scene.world_at(gun, frame).unwrap();
+            let (hand, foot) = scene.pose_at(who, frame, |a| (bone(a, "R_WRIST"), bone(a, "L_ANKLE"))).unwrap();
+            (gun, hand, foot)
+        };
+        let shot = Burst { weapon: gun, ..burst() };
+        // (2 images après le coup, et juste avant que la grenade quitte la main)
+        let when = shot.frame as f32 + 2.0;
+        let (gun0, hand0, foot0) = at(&mut scene, when);
+        scene.gunfire = vec![shot.clone()];
+        let (gun1, _, foot1) = at(&mut scene, when);
+        assert!(gun1.w_axis.distance(gun0.w_axis) > 0.01, "aucun recul en marchant");
+        assert!(foot1.distance(foot0) < 1e-4, "le recul déplace le pied");
+        let throw = Some(crate::grenade::Throw::new("Weapon_TR_HandGrenade001.adr"));
+        scene.gunfire = vec![Burst { weapon: who, frame: shot.frame + 2 - 13, throw, ..shot }];
+        let (_, hand1, foot1) = at(&mut scene, when);
+        assert!(hand1.distance(hand0) > 0.2, "aucun geste de lancer en marchant : {}", hand1.distance(hand0));
+        assert!(foot1.distance(foot0) < 1e-4, "le lancer déplace le pied");
+    }
+
     /// Deux rafales de la même arme en même temps ne tordent pas le tireur deux fois.
     #[test]
     #[ignore = "données du jeu : PS2_DIR"]
@@ -1257,7 +1603,7 @@ mod tests {
         let mut add = |n: &str| scene.add(n, std::sync::Arc::new(game.load_model(n).unwrap()));
         let (who, gun) = (add("Armor_TR_Male_HeavyAssault_Base.adr"), add("Weapon_TR_AssaultRifle001.adr"));
         scene.actor_mut(gun).unwrap().attachment = Some(crate::scene::Attachment::Bone { parent: who, bone: "R_WEAPON".into() });
-        scene.kicks = Some(Kicks { clips: std::sync::Arc::new(Kicks::load(&net)), fps: 30.0 });
+        scene.kicks = Some(Kicks::new(&net, 30.0));
         let rest = scene.world_at(gun, 12.0).unwrap();
         let one = Burst { weapon: gun, ..burst() };
         scene.gunfire = vec![one.clone()];
@@ -1285,7 +1631,7 @@ mod tests {
         let arsenal = Arsenal::load(&game, needs(&scene));
         let ear = Ear::of(&crate::camera::ViewParams::new(Vec3::new(3.0, 1.0, 50.0), Vec3::Z * 50.0, 50.0));
         let heard = |scene: &mut Scene, from: f32, to: f32| {
-            let v = sounds_between(scene, &arsenal, from, to, 30.0, |_, _| ear);
+            let v = sounds_between(scene, &arsenal, (from, to), 30.0, None, |_, _| ear);
             v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()
         };
         let mut whole = heard(&mut scene, 0.0, 90.0);
@@ -1307,5 +1653,100 @@ mod tests {
         // 600 coups/min à 30 images/s : un coup toutes les 3 images
         assert!((b.interval(30.0) - 3.0).abs() < 1e-4);
         assert!((b.last_frame(30.0) - 16.0).abs() < 1e-4);
+    }
+
+    /// Toutes les grenades du jeu se chargent ; chacune se voit et s'entend en partant (jeu installé).
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn every_grenade_goes_off() {
+        let mut game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        game.load_namelist(&forgelight::default_namelist_path(), &Default::default()).unwrap();
+        let mut names = game.index.names_with_ext("adr");
+        names.retain(|n| crate::loadout::is_grenade(n));
+        names.sort();
+        let needs: Needs = names.iter().map(|n| (n.to_ascii_lowercase(), String::new())).collect();
+        let a = Arsenal::load(&game, needs);
+        let defs = a.defs.as_ref().unwrap();
+        assert!(names.len() > 25, "{names:?}");
+        let mut wrong = Vec::new();
+        for n in &names {
+            let Some(b) = a.bombs.get(&n.to_ascii_lowercase()) else {
+                wrong.push(n);
+                continue;
+            };
+            let seen = |m: &str| b.blast(m).map_or(0, |r| r.particles.len() + r.fxd.len());
+            let blast = b.blast("METAL");
+            let heard: Vec<_> = b.heard(blast).iter().map(|&i| format!("{} ({} fichiers{})", defs.sounds.name(i).unwrap_or("?"), defs.sounds.files(i).len(), if defs.sounds.is_loop(i) { ", en boucle" } else { "" })).collect();
+            let size = b.shape;
+            println!("{n} | {:?} | {} effets, {} lumières, {:.1} s | {heard:?} | {:.3}", b.kind.blast, seen("METAL"), blast.map_or(0, |r| r.lights.len()), b.life, size.half);
+            let mute = b.heard(blast).iter().all(|&i| defs.sounds.files(i).is_empty());
+            let decoy = n.contains("Thin");
+            if b.kind.blast != Blast::Nothing && (mute || (seen("METAL") == 0 && !decoy)) || size.half.max_element() > 0.3 {
+                wrong.push(n);
+            }
+        }
+        for s in [GESTURE, TOSS, KNOCK, LANDING] {
+            assert!(defs.sounds.find(s).is_some_and(|i| !defs.sounds.files(i).is_empty()), "{s}");
+        }
+        assert!(wrong.is_empty(), "{wrong:?}");
+    }
+
+    /// Un lancer s'entend pareil par tranches et d'un bloc : geste, lâcher, rebonds, explosion.
+    #[test]
+    #[ignore = "données du jeu : PS2_DIR"]
+    fn a_throw_sounds_the_same_in_slices() {
+        let game = GameData::open(std::path::Path::new(&std::env::var("PS2_DIR").unwrap())).unwrap();
+        let mut scene = Scene::default();
+        let who = scene.add("Armor_TR_Male_HeavyAssault_Base.adr", Arc::new(game.load_model("Armor_TR_Male_HeavyAssault_Base.adr").unwrap()));
+        scene.kicks = Some(Kicks::new(&game.load_network(crate::walk::NETWORK).unwrap(), 30.0));
+        let throw = |id, frame, g: &str| Burst { id, weapon: who, frame, target: [0.0, 0.0, 9.0], normal: Some([0.0, 1.0, 0.0]), throw: Some(Throw::new(g)), ..burst() };
+        scene.gunfire = vec![throw(1, 0, "Weapon_TR_HandGrenade001.adr"), throw(2, 60, "Weapon_Common_HealGrenade.adr")];
+        let arsenal = Arsenal::load(&game, needs(&scene));
+        let ear = Ear::of(&crate::camera::ViewParams::new(Vec3::new(3.0, 1.0, 5.0), Vec3::Z * 5.0, 50.0));
+        let heard = |scene: &mut Scene, from: f32, to: f32| {
+            let v = sounds_between(scene, &arsenal, (from, to), 30.0, None, |_, _| ear);
+            v.iter().map(|v| format!("{v:?}")).collect::<Vec<_>>()
+        };
+        let mut whole = heard(&mut scene, 0.0, 900.0);
+        let mut slices: Vec<String> = (0..1200).flat_map(|i| heard(&mut scene, i as f32 * 0.75, (i + 1) as f32 * 0.75)).collect();
+        whole.sort();
+        slices.sort();
+        assert!(whole.len() > 12, "{whole:#?}");
+        assert_eq!(whole, slices);
+        // quatre secondes après le lâcher
+        let boom = scene.flights.get(1).unwrap().end_frame(30.0);
+        assert!((boom - 135.0).abs() < 0.01, "{boom}");
+        scene.gunfire.pop();
+        assert!(heard(&mut scene, 100.0, 134.9).is_empty() && !heard(&mut scene, 134.9, 136.0).is_empty());
+        // une arme de jet n'explose pas : son choc s'entend
+        const KNIFE: &str = "Weapon_Common_ThrowingStars01.adr";
+        let boom = std::mem::replace(&mut scene.gunfire, vec![throw(3, 0, KNIFE)]);
+        let arsenal_knife = Arsenal::load(&game, needs(&scene));
+        let t = trajectory(&mut scene, &arsenal_knife, &throw(3, 0, KNIFE), 30.0, None).unwrap().1;
+        assert_eq!((t.kind.blast, t.flight.bounces.len()), (Blast::Nothing, 1));
+        let hit = t.leave + t.flight.end * 30.0;
+        let knock = sounds_between(&mut scene, &arsenal_knife, (hit - 0.5, hit + 0.5), 30.0, None, |_, _| ear);
+        assert!(!knock.is_empty());
+        scene.gunfire = boom;
+        // une lumière et des effets juste après, une brûlure seulement sur un décor
+        let catalog = Catalog::load(&game);
+        assert!(fire(&mut scene, &arsenal, 130.0, 30.0, None, &catalog).effects.is_empty());
+        let f = fire(&mut scene, &arsenal, 136.0, 30.0, None, &catalog);
+        assert!(!f.effects.is_empty() && f.marks.is_empty());
+        assert_eq!(flying(&mut scene, &arsenal, 100.0, 30.0, None).len(), 1);
+        assert!(flying(&mut scene, &arsenal, 136.0, 30.0, None).is_empty());
+        // sur un décor (une dalle à y = 0), elle laisse sa marque, dans le repère de la carte
+        let p = |x: f32, z: f32| Vec3::new(x, 0.0, z) * 90.0;
+        let slab = vec![[p(-1.0, -1.0), p(1.0, -1.0), p(-1.0, 1.0)], [p(1.0, -1.0), p(1.0, 1.0), p(-1.0, 1.0)]];
+        let relief = crate::relief::Relief::new(Vec::new(), slab).map(Arc::new);
+        let place = Place { zone: "Indar".into(), origin: Vec3::X * 1000.0, relief };
+        assert!(fire(&mut scene, &arsenal, 130.0, 30.0, Some(&place), &catalog).marks.is_empty());
+        let marks = fire(&mut scene, &arsenal, 5000.0, 30.0, Some(&place), &catalog).marks;
+        let rest = scene.flights.get(1).unwrap().flight.under.as_ref().unwrap().point;
+        assert_eq!((marks.len(), marks[0].def.as_str()), (1, "Scorch_Explosion_Grenade"));
+        assert!(Vec3::from(marks[0].pos).distance(rest + place.origin) < 0.01, "{:?} au lieu de {rest}", marks[0].pos);
+        for m in MATERIALS.iter().filter_map(|m| grenade::scorch_on(m.0)) {
+            assert!(catalog.get(m).is_some(), "{m}");
+        }
     }
 }

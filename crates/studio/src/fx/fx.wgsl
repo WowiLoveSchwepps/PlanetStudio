@@ -326,7 +326,9 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
     var age = fract(tt);
     var t = age * life;
     if (single) {
-        if (em.once.y > 0.5) {
+        // débit d'un `.fxd` (2) : sans arrêt pour un effet qui dure sur place (champ d'une grenade)
+        let lasting = raw[2].w > life && raw[3].w <= 0.0;
+        if (em.once.y > 0.5 && (em.once.y < 1.5 || lasting)) {
             // émission continue pendant la durée de l'effet
             let span = select(raw[2].w, min(raw[2].w, em.once.z), em.once.z > 0.0);
             let birth = now - t;
@@ -514,6 +516,8 @@ fn vs_fx(@builtin(vertex_index) vi: u32, @builtin(instance_index) inst: u32) -> 
                 kb *= clamp((cj.w - em.trail.y) / (em.trail.z - em.trail.y), 0.0, 1.0);
             }
         }
+        // `beamParticle` éclairé : fondu contre le décor sur demi-largeur × `Softness`
+        if (em.xml.w > 0.5 && em.light.y > 0.5) { o.sw = em.xml.x * w * 0.5; }
         var a = col.a * kb;
         // `.fxd` : couleur prémultipliée (alpha nul : purement additive)
         let pmb = em.fx2.w > 0.5;
@@ -789,6 +793,21 @@ fn fx_color(i: FOut) -> vec4<f32> {
         }
         let ft = fx_fog(i.wpos);
         return fx_out(vec4<f32>(rgb * (1.0 - ft.a) + ft.rgb * ft.a * a, a) * soft_k(i));
+    }
+    if (kind == 2 && em.light.y > 0.5) {
+        // `beamParticle` éclairé (`LitMode` 1, sans relief : fumée d'une explosion, traînée
+        // d'avion) : texture × masque × couleur, sous le quart du soleil et le ciel ; seul ce que
+        // la couleur × 2^(`Brightness` − 8) a au-delà de 1 brille de lui-même. Le jeu multiplie
+        // une seconde fois par la couleur sous `BlackPoint` 1,1
+        let k = exp2(em.light.x - 8.0);
+        let base = tc.rgb * tm.rgb * i.color.rgb;
+        let up = vec3<f32>(0.0, 1.0, 0.0);
+        let light = g.sun.rgb * fx_shadow(i.wpos, up) * 0.25 + fx_ambient(up);
+        var rgb = base * (min(k, 1.0) * light + max(i.color.rgb * k - 1.0, vec3<f32>(0.0)) * FX_UNIT);
+        if (em.xml.z < 1.1) { rgb = rgb * i.color.rgb; }
+        let a = clamp(erode(tc.a * tm.a * soft_k(i), i.color.a, false), 0.0, 1.0);
+        let ft = fx_fog(i.wpos);
+        return fx_out(vec4<f32>(mix(rgb, ft.rgb, ft.a) * a, a));
     }
     if (kind == 2) {
         // `beamParticle` : couleur = texture × masque × couleur × gain / R(bump) × opacité ;
