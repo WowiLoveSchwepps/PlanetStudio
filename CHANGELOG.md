@@ -7,6 +7,16 @@ Add a line under "Unreleased" with each change users can see, and its translatio
 [CHANGELOG.fr.md](CHANGELOG.fr.md). When publishing, rename that heading to the version number
 (`## 0.12.0`) in both files.
 
+## Unreleased
+
+### Features
+
+- Game folder: the window is simpler: pick the folder of your PlanetSide 2 and you are ready, the 2019 version is now only an option
+
+### Bug fixes
+
+- Scenery: with the current game alone, some maps (Hossin, Amerish…) got the wrong sky and lighting unless its folder was set twice; once is now enough
+
 ## 0.13.0
 
 ### Features

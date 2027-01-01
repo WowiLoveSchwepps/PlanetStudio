@@ -684,7 +684,7 @@ impl StudioApp {
                 ui.label("Zoom");
                 ui.add(egui::Slider::new(&mut self.decor.zoom, 1.0..=16.0).logarithmic(true).suffix("×"));
             });
-            if self.game.as_ref().is_some_and(|g| g.recent().is_some()) {
+            if self.game.as_ref().is_some_and(|g| g.has_both_versions()) {
                 ui.checkbox(&mut self.decor.draft.old_map, tr!("Carte de 2019", "2019 map")).on_hover_text(tr!(
                     "Le terrain et les bâtiments de l'ancien jeu, à la place de ceux du jeu actuel",
                     "Terrain and buildings of the old game, instead of the current game's"

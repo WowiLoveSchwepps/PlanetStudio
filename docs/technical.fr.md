@@ -1024,7 +1024,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   effets, balises (`read_zone` dans `decor.rs`). Une carte absente ou illisible revient à celle de
   2019 ; `--old-map` (case « Carte de 2019 ») la choisit exprès, elle est gardée dans le projet. Les
   personnages, armes et animations restent ceux de 2019. Un fichier absent de 2019 est cherché dans
-  le jeu actuel. Les boucliers et hologrammes de faction ne sont pas dans les `.zone`.
+  le jeu actuel. Ouvert seul, le jeu actuel est son propre jeu récent (`GameData::recent`) : il se
+  reconnaît à ses archives d'Oshur (`is_current_game`). Les boucliers et hologrammes de faction ne sont pas dans les `.zone`.
 - **Textures récentes**, sur une carte de 2019 et hors du décor :
   une trentaine de textures de bâtiments et de mobilier (`Common_Structures_*`, `Common_Props_*`)
   sont lues, si l'utilisateur l'indique, dans le jeu installé, refaites depuis 2019 sur le même

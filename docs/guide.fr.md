@@ -639,11 +639,12 @@ se règle dans le menu Fichier.
 Au premier lancement, indique le dossier de PlanetSide 2 avec **Parcourir…** PlanetStudio ne le cherche
 jamais tout seul, et n'y écrit rien. Pour en changer : **Fichier > Changer de dossier de jeu…**
 
-- **Avec le jeu actuel seul** : mets son dossier dans les deux champs.
-- **Avec la version 2019 en plus** : mets-la sous **Dossier du jeu**, et le jeu actuel sous **Jeu actuel**. Tu
+- **Avec le jeu actuel seul** : choisis son dossier, c'est tout.
+- **Avec la version 2019 en plus** : ajoute-la sous **Version 2019 (facultatif)**, puis clique sur **Ouvrir**. Tu
   as alors les cartes d'aujourd'hui, avec les personnages et les animations de 2019.
 
-Tout est expliqué dans [Fichiers du jeu](../README.fr.md#fichiers-du-jeu). La première ouverture est un peu
+Tout est expliqué dans [Fichiers du jeu](../README.fr.md#fichiers-du-jeu), y compris pour la version 0.13.0 et
+les précédentes, dont la fenêtre était différente. La première ouverture est un peu
 plus longue, le temps d'indexer les fichiers.
 
 **Langue** : français ou anglais, dans le menu **🌐 Langue / Language**. Au départ, c'est celle de Windows.

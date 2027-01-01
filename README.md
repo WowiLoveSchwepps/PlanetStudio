@@ -94,20 +94,19 @@ changes them. The game is free to play.
 
 ### With the current game (nothing more to download)
 
-If PlanetSide 2 is installed, use its folder. With Steam, it is usually
-`Steam\steamapps\common\PlanetSide 2`.
+Start PlanetStudio, click **Browse…** and pick the folder where PlanetSide 2 is installed: it opens right
+away. With Steam, it is usually `Steam\steamapps\common\PlanetSide 2`.
 
-1. Start PlanetStudio. Under **Current game (optional)**, click **Browse…** and pick the game's folder.
-2. Under **Game folder**, click **Browse…** and pick **the same folder**: it opens right away.
+**With PlanetStudio 0.13.0 or older**, the window mentions the 2019 version, but the current game works there
+too. Pick its folder under **Current game**, then the same one under **Game folder**: without the first one,
+some maps get the wrong sky and lighting.
 
-Fill in both fields: without the first one, some maps get the wrong sky and lighting. The window still
-mentions the 2019 version, but the current game works there too.
+<a id="2019-version"></a>
 
 ### With the 2019 version (optional)
 
-Download it if you want the old maps and models. You can also combine the two: the 2019 version under
-**Game folder**, the current game under **Current game**. This copy never connects to the servers, and
-your usual install is not touched.
+Download it if you want its characters, weapons and maps. It adds to the current game, or works on its own.
+This copy never connects to the servers, and your usual install is not touched.
 
 1. Add PlanetSide 2 to your Steam library, without necessarily installing it.
 2. Open the Steam console: type `steam://open/console` in your browser's address bar, or in
@@ -119,7 +118,9 @@ your usual install is not touched.
 4. When it finishes, Steam shows the folder where it saved the files (in
    `Steam\steamapps\content\app_218230\depot_218231`). Move that folder wherever you like, for example
    `D:\Games\PlanetSide 2 (2019)`.
-5. Start PlanetStudio, click **Browse…** under **Game folder** and pick that folder.
+5. In PlanetStudio, open **File > Change game folder…**, pick that folder under **2019 version**, then click
+   **Open**. (With PlanetStudio 0.13.0 or older: put it under **Game folder**, and the current game under
+   **Current game**.)
 
 ## Updates
 

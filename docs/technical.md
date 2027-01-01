@@ -1000,7 +1000,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   textures, effects, beacons (`read_zone` in `decor.rs`). A missing or unreadable map falls back to
   the 2019 one; `--old-map` ("2019 map" checkbox) picks it on purpose, and the project remembers it.
   Characters, weapons and animations stay those of 2019. A file missing from 2019 is looked up in
-  the current game. Faction shields and holograms are not in the `.zone` files.
+  the current game. Opened alone, the current game is its own recent game (`GameData::recent`): it is
+  recognized by its Oshur archives (`is_current_game`). Faction shields and holograms are not in the `.zone` files.
 - **Recent textures**, on a 2019 map and outside the scenery:
   about thirty building and furniture textures (`Common_Structures_*`, `Common_Props_*`) are read, if
   the user sets it, from the installed game, where they were redone since 2019 on the same unwrap.
