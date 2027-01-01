@@ -169,7 +169,8 @@ de le télécharger (environ 120 Mo), jamais sans ton accord.
 ### Comment le mettre à jour ?
 
 Quand une nouvelle version existe, une fenêtre te le dit au démarrage : clique sur **Mettre à jour**. Pour vérifier
-toi-même, va dans **Aide > Rechercher des mises à jour**. Tes projets et tes réglages sont gardés.
+toi-même, va dans **Aide > Rechercher des mises à jour**. Tes projets et tes réglages sont gardés. Ce qui change dans
+chaque version est dans les [nouveautés](../CHANGELOG.fr.md).
 
 <a id="desinstaller"></a>
 
