@@ -9,6 +9,7 @@ PlanetStudio lit directement les archives du jeu : il n'y a rien à extraire à 
 ![PlanetStudio : une escouade sur Indar, avec le moniteur de la caméra de prise et la timeline](docs/img/fr/overview.webp)
 
 **[Télécharger pour Windows](https://github.com/WowiLoveSchwepps/PlanetStudio/releases)** ·
+[Site web](https://wowiloveschwepps.github.io/PlanetStudio/fr/) ·
 [Choisir les fichiers du jeu](#fichiers-du-jeu) ·
 [Guide détaillé](docs/guide.fr.md) · [Discord](https://discord.gg/PmNbcgfnD)
 
