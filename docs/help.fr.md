@@ -66,9 +66,6 @@ Celui où le jeu est installé. Il contient un dossier `Resources\Assets`.
 
 Clique sur **Parcourir…** et choisis-le : il s'ouvre aussitôt.
 
-Avec PlanetStudio 0.13.0, la fenêtre a deux champs à remplir : choisis ce dossier sous **Jeu actuel**, puis le même sous
-**Dossier du jeu**.
-
 <a id="version-2019"></a>
 
 ### Est-ce que je dois télécharger la version 2019 ?

@@ -604,8 +604,7 @@ writes nothing to it. To change it: **File > Change game folder…**
 - **With the 2019 version as well**: add it under **2019 version (optional)**, then click **Open**. You then get today's
   maps, with the characters and animations of 2019.
 
-Everything is explained in [Game files](../README.md#game-files), including for version 0.13.0 and older, whose window
-was different. The first opening takes a little longer, while the
+Everything is explained in [Game files](../README.md#game-files). The first opening takes a little longer, while the
 files are indexed.
 
 **Language**: English or French, in the **🌐 Langue / Language** menu. It starts with that of Windows.

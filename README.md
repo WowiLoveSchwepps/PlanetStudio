@@ -97,10 +97,6 @@ changes them. The game is free to play.
 Start PlanetStudio, click **Browse…** and pick the folder where PlanetSide 2 is installed: it opens right
 away. With Steam, it is usually `Steam\steamapps\common\PlanetSide 2`.
 
-**With PlanetStudio 0.13.0 or older**, the window mentions the 2019 version, but the current game works there
-too. Pick its folder under **Current game**, then the same one under **Game folder**: without the first one,
-some maps get the wrong sky and lighting.
-
 <a id="2019-version"></a>
 
 ### With the 2019 version (optional)
@@ -119,8 +115,7 @@ This copy never connects to the servers, and your usual install is not touched.
    `Steam\steamapps\content\app_218230\depot_218231`). Move that folder wherever you like, for example
    `D:\Games\PlanetSide 2 (2019)`.
 5. In PlanetStudio, open **File > Change game folder…**, pick that folder under **2019 version**, then click
-   **Open**. (With PlanetStudio 0.13.0 or older: put it under **Game folder**, and the current game under
-   **Current game**.)
+   **Open**.
 
 ## Updates
 

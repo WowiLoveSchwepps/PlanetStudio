@@ -99,10 +99,6 @@ PC, sans jamais les modifier. Le jeu est gratuit.
 Lance PlanetStudio, clique sur **Parcourir…** et choisis le dossier où PlanetSide 2 est installé : il
 s'ouvre aussitôt. Avec Steam, c'est en général `Steam\steamapps\common\PlanetSide 2`.
 
-**Avec PlanetStudio 0.13.0 ou plus ancien**, la fenêtre parle de la version 2019, mais le jeu actuel y marche
-aussi. Choisis son dossier sous **Jeu actuel**, puis le même sous **Dossier du jeu** : sans le premier,
-certaines cartes n'ont ni le bon ciel ni la bonne lumière.
-
 <a id="version-2019"></a>
 
 ### Avec la version 2019 (facultatif)
@@ -121,8 +117,7 @@ seule. Cette copie ne se connecte jamais aux serveurs, et ton installation habit
    `Steam\steamapps\content\app_218230\depot_218231`). Déplace ce dossier où tu veux, par exemple
    `D:\Jeux\PlanetSide 2 (2019)`.
 5. Dans PlanetStudio, ouvre **Fichier > Changer de dossier de jeu…**, choisis ce dossier sous
-   **Version 2019**, puis clique sur **Ouvrir**. (Avec PlanetStudio 0.13.0 ou plus ancien : mets-le sous
-   **Dossier du jeu**, et le jeu actuel sous **Jeu actuel**.)
+   **Version 2019**, puis clique sur **Ouvrir**.
 
 ## Mises à jour
 
