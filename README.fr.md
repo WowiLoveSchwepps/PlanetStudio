@@ -553,6 +553,7 @@ Touches par défaut :
 
 ## Pour aller plus loin
 
+- [Ta première scène](docs/first-scene.fr.md) : de la scène vide à la vidéo, pas à pas
 - [Guide détaillé](docs/guide.fr.md) : chaque fonctionnalité en profondeur, avec tous ses réglages
 - [Limites actuelles et pistes](docs/guide.fr.md#limites)
 - [Documentation technique](docs/technical.fr.md) :

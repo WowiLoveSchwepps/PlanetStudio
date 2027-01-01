@@ -6,6 +6,7 @@
 - [Architecture](#architecture)
 - [Decoded formats](#decoded-formats)
 - [Publishing a version](#publishing-a-version)
+- [Website](#website)
 
 ## Command-line tools
 
@@ -1075,3 +1076,27 @@ program and publishes the archive and its checksum. The version's section of `CH
 `### Features` and `### Bug fixes`, becomes the text of the Release, followed by the French section in
 a folded block. The app's update window shows the one in its own language, or English when there is no
 translation. Without a section in `CHANGELOG.md`, the workflow lists the commit subjects.
+
+## Website
+
+The [website](https://wowiloveschwepps.github.io/PlanetStudio/) is in `site/`: a home page per language
+(`index.html` and `fr/index.html`, same sections in both), with a shared `site.css` and `site.js`. The rest
+comes from `docs/`, and `site/build.py` puts it together:
+
+- the screenshots are those of the README, in `docs/img`;
+- the guide is made from `docs/first-scene.md`, then from `docs/guide.md`, one page per line of its table of
+  contents (and their `.fr.md` versions);
+- the menu and the footer of the guide are those of the home page.
+
+The `.github/workflows/pages.yml` workflow publishes the site when `site/` or `docs/` changes on `main`.
+It fails if a link is broken, if a part of the guide is missing from its table of contents, or if the two
+languages do not have the same parts. The download button always gives the latest Release: it relies on the
+name `PlanetStudio-windows-x64.zip`.
+
+To see it on your PC, run these commands, then open <http://localhost:8000>:
+
+```bash
+pip install markdown-it-py==4.2.0 pillow==12.3.0
+python site/build.py
+python -m http.server 8000 -d target/site
+```
