@@ -7,11 +7,11 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 À la publication, « Non publié » devient le numéro de version (`## 0.12.0`), ici comme dans
 `CHANGELOG.md`.
 
-## Non publié
+## 0.13.1
 
 ### Nouveautés
 
-- Dossier du jeu : la fenêtre est plus simple : choisis le dossier de ton PlanetSide 2 et c'est prêt, la version 2019 n'est plus qu'une option
+- Dossier du jeu : une fenêtre plus simple ; choisis le dossier de ton PlanetSide 2 et c'est prêt, la version 2019 n'est plus qu'une option
 
 ### Corrections
 
