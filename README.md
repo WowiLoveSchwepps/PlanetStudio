@@ -9,6 +9,7 @@ game's archives directly: there is nothing to extract by hand.
 ![PlanetStudio: a squad on Indar, with the shot camera monitor and the timeline](docs/img/en/overview.webp)
 
 **[Download for Windows](https://github.com/WowiLoveSchwepps/PlanetStudio/releases)** ·
+[Website](https://wowiloveschwepps.github.io/PlanetStudio/) ·
 [Choose the game files](#game-files) ·
 [Detailed guide](docs/guide.md) · [Discord](https://discord.gg/PmNbcgfnD)
 
