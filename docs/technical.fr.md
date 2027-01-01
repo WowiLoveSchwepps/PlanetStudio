@@ -5,7 +5,9 @@
 - [Outils en ligne de commande](#outils-en-ligne-de-commande)
 - [Architecture](#architecture)
 - [Formats décodés](#formats-décodés)
+- [Détails des fonctionnalités](#détails-des-fonctionnalités)
 - [Publier une version](#publier-une-version)
+- [Site web](#site-web)
 
 ## Outils en ligne de commande
 
@@ -1094,6 +1096,239 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   des couleurs (16 tranches de 16×16), pas des ciels.
 
 
+## Détails des fonctionnalités
+
+Ce que le [guide](guide.fr.md) ne dit pas : noms de fichiers, méthodes, valeurs et écarts avec le jeu. Ce qui
+touche au rendu et aux formats est plus haut, dans [Formats décodés](#formats-décodés).
+
+### Assets et personnages
+
+- **Objets de base** : près de 3 400 de ces acteurs ne sont cités par aucun fichier du client, donc leur nom
+  est inconnu. Il est deviné d'après les fichiers qu'ils citent (modèle, palette, textures), puis vérifié par
+  le hachage de l'index. Les noms trouvés sont gardés dans `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
+- **Palette** : la palette `.dma` de l'acteur donne les variantes de faction d'un même modèle (écran rouge
+  `TREquipmentTerminal.dds` d'un terminal `_TR`, couleur d'un bouclier). Son matériau aussi, quand il garde la
+  même disposition des sommets : le maillage de la Lourde VS féminine est partagé, `Character` dans le
+  `.dme`, et c'est la palette `…_Auraxium_Lod0.dma` qui en fait une armure Auraxium (`AuraxiumCharacter`).
+- **Boucliers ajoutés à la main** (matériaux `ForceField*` : boucliers, portes IFF, dôme de warpgate) : grille
+  d'hexagones qui s'efface avec la distance, pas d'ombre portée.
+- **Nappe de brouillard** : `Common_Props_Vol_Fog`, qu'aucune carte ne place. Elle s'épaissit là où le sol est
+  à plus d'un mètre sous elle, et s'efface au contact du décor.
+- **Téléporteurs** : le jeu n'a que des effets de particules (`TeleportTube_*.xml`), sans modèle.
+- **Casque intégral** : `<CoveredSlots name="CustomizationHead"/>` dans son `.adr` cache la tête du même
+  personnage (par exemple la cagoule de l'infiltré TR).
+- **Robots NSO** : ils s'appellent « Common » dans les fichiers. Trois pièces fusionnées : le corps
+  `Armor_Common_Male_Skins_Base`, l'armure de classe `Armor_Common_Male_Skins_<classe>_001` et la tête
+  `Helmet_Common_Male_All_Look001`.
+- **MAX** : l'exosquelette a son propre squelette. Le corps est `Armor_<faction>_Male_Max_Look001` (NSO :
+  `Armor_Common_Male_MAX_Base`, le Defector, avec l'armure `Armor_Common_Male_Skins_MAX_001`), coiffé de
+  `Helmet_<faction>_Male_Max_Look001` (NSO : `Helmet_Common_Male_All_MAX_001`). Une arme
+  `Weapon_<faction>_MaxAntiInfantryLeft001` ou `Right001` est liée aux os `L_WEAPON` et `R_WEAPON`. Une autre
+  arme de MAX (`Weapon_*_Max*`) peut être liée au Defector.
+- **Listes Armure et Casque** : armures `Look00x`, améliorations `Look001UpgradeNN` (Auraxium, Holographic,
+  Gold, variantes de biome), skins `Armor_<faction>_Skins_*` (PS_AVA, Arbiter, Havoc, Operative…), casques de
+  classe et casques `All`, et pour les robots les armures SecurityForce et Aurax et les têtes Bot, Operative…
+  Les modèles d'interface `*_UI` et les casques NSO féminins (le robot n'a qu'un corps masculin) ne sont pas
+  proposés, et les pièces de MAX seulement pour la classe MAX. L'armure se pose sur la tenue de base de la
+  classe, qui garde bottes et gants. La troupe de danse garde l'équipement par défaut.
+- **Noms du jeu** : ils viennent de `ClientItemDefinitions.txt` et de `Locale/en_us_data.dat`. Une variante
+  sans nom propre prend celui de l'armure de base (« … (Lit) ») ; un modèle que le jeu ne nomme pas garde un
+  nom tiré du fichier. Le nom du fichier reste dans l'infobulle, et les filtres acceptent les deux.
+- **Section Skins de l'inspecteur** : elle apparaît si le corps est une tenue de base
+  (`Armor_<faction>_<sexe>_<classe>_Base`, `…_StealthBase`, `Armor_Common_Male_Skins_Base`) ou un corps de MAX.
+  Seuls la première armure et le premier casque fusionnés sont remplacés : un soldat assemblé à la main avec
+  deux armures garde la seconde.
+- **Fusion** (comme le bonemerge de Source) : chaque os du même nom prend la déformation de l'os parent
+  (matrice monde × inverse de liaison), et non sa matrice monde. Environ 290 pièces (casquettes `CommissarHat`,
+  `Look005Upgrade*`…) viennent d'un squelette aux orientations de liaison différentes : elles sortaient
+  tournées de 90° devant le visage.
+- **Camouflages par défaut** : Digital (TR), African Forest (NC), Forest Greyscale (VS). Il faut un matériau de
+  personnage avec un emplacement de camouflage et une carte de relief. Celui des infiltrateurs TR, VS et NSO ne
+  contient que `norm.dds` (un remplissage), et le masque de leur `_N` ne suit pas les pièces de la tenue : le
+  motif y tombait en plaques découpées au hasard. L'infiltrateur NC a le sien (AfricanForest).
+- **Décalcomanies par défaut** : PowerHouse (TR et NC), logo NS (NSO).
+
+### Pose et animation
+
+- **Pose sur le relief** : si le curseur vise le bord biseauté ou une nervure d'un objet, le personnage va au
+  replat le plus proche, à 60 cm au plus. La végétation ne porte pas.
+- **Entre deux clés au sol**, la racine suit le relief pas à pas au lieu de la ligne droite, sinon elle
+  passerait sous un escalier. Un mur, une rambarde, un meuble ou une pente trop forte l'arrêtent.
+- **Pieds sur une pente** : IK des jambes, à l'affichage seulement. Le bassin descend et la jambe du pied le
+  plus haut se plie.
+- **Marche automatique** : cycles de `ThirdPerson.mrn`, au rythme de la distance parcourue, calculés à
+  l'affichage. Les cycles en dents de scie du jeu sont écartés. Le personnage se tourne vers l'arrivée juste
+  avant de partir, ou sur place s'il vient d'ailleurs.
+- **Arrivée repoussée** : toutes les clés suivantes du personnage sont décalées d'autant, celles des os, des
+  pièces attachées et des tirs comprises.
+- **Images par seconde** : les clés, les tirs, la plage et les repères sont déplacés avec la cadence. Sans la
+  boucle, la lecture s'arrête au point de sortie ; l'enregistrement de caméra garde toute la plage.
+- **Mélange** : le mode et la partie du corps viennent du nom du clip (`_Additive`, `_PartialUpper`). Le haut
+  du corps commence à SPINELOWER.
+- **FBX** : un export *With Skin* marche aussi, le maillage est ignoré. Des deux prises du fichier
+  (« Take 001 », vide, et « mixamo.com »), celle qui est animée est gardée. Le déplacement des hanches est mis à
+  l'échelle des jambes du soldat. Os reconnus : ceux de Mixamo (`mixamorig:Hips`, `LeftArm`…) et d'Unreal
+  (`pelvis`, `spine_01`, `thigh_l`, `upperarm_r`, `index_01_l`…). Si l'avant-bras ou le tibia a un autre nom
+  (`upperarm_twist_01_r`, `RightUpLegTwist`), le parent de la main ou du pied est utilisé.
+- **Danse du cheval** : calculée par cinématique inverse, pieds et mains placés d'abord. Rebond à chaque temps,
+  pas alternés, poings croisés comme sur des rênes, lasso au-dessus de la tête tous les 8 temps.
+
+### Tirs, grenades et sons
+
+- **Effets d'une arme** : le client ne dit pas lesquels elle utilise, ils sont déduits de son nom. La vitesse
+  des balles et la dispersion sont des valeurs du studio ; la lumière de la flamme est plus forte que celle du
+  jeu, qui ne se verrait pas.
+- **Son d'une arme** : aucune table du jeu ne le donne. Il est déduit de sa famille, de sa faction et de sa
+  cadence. Une arme automatique joue le son que le jeu a fait pour sa cadence, puis sa fin de rafale. Au loin,
+  la version lointaine du son le remplace. L'écho fait partie des sons du jeu, pas du lieu, et un son lointain
+  n'arrive pas en retard : il reste calé sur l'image.
+- **Son des impacts** : celui que le jeu donne à la matière touchée (métal, terre, roche, neige, glace, bois,
+  verre, chair) ; les armes VS ont les leurs. Les roquettes et les grenades explosent avec débris et écho, et
+  passent à leur version lointaine entre 175 et 250 m. Pour un fusil à pompe, un plomb sur trois s'entend.
+- **Matière au-delà du rayon chargé** : inconnue, c'est alors celle qui domine sur la carte. Un tir garde la
+  matière enregistrée avec lui.
+- **Grenades** : le geste, les effets, les sons, la mèche et la vitesse maximale de lancer sont ceux du jeu, les
+  rebonds des valeurs du studio (neige, sable et herbe rendent moins d'élan). L'effet est déduit du nom du
+  modèle. La vue de travail montre un cercle par rebond et une sphère là où elle part.
+- **Impacts** : le jeu donne une matière par objet, et une par mètre carré de terrain. Le rendu suit son shader
+  `ProjDecal` : projection dans une boîte, couleur et relief de l'atlas `DecalSheet`, fondu aux bords de la
+  boîte, avec la distance et en vue rasante. L'image et la rotation sont tirées au hasard, comme en jeu. Aucune
+  carte n'en contient : le jeu ne les ajoute qu'au combat.
+- **Pas** : lus dans le mouvement des pieds. Course à partir de 2,5 m/s, atterrissage quand les deux pieds se
+  posent ensemble ; sur place, une course peut donc sonner comme une marche. Les MAX ont des pas par faction.
+- **Objets sans matière** : le jeu n'en donne pas à certains (conteneurs, passerelles des murs modulaires). En
+  suivant sa table, une balle y fait un trou de métal, mais un pas y sonne comme de la terre.
+
+### Caméras et export
+
+- **Caméra prédéfinie** : les clés sont assez serrées pour que la spline reste sur le cercle et suive la courbe
+  de vitesse. L'aperçu n'écrit rien : les exports utilisent toujours la vraie caméra, et piloter celle-ci à la
+  main le met en pause jusqu'au prochain réglage (sauf une caméra embarquée, qui se règle dans l'aperçu).
+- **Courbes de vitesse** : un fichier `.pscurve` chacune, dans `Documents/PlanetStudio/curves`. Une courbe
+  importée du même nom qu'une autre prend un numéro, sans la remplacer.
+- **Photos par tuiles** : l'image entière est d'abord rendue en petit. L'occlusion y lit ce qui est hors de la
+  tuile, sinon le bord d'une tuile s'éclaircirait près d'un personnage.
+- **Ambiance « Jeu (live) »** : rendu des tons et vignettage du jeu, table d'étalonnage selon l'heure (`<Post>`
+  du ciel), et +0,8 IL, calés sur des captures d'Indar du serveur live (désert, canyons, savane au coucher).
+  Contraste, saturation et teinte restent neutres. Le sable du désert n'y est pas écrêté, alors que le studio
+  neutre le brûle.
+- **Objectif** : un grain par pixel de l'image exportée, nouveau à chaque image. Le flou d'arrière-plan est un %
+  de la hauteur de l'image.
+- **Encodeurs** : en Rust, sans ffmpeg, H.264 par OpenH264 (compilé depuis ses sources, profil High), AV1 par
+  rav1e, et multiplexage MP4 écrit à la main. ffmpeg peut servir à la place, avec les encodeurs de la carte
+  graphique, si l'utilisateur choisit de le télécharger ; il n'est jamais installé sans le dire. HEVC passe
+  toujours par lui (NVENC, AMF, Quick Sync ou x265).
+- **VBR en 2 passes** : les images attendent dans un fichier temporaire à côté de la vidéo, supprimé à la fin.
+  La première passe mesure la complexité de chaque seconde, la seconde répartit le débit. Un export arrêté y
+  passe quand même, sauf « Abandonner ». Fermer PlanetStudio l'abandonne aussi.
+- **Cadences** : 10, 12, 15, 23,976, 24, 25, 29,97, 30, 50, 59,94, 60, 119,88 et 120 images par seconde. L'animation
+  est rééchantillonnée.
+- **Son** : piste AAC stéréo à 192 kbit/s, encodée par Windows, ou par ffmpeg quand il encode la vidéo. Sans
+  l'encodeur de Windows (éditions « N »), le son va dans un `.wav` à côté. Si rien ne s'entend dans la plage, la
+  vidéo n'a pas de piste son.
+
+### Rendu et lumière
+
+- **Cartes des textures** : couleur `_C`, relief `_N` (coutures, plaques, rivets) et `_S` (métal, brillance,
+  occlusion des reflets). Le canal B de `_S` donne les zones lumineuses, avec la couleur de `_C` seule, sans
+  camouflage ni détail répété. Une LED peinte sombre et saturée (turquoise VS, rouge TR, jaune NC) est ramenée
+  vers sa pleine intensité, puis portée au-delà du seuil du bloom (×4). L'occlusion n'assombrit pas ces lumières.
+  Sur le décor, l'éclat suit la règle du jeu et garde la couleur peinte.
+- **En capture** : `--no-relief` et `--no-emissive` coupent le relief et les lumières, `--emissive 1.5` règle leur
+  intensité.
+- **Auraxium** : armures `Look001Upgrade02_Auraxium`, armes `Weapon_*_Auraxium` et garnitures de véhicules
+  `*_Attachment_LitTrim*_Auraxium` (Prowler, Sunderer, Galaxy, quad…).
+- **Qualité graphique** : ombres en 1024 (bords nets), 2048 ou 4096, et 4096 à bords plus doux en ultra ; détail du
+  sol visible de 60 à 350 m ; particules de ×0,5 à ×1,5. Là où un texel couvre plusieurs pixels, le filtrage
+  bicubique est un Catmull-Rom. Dans une image suréchantillonnée, des textures plus fines sont lues, jusqu'à un
+  niveau de mip. En flore basse, la découpe des feuillages est celle d'origine, nette.
+- **Préréglages** : « Aperçu » a la vue à 75 %, les ombres moyennes, les textures 1/2, le terrain et les
+  particules moyens, sans occlusion ni reflets d'écran (le « SSLR » du jeu). « Rendu final » a les ombres et le
+  terrain ultra.
+- **Soleil animé** : l'azimut tourne par le plus court chemin. Après la dernière clé supprimée, le soleil reste là
+  où elle le mettait.
+- **Panoramas d'Indar** : il n'y a pas de `indar_ambient_c.dds`. Ils s'appellent `indar_canyons_c.dds` (celui que
+  cite la `<Probe>` de `sky_Indar.xml`) et `indar_highlands_c.dds` (hauts plateaux, arbres de la savane).
+  L'intensité agit aussi en mode Studio, sur le dôme et la lumière de remplissage.
+
+### Décor
+
+- **Rayon et horizon** : de 30 m à 6 km. Le terrain a un point tous les 2 m et 25 cm par pixel de texture dans le
+  rayon, un point tous les 8 m au-delà, jusqu'à 2,5 km ou au rayon + 1 km. Sans terrain, la hauteur du sol est
+  estimée d'après les objets posés près du lieu.
+- **Détail du sol** : jusqu'à environ 240 m (réglable), mélange du shader `Terrain5LayerLod` : couleur, relief et
+  reflet de chaque écosystème, bornés par les réglages du `.zone`. Il est projeté sur le plan auquel la pente fait
+  le plus face (dessus ou côté), avec un fondu seulement près des arêtes. Entre deux écosystèmes, la hauteur de
+  mélange fait dépasser les cailloux et les touffes avant les creux. La teinte du jeu (une couleur par sommet) est
+  retrouvée à 2 m près ; au-delà du détail, le reflet est une moyenne. Sans `.cnk0`, il n'y a qu'un détail de sol
+  et un de roche par quart de 128 m, fondus sur 16 m avec les voisins.
+- **Flore du sol** : posée jusqu'à 60 m de la vue de travail et de la caméra de prise, et reposée quand l'une
+  d'elles s'éloigne de 20 m.
+- **Dessin** : par instances, une matrice par objet et un appel de dessin par modèle. Ombres floues jusqu'à 1,5 km
+  au-delà de la zone précise. Les niveaux de détail des objets ne sont pas lus : toujours le modèle de base.
+- **Eau** (`Water2013`) : opaque à 25 m de fond, elle s'efface sur les derniers centimètres au bord. Marais
+  (`SwampWater`) : algues de `Hossin_Props_Water_Algae_OC.dds`, écume de `water_foam_algae_C.dds`. Les rivières des
+  cartes récentes gardent l'ancien rendu.
+- **Ciel** : le disque du soleil reste là où sont les ombres, même si le soleil est réglé à la main ou animé. Si le
+  soleil est animé, changer l'heure pose une clé. L'auréole du soleil bas vient de `<Lens><Haze SunStr>` (Amerish,
+  Esamir, Nexus). La lumière ambiante du ciel compte le dôme, le relief lointain du continent et la brume ; les
+  projets enregistrés avant ce réglage gardent leur ambiance.
+- **Brume** : plus dense près du sol, elle prend la couleur du ciel dans la direction du regard et la lumière du
+  soleil qu'elle diffuse. Au loin, le décor s'y fond avant le bord du terrain chargé. Les rayons du soleil sont le
+  réglage « Fog Shadows » du jeu ; sans brouillard, l'air seul fait les faisceaux.
+- **Ambiance d'Indar personnelle** : les réglages faits dans PlanetSideLocal. Elle et « Comme le jeu » règlent aussi
+  l'exposition et la température du post-traitement.
+- **Lampes** : les 128 plus proches parmi celles qui éclairent le champ, sans ombre (portée médiane de 10 m). Celles
+  en limite entrent et sortent en fondu. Avec le ciel de la carte, leur force suit l'heure.
+- **Vent** : le poids de chaque sommet vient de sa couleur (nul au pied, jusqu'à 0,4 dans les couronnes), ou de la
+  hauteur pour l'herbe. Le rythme vient de `<Wind><Sway>`, dans le ciel de la carte : des rafales tous les 90 m à
+  14 m/s sur Indar, Amerish et Hossin, plus larges et plus rapides sur Esamir. Le mouvement est un bruit 3D qui
+  défile, comme dans les shaders du jeu. Les ombres suivent.
+- **Balises rouges** des antennes et des tours (`Lights_CommunicationEquip_*_red.xml`, `Lights_OutpostTower_red.xml`) :
+  allumées une demi-seconde toutes les secondes et demie, elles grossissent avec la distance pour rester visibles
+  jusqu'à 800 m. Quand les effets du décor sont affichés, les feux d'origine les remplacent.
+- **Effets du décor** : lus dans les `.fxd` et les `.xml` du jeu. 256 copies de chaque effet au plus, les plus
+  proches de la caméra. Ceux que le jeu lance au hasard autour du joueur (sable, neige, feuilles) ont la même
+  densité, mais leurs positions ne dépendent que du temps et de la caméra, pour que deux exports soient identiques.
+  Leurs projecteurs n'ont pas d'ombre, et l'effet des Auraximas n'est pas joué. Cochés pour un nouveau décor, ils
+  restent décochés dans les projets plus anciens.
+- **Matériaux lumineux** : écrans holographiques (`BumpRigidHologram*`), ampoules (`SimpleEmissive`) et grille des
+  bacs du Biolab (`GlowBlend*`) ajoutent leur lumière, et le noir y est transparent. Les panneaux `Glow` des portails
+  et des arbres corrompus d'Esamir sont opaques et sombres. Tous suivent l'intensité des zones émissives.
+- **Boucliers du décor** : dômes `ForceField`, portes `ForceField_planar` teintées à la couleur de la faction, et
+  `AdditiveGlow` pour le stand de tir de la VR et les antennes d'Esamir.
+- **Particules d'ambiance** : textures du jeu (`leaves_strip_02.dds`, `Sand.dds`, `leaves_desert.dds`,
+  `snow_strip.dds`, `smoke_mist.dds`, `Bugs_Butterflies_strip.dds`). Leurs couches sont décrites dans
+  `particles.rs`, avec les ordres de grandeur des `.xml` du jeu (`Leaves_green_HossinTreeBig_30m_loop`,
+  `Sand_GroundCover`, `Leaves_Desert_Blowing`, `Snow_Blowing_01`, `Nexus_Snow_Standard_01`, `Bugs_Butterflies_01`),
+  sans les lire. Elles reçoivent les ombres du décor et la brume.
+- `flcli audit` liste, carte par carte, les effets et les matériaux du décor, et ce qui ne peut pas s'afficher.
+
+### Fichiers et réglages
+
+- **Projet** : un `.psproj` (JSON) dans `Documents/PlanetStudio`. Sans nom, l'enregistrement automatique écrit
+  `sans_titre_N.psproj`.
+- **Configuration** : le dossier du jeu, la langue, les touches, la caméra de vol et la qualité graphique sont dans
+  `%APPDATA%/PlanetStudio/config.json`.
+- **Index des noms** : environ 158 000 noms pour 170 000 fichiers, établi une fois et gardé dans les
+  `namelist*.txt` de `%APPDATA%/PlanetStudio`.
+- **Touches de déplacement** : lues par leur position sur le clavier (`Z` `Q` `S` `D` en AZERTY sont `W` `A` `S` `D`
+  en QWERTY). Une touche déjà prise est retirée de l'autre action.
+- **Mise à jour** : l'archive est téléchargée, son empreinte SHA-256 vérifiée, et l'exécutable remplacé au
+  redémarrage. Une version compilée depuis les sources ne se met jamais à jour seule.
+
+### Ce qui manque encore
+
+- `Helmet_NC_Male_All_Look013` est cité, mais son maillage (`_LOD0.dme`) n'est pas dans les archives. Le
+  lance-roquettes Auraxium (`Weapon_Common_RocketLauncher001_Auraxium`, matériau `Model_RigidSkinned_2Overlay` avec
+  une table `Auraxium_4.dds`) garde l'aspect d'un modèle ordinaire.
+- Le relief de détail répété des personnages (`Shared_Characters_*`, choisi par `_DS`).
+- Le panorama d'ambiance en fond : il ne fait que 256×128 pixels, trop flou pour un arrière-plan. La grille garde sa
+  couleur la nuit, et l'ombre au sol suppose un sol plat à y = 0.
+- L'échelle, la position et la rotation d'une décalcomanie.
+- Les sons des véhicules, de l'ambiance, des roquettes en vol et des servomoteurs des MAX.
+- Les véhicules faits de plusieurs `.adr` (châssis, tourelle…) ne s'assemblent pas tout seuls.
+
 ## Publier une version
 
 Publier une version : mettre la version de `Cargo.toml` à jour, renommer le titre « Unreleased » de
@@ -1103,3 +1338,27 @@ publie l'archive et son empreinte. La partie de `CHANGELOG.md` sur cette version
 `### Features` et `### Bug fixes`, devient le texte de la Release, suivie de la partie en français dans
 un bloc repliable. La fenêtre de mise à jour affiche celle de sa langue, ou l'anglais s'il n'y a pas de
 traduction. Sans partie dans `CHANGELOG.md`, le workflow liste les titres des commits.
+
+## Site web
+
+Le [site](https://wowiloveschwepps.github.io/PlanetStudio/fr/) est dans `site/` : une page d'accueil par
+langue (`index.html` et `fr/index.html`, avec les mêmes parties), un `site.css` et un `site.js` communs. Le
+reste vient de `docs/`, et `site/build.py` assemble le tout :
+
+- les captures sont celles du README, dans `docs/img` ;
+- le guide est fait à partir de `docs/first-scene.fr.md`, puis de `docs/guide.fr.md`, une page par ligne de
+  son sommaire (et de leurs versions anglaises) ;
+- le menu et le bas de page du guide sont ceux de l'accueil.
+
+Le workflow `.github/workflows/pages.yml` publie le site quand `site/` ou `docs/` change sur `main`. Il
+échoue si un lien est cassé, si une partie du guide manque à son sommaire, ou si les deux langues n'ont pas
+les mêmes parties. Le bouton de téléchargement donne toujours la dernière Release : il dépend du nom
+`PlanetStudio-windows-x64.zip`.
+
+Pour le voir sur ton PC, lance ces commandes, puis ouvre <http://localhost:8000> :
+
+```bash
+pip install markdown-it-py==4.2.0 pillow==12.3.0
+python site/build.py
+python -m http.server 8000 -d target/site
+```

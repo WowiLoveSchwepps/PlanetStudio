@@ -1,0 +1,188 @@
+/* Shared by every page. Colors come from the app: its dark panels, its orange selection, its cyan
+   camera track, its red playhead, plus the sand of Indar for the download band. */
+:root {
+  color-scheme: dark;
+  --panel: #1b1b1b;
+  --raised: #262626;
+  --line: #3c3c3c;
+  --ink: #f1efec;
+  --soft: #b9b5af;
+  --orange: #f0973a;
+  --cyan: #5ac8ff;
+  --red: #ff4b4b;
+  --sand: #dcbb88;
+  --sand-ink: #211a10;
+  /* Bahnschrift ships with Windows 10 and 11, the only system the app runs on. */
+  --title: Bahnschrift, "DIN Alternate", "Roboto Condensed", "Arial Narrow", sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; min-width: 0; }
+html { scroll-behavior: smooth; }
+body { margin: 0; background: var(--panel); color: var(--ink); font: 17px/1.55 var(--text); overflow-x: clip; }
+img { display: block; max-width: 100%; height: auto; }
+h1, h2, h3, p, ol, ul, figure, dl, dd { margin: 0; padding: 0; }
+h1, h2, h3 { font-family: var(--title); font-weight: 600; line-height: 1.08; text-wrap: balance; }
+h1 { font-size: clamp(32px, 4.4vw, 52px); }
+h2 { font-size: clamp(28px, 3.2vw, 40px); }
+a { color: inherit; text-underline-offset: 4px; }
+:focus-visible { outline: 3px solid var(--cyan); outline-offset: 3px; }
+
+.wrap { width: min(1240px, 100% - 2 * clamp(16px, 4vw, 48px)); margin-inline: auto; }
+.skip { position: absolute; left: 16px; top: -60px; z-index: 2; padding: 10px 16px; background: var(--ink); color: var(--panel); }
+.skip:focus { top: 8px; }
+
+/* Header. A new page only needs one more link in the menu. */
+.top { border-bottom: 1px solid var(--line); }
+.top .wrap { display: flex; flex-wrap: wrap; align-items: center; column-gap: clamp(16px, 4vw, 44px); }
+.brand { display: flex; align-items: center; gap: 10px; font: 600 20px/1 var(--title); text-decoration: none; }
+.brand img { width: 26px; height: 26px; }
+.menu { display: flex; flex-wrap: wrap; gap: 4px; flex: 1; }
+.menu a, .lang { display: flex; align-items: center; min-height: 56px; padding: 0 12px; text-decoration: none; color: var(--soft); border-bottom: 3px solid transparent; }
+.menu a:hover, .lang:hover { color: var(--ink); }
+.menu [aria-current] { color: var(--ink); border-color: var(--orange); }
+.lang { margin-right: -12px; }
+
+.intro { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.9fr); gap: clamp(24px, 4vw, 56px); align-items: center; padding-block: clamp(28px, 4vw, 56px); }
+.intro p { color: var(--soft); font-size: 18px; margin-top: 18px; max-width: 44ch; }
+
+/* The thumbnail is a plain link to YouTube; site.js puts the player in its place on click. */
+.video { position: relative; display: block; aspect-ratio: 16 / 9; background: #101010; }
+.video img { width: 100%; height: 100%; object-fit: cover; }
+.video span { position: absolute; left: 0; bottom: 0; display: flex; align-items: center; gap: 14px; padding: 16px 24px; background: var(--orange); color: #1b1205; font: 600 20px/1.2 var(--title); }
+.video svg { width: 20px; height: 20px; fill: currentColor; }
+.video:hover span { background: #ffb15c; }
+iframe.video { width: 100%; height: 100%; border: 0; }
+
+.tour { padding-top: clamp(28px, 4vw, 56px); }
+.tour h2 { margin-bottom: clamp(18px, 2.4vw, 30px); }
+
+/* Demo: laid out like the app, with the view, the panel on its right and the timeline below.
+   Without JavaScript, the steps simply follow one another. */
+.demo { border: 1px solid var(--line); background: var(--raised); }
+.step { display: grid; grid-template-columns: minmax(0, 2.6fr) minmax(0, 1fr); }
+.step .view { aspect-ratio: 15 / 8; background: #101010; }
+.step .view img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
+.step .whole img { object-fit: contain; object-position: center; }
+.step figcaption { padding: clamp(18px, 2.2vw, 32px); align-self: center; }
+.step h3 { font-size: clamp(24px, 2.4vw, 32px); margin-bottom: 12px; }
+.step p { color: var(--soft); }
+.timeline { display: none; }
+
+.js .steps { display: grid; }
+.js .step { grid-area: 1 / 1; visibility: hidden; }
+.js .step.on { visibility: visible; }
+.js .timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); border-top: 1px solid var(--line); background: var(--panel); }
+.play { width: 72px; border: 0; border-right: 1px solid var(--line); background: none; color: var(--ink); cursor: pointer; display: grid; place-items: center; }
+.play:hover { background: var(--raised); }
+.play svg { width: 22px; height: 22px; fill: currentColor; }
+.play .pause, .playing .play .start { display: none; }
+.playing .play .pause { display: block; }
+.track { position: relative; overflow: clip; }
+.keys { list-style: none; display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.keys button { position: relative; width: 100%; min-height: 76px; padding: 42px 2px 8px; border: 0; background: none; color: var(--soft); font: 15px/1.2 var(--title); cursor: pointer; }
+.keys button::before { content: ""; position: absolute; top: 25px; left: 0; right: 0; height: 2px; background: var(--line); }
+.keys button::after { content: ""; position: absolute; top: 19px; left: calc(50% - 7px); width: 14px; height: 14px; background: #8b8782; transform: rotate(45deg); }
+.keys button:hover { color: var(--ink); }
+.keys button:hover::after { background: var(--ink); }
+.keys [aria-current] { color: var(--ink); }
+.keys [aria-current]::after, .keys [aria-current]:hover::after { background: var(--orange); }
+.keys button:focus-visible { outline-offset: -4px; }
+.head { position: absolute; inset: 0; pointer-events: none; }
+.head::before { content: ""; position: absolute; left: -1px; top: 0; height: 40px; width: 2px; background: var(--red); }
+
+/* Places: three renders, edge to edge. */
+.places { margin-top: clamp(56px, 8vw, 104px); }
+.places h2 { margin-bottom: clamp(20px, 3vw, 36px); }
+.mosaic { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: 4px; }
+.mosaic figure { position: relative; }
+.mosaic figure:first-child { grid-row: span 2; }
+.mosaic img { width: 100%; height: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+.mosaic figcaption { position: absolute; left: 12px; bottom: 12px; padding: 4px 12px; background: rgb(20 20 20 / .86); font-size: 15px; }
+
+.figures { padding-block: clamp(56px, 8vw, 104px); }
+.figures > p { color: var(--soft); margin-top: 12px; }
+.figures dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: clamp(20px, 4vw, 56px); margin-top: clamp(20px, 3vw, 36px); }
+.figures div { display: flex; flex-direction: column-reverse; justify-content: flex-end; border-top: 1px solid var(--line); padding-block: 18px 26px; }
+.figures dd { font: 600 clamp(34px, 4.6vw, 56px)/1.05 var(--title); font-variant-numeric: tabular-nums; }
+.figures dt { color: var(--soft); }
+
+.get { background: var(--sand); color: var(--sand-ink); padding-block: clamp(48px, 7vw, 88px); }
+.get .wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 36px clamp(32px, 6vw, 88px); align-items: center; }
+.get p { max-width: 52ch; }
+.get h2 + p { margin-top: 14px; }
+.button { display: inline-flex; align-items: center; justify-content: center; gap: 14px; margin-top: 28px; padding: 18px 30px; background: var(--sand-ink); color: #fff; font: 600 22px/1.2 var(--title); text-decoration: none; }
+.button:hover { background: #000; }
+.button svg { width: 22px; height: 22px; fill: none; stroke: var(--orange); stroke-width: 3; flex: none; }
+.get .release { margin-top: 14px; font-size: 15px; }
+.get ol { list-style: none; counter-reset: n; }
+.get li { counter-increment: n; display: grid; grid-template-columns: 44px minmax(0, 1fr); padding-block: 16px; border-top: 1px solid rgb(33 26 16 / .35); }
+.get li::before { content: counter(n); font: 600 26px/1.05 var(--title); }
+.get li a { white-space: nowrap; }
+.get code { font: 15px Consolas, monospace; overflow-wrap: anywhere; }
+.get :focus-visible { outline-color: var(--sand-ink); }
+
+.foot { padding-block: 32px 44px; color: var(--soft); font-size: 15px; }
+.foot .wrap { display: flex; flex-wrap: wrap; gap: 16px 48px; justify-content: space-between; }
+.foot nav { display: flex; flex-wrap: wrap; gap: 4px 24px; }
+.foot nav a { padding-block: 6px; }
+.foot p { max-width: 62ch; }
+
+/* Guide: the contents on the left, the text on the right. On a phone, the contents go below and a
+   link at the top leads to them. */
+.guide { display: grid; grid-template-columns: 250px minmax(0, 1fr); gap: clamp(32px, 5vw, 80px); padding-block: clamp(28px, 4vw, 56px) clamp(48px, 7vw, 88px); }
+.toc { grid-area: 1 / 1; align-self: start; position: sticky; top: 20px; max-height: calc(100vh - 40px); overflow-y: auto; font-size: 16px; }
+.toc h2 { font-size: 20px; margin-bottom: 10px; }
+.toc ul { list-style: none; }
+.toc a { display: block; padding: 7px 12px; border-left: 3px solid transparent; color: var(--soft); text-decoration: none; }
+.toc a:hover { color: var(--ink); background: var(--raised); }
+.toc [aria-current] { color: var(--ink); background: var(--raised); border-color: var(--orange); }
+.toc ul ul { margin: 4px 0 10px 12px; border-left: 1px solid var(--line); font-size: 15px; }
+.toc ul ul a { padding-block: 5px; }
+.to-toc { display: none; }
+
+.text { grid-area: 1 / 2; max-width: 780px; }
+.text h1 { margin-bottom: 24px; }
+.text h2 { font-size: clamp(24px, 2.6vw, 32px); margin-top: 52px; padding-top: 28px; border-top: 1px solid var(--line); scroll-margin-top: 8px; }
+.text h1 + h2 { margin-top: 0; padding-top: 0; border: 0; }
+.text h3 { font-size: 22px; margin-top: 36px; }
+.text > p, .text > ul, .text > ol { margin-top: 16px; }
+.text table { width: 100%; margin-top: 18px; border-collapse: collapse; }
+.text th, .text td { padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+.text th { color: var(--soft); font-weight: 400; font-size: 15px; }
+.text ul, .text ol { padding-left: 24px; }
+.text li { margin-top: 10px; }
+.text li::marker { color: var(--orange); }
+.text li p + p, .text li ul { margin-top: 10px; }
+.text a { text-decoration-color: var(--orange); }
+.text code { padding: 1px 6px; background: var(--raised); font: .88em Consolas, monospace; overflow-wrap: anywhere; }
+.shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-top: 24px; }
+.shots figcaption { padding-top: 8px; color: var(--soft); font-size: 15px; }
+.pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); font-family: var(--title); font-size: 18px; }
+.pager a { padding-block: 10px; }
+.pager a:last-child { margin-left: auto; text-align: right; }
+
+@media (max-width: 860px) {
+  .intro, .step, .get .wrap { grid-template-columns: minmax(0, 1fr); }
+  .step figcaption { align-self: start; }
+  .figures dl { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .guide { grid-template-columns: minmax(0, 1fr); }
+  .text, .toc { grid-area: auto; }
+  .toc { position: static; max-height: none; }
+  .toc a { padding-block: 11px; }
+  .to-toc { display: inline-block; margin-bottom: 20px; padding-block: 8px; }
+}
+@media (max-width: 700px) {
+  /* The menu gets its own row, with room for more pages. */
+  .top .wrap { justify-content: space-between; }
+  .menu { order: 1; flex: 0 0 100%; margin-left: -12px; }
+  .menu a { min-height: 46px; }
+  .play { width: 52px; }
+  /* No room for the names: the step's title is right above. */
+  .keys button { min-height: 52px; padding: 0; font-size: 0; }
+  .mosaic { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .mosaic figure:first-child { grid-row: auto; }
+  .button { width: 100%; }
+  .video span { gap: 10px; padding: 10px 16px; font-size: 17px; }
+}
+@media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

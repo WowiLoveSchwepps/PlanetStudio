@@ -547,6 +547,7 @@ Default keys (QWERTY positions):
 
 ## Going further
 
+- [Your first scene](docs/first-scene.md): from an empty scene to a video, step by step
 - [Detailed guide](docs/guide.md): every feature in depth, with all its settings
 - [Current limitations and next steps](docs/guide.md#limitations)
 - [Technical documentation](docs/technical.md): [command-line tools](docs/technical.md#command-line-tools),
