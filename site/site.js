@@ -17,15 +17,18 @@
   });
 }
 
-// Demo on the home page: a playhead runs along the timeline and shows one step after another.
+// Demo on the home page: a playhead runs along the timeline and shows one step after another, on its
+// own and in a loop.
 {
   const demo = document.querySelector(".demo");
   if (demo) {
-    const STEP_MS = 6000;
+    const STEP_MS = 4000;
     const steps = [...demo.querySelectorAll(".step")];
     const keys = [...demo.querySelectorAll(".keys button")];
     const head = demo.querySelector(".head");
     const play = demo.querySelector(".play");
+    // Visitors who asked for less motion get the same steps, but the playhead jumps from key to key.
+    const calm = matchMedia("(prefers-reduced-motion: reduce)");
     let time = 0; // in steps: 2.5 = halfway through the third one
     let playing = false;
     let visible = true;
@@ -35,7 +38,7 @@
     const draw = () => {
       const i = Math.floor(time);
       // Each key sits in the middle of its column.
-      head.style.transform = `translateX(${((time + 0.5) / steps.length) * 100}%)`;
+      head.style.transform = `translateX(${(((calm.matches ? i : time) + 0.5) / steps.length) * 100}%)`;
       if (i === shown) return;
       shown = i;
       steps.forEach((s, n) => s.classList.toggle("on", n === i));
@@ -63,17 +66,23 @@
       if (on && visible) run();
     };
     const goTo = (i) => {
-      setPlaying(false);
       time = (i + steps.length) % steps.length;
       draw();
     };
 
     play.addEventListener("click", () => setPlaying(!playing));
-    keys.forEach((k, i) => k.addEventListener("click", () => goTo(i)));
+    keys.forEach((k, i) =>
+      k.addEventListener("click", (e) => {
+        // With the keyboard (no click count), the step must not change under the reader.
+        if (!e.detail) setPlaying(false);
+        goTo(i);
+      }),
+    );
     demo.addEventListener("keydown", (e) => {
       const move = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
       if (!move) return;
       e.preventDefault();
+      setPlaying(false);
       goTo(shown + move);
       if (keys.includes(document.activeElement)) keys[shown].focus();
     });
@@ -84,7 +93,7 @@
     }).observe(demo);
 
     draw();
-    setPlaying(!matchMedia("(prefers-reduced-motion: reduce)").matches);
+    setPlaying(true);
   }
 }
 

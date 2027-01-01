@@ -69,9 +69,14 @@ iframe.video { width: 100%; height: 100%; border: 0; }
 .step p { color: var(--soft); }
 .timeline { display: none; }
 
-.js .steps { display: grid; }
-.js .step { grid-area: 1 / 1; visibility: hidden; }
-.js .step.on { visibility: visible; }
+/* The new step fades in on top of the previous one, which stays whole until the end: no dip to the
+   dark background halfway. */
+.js .steps { display: grid; isolation: isolate; }
+.js .step { grid-area: 1 / 1; background: var(--raised); visibility: hidden; opacity: 0; transition: visibility 0s .6s, opacity 0s .6s; }
+.js .step.on { z-index: 1; visibility: visible; opacity: 1; transition: opacity .6s; }
+/* Two texts on top of each other cannot be read: the old one leaves first. */
+.js .step figcaption { opacity: 0; transition: opacity .2s; }
+.js .step.on figcaption { opacity: 1; transition: opacity .4s .2s; }
 .js .timeline { display: grid; grid-template-columns: auto minmax(0, 1fr); border-top: 1px solid var(--line); background: var(--panel); }
 .play { width: 72px; border: 0; border-right: 1px solid var(--line); background: none; color: var(--ink); cursor: pointer; display: grid; place-items: center; }
 .play:hover { background: var(--raised); }
