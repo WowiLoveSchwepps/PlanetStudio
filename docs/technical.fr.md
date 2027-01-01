@@ -1349,7 +1349,9 @@ reste vient de `docs/`, et `site/build.py` assemble le tout :
 - les captures sont celles du README, dans `docs/img` ;
 - le guide est fait à partir de `docs/first-scene.fr.md`, puis de `docs/guide.fr.md`, une page par ligne de
   son sommaire (et de leurs versions anglaises) ;
-- le menu et le bas de page du guide sont ceux de l'accueil.
+- l'aide est faite à partir de `docs/help.fr.md` (et de `docs/help.md`), sur une seule page. Chaque question a son ancre,
+  pour donner un lien direct vers une réponse, par exemple `/fr/aide/#avertissement` ;
+- le menu et le bas de page du guide et de l'aide sont ceux de l'accueil.
 
 Le workflow `.github/workflows/pages.yml` publie le site quand `site/` ou `docs/` change sur `main`. Il
 échoue si un lien est cassé, si une partie du guide manque à son sommaire, ou si les deux langues n'ont pas

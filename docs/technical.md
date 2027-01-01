@@ -1302,7 +1302,9 @@ comes from `docs/`, and `site/build.py` puts it together:
 - the screenshots are those of the README, in `docs/img`;
 - the guide is made from `docs/first-scene.md`, then from `docs/guide.md`, one page per line of its table of
   contents (and their `.fr.md` versions);
-- the menu and the footer of the guide are those of the home page.
+- the help is made from `docs/help.md` (and `docs/help.fr.md`), on a single page. Each question has its anchor, to give a
+  direct link to an answer, for example `/help/#warning`;
+- the menu and the footer of the guide and the help are those of the home page.
 
 The `.github/workflows/pages.yml` workflow publishes the site when `site/` or `docs/` changes on `main`.
 It fails if a link is broken, if a part of the guide is missing from its table of contents, or if the two

@@ -551,6 +551,7 @@ Default keys (QWERTY positions):
 
 - [Your first scene](docs/first-scene.md): from an empty scene to a video, step by step
 - [Detailed guide](docs/guide.md): every feature in depth, with all its settings
+- [Help](docs/help.md): what to do when something gets in the way, and questions before downloading
 - [Current limitations and next steps](docs/guide.md#limitations)
 - [Technical documentation](docs/technical.md): [command-line tools](docs/technical.md#command-line-tools),
   [architecture](docs/technical.md#architecture), [decoded formats](docs/technical.md#decoded-formats),

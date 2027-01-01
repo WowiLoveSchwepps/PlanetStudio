@@ -1,7 +1,7 @@
 """Builds the website: python site/build.py [folder, target/site by default]
 
 Copies the pages of site/ and the README's screenshots, then makes the guide out of docs/first-scene*.md
-and docs/guide*.md: its text has a single source, in docs/. The menu and the footer come from the home
+and docs/guide*.md, and the help out of docs/help*.md: their text has a single source, in docs/. The menu and the footer come from the home
 page of each language. Stops if a page points to a missing file or anchor.
 
 Needs: pip install markdown-it-py==4.2.0 pillow==12.3.0
@@ -25,8 +25,8 @@ ONLINE = "https://wowiloveschwepps.github.io/PlanetStudio/"
 
 # "home": folder of the language's home page. Every other path below is also written from the site's root.
 LANGS = {
-    "en": dict(home="", first="first-scene.md", guide="guide.md", contents="Guide contents", title="{} - PlanetStudio guide", previous="Previous: {}", next="Next: {}", skip="Skip to content"),
-    "fr": dict(home="fr/", first="first-scene.fr.md", guide="guide.fr.md", contents="Sommaire du guide", title="{} - Guide de PlanetStudio", previous="Précédent : {}", next="Suivant : {}", skip="Aller au contenu"),
+    "en": dict(home="", first="first-scene.md", guide="guide.md", help="help.md", contents="Guide contents", help_contents="On this page", title="{} - PlanetStudio guide", help_title="{} - PlanetStudio", previous="Previous: {}", next="Next: {}", skip="Skip to content"),
+    "fr": dict(home="fr/", first="first-scene.fr.md", guide="guide.fr.md", help="help.fr.md", contents="Sommaire du guide", help_contents="Sur cette page", title="{} - Guide de PlanetStudio", help_title="{} - PlanetStudio", previous="Précédent : {}", next="Suivant : {}", skip="Aller au contenu"),
 }
 PAGE = """<!DOCTYPE html>
 <html lang="{lang}">
@@ -50,8 +50,7 @@ PAGE = """<!DOCTYPE html>
 <a class="to-toc" href="#contents">{contents}</a>
 <h1>{h1}</h1>
 {body}
-<nav class="pager">{pager}</nav>
-</article>
+{pager}</article>
 <nav class="toc" id="contents" aria-labelledby="contents-title">
 <h2 id="contents-title">{contents}</h2>
 <ul>
@@ -82,17 +81,19 @@ def relative(target, page):
 
 
 class Page:
-    def __init__(self, url, title, sections):
-        self.url, self.title, self.sections = url, title, sections  # sections: [(anchor, title, Markdown)]
+    def __init__(self, file, url, title, sections):
+        self.file, self.url, self.title = file, url, title
+        self.sections = sections  # [(anchor, title, Markdown)]
+        self.anchors = [a for a, _, _ in sections if a] + [a for _, _, text in sections for a in re.findall(r'<a id="([^"]+)">', text)]
 
 
-def read_first_scene(lang):
-    """The tutorial, on the guide's first page."""
-    title, text = re.match(r"# (.+?)\n(.*)", read(DOCS / lang["first"]), re.S).groups()
+def read_article(file, url):
+    """A whole file on one page, in parts at each "## " title. Without url, the page is named after its title."""
+    title, text = re.match(r"# (.+?)\n(.*)", read(DOCS / file), re.S).groups()
     text = re.sub(r"^\*\[.*\n", "", text, flags=re.M)  # links to the other language, already in the menu
-    intro, *steps = re.split(r"^## (.+)\n", text, flags=re.M)
-    sections = [(slug(t), t, body) for t, body in zip(steps[::2], steps[1::2])]
-    return Page(lang["home"] + "guide/", title, [(None, None, intro), *sections])
+    intro, *parts = re.split(r"^## (.+)\n", text, flags=re.M)
+    sections = [(slug(t), t, body) for t, body in zip(parts[::2], parts[1::2])]
+    return Page(file, url(title), title, [(None, None, intro), *sections])
 
 
 def read_guide(lang):
@@ -104,7 +105,7 @@ def read_guide(lang):
     for line in re.findall(r"^- (.*\]\(#.*)$", text[: text.index("<a id=")], re.M):
         anchors = re.findall(r"\]\(#([^)]+)\)", line)
         title = re.match(r"\[?([^\[\]:]+?)\s*[\]:]", line)[1]
-        pages.append(Page(f"{lang['home']}guide/{slug(title)}/", title, [sections.pop(a) for a in anchors]))
+        pages.append(Page(lang["guide"], f"{lang['home']}guide/{slug(title)}/", title, [sections.pop(a) for a in anchors]))
     if sections:
         sys.exit(f"{lang['guide']}: missing from the table of contents: {', '.join(sections)}")
     return pages
@@ -130,26 +131,31 @@ class Builder:
                 image.convert("RGB").save(self.out / path, quality=82, method=6)
             return path, image.size
 
-    def link(self, href, page, lang, anchors):
+    def link(self, href, page, pages):
+        """Links between the files of docs/ become links between pages of the site, the others lead to GitHub."""
         if re.match(r"[a-z]+:", href):
             return href
         file, _, anchor = href.partition("#")
-        if file in ("", lang["guide"]):
-            if anchor and anchor not in anchors:
-                sys.exit(f"{page.title}: {lang['guide']} has no part #{anchor}")
-            target = anchors[anchor] if anchor else lang["home"] + "guide/"
+        targets = [p for p in pages if p.file == (file or page.file)]
+        if targets:
+            if anchor:
+                targets = [p for p in targets if anchor in p.anchors]
+                if not targets:
+                    sys.exit(f"{page.title}: {file or page.file} has no part #{anchor}")
+            target = targets[0].url
             return ("" if target == page.url else relative(target, page.url)) + (f"#{anchor}" if anchor else "")
         return GITHUB + posixpath.normpath("docs/" + file) + (f"#{anchor}" if anchor else "")
 
-    def render(self, text, page, lang, anchors):
+    def render(self, text, page, pages):
         tokens = self.markdown.parse(text)
         for token in [child for t in tokens for child in t.children or []]:
             if token.type == "link_open":
-                token.attrs["href"] = self.link(token.attrs["href"], page, lang, anchors)
+                token.attrs["href"] = self.link(token.attrs["href"], page, pages)
             elif token.type == "image":
                 path, (width, height) = self.image(token.attrs["src"])
                 token.attrs.update(src=relative(path, page.url), width=width, height=height, loading="lazy")
         result = self.markdown.renderer.render(tokens, self.markdown.options, {})
+        result = re.sub(r'<p><a id="([^"]+)"></a></p>\n<h3>', r'<h3 id="\1">', result)
 
         # A paragraph of images becomes a group of captioned figures.
         def figures(match):
@@ -160,15 +166,16 @@ class Builder:
 
         return re.sub(r"<p>(?:\s*<img [^>]*>)+\s*</p>", figures, result)
 
-    def write(self, code, pages, other_pages):
+    def write(self, code, pages, other_pages, site, contents, title_format):
+        """Writes pages that share a table of contents, whose first one is in the menu. site: every page of the language."""
         lang = LANGS[code]
         other = next(c for c in LANGS if c != code)
-        anchors = {a: p.url for p in pages for a, _, _ in p.sections if a}
+        menu = pages[0].url.removeprefix(lang["home"])
         home = read(ROOT / "site" / lang["home"] / "index.html")
         for i, page in enumerate(pages):
             def frame(tag):
                 part = re.search(rf"<{tag}.*?</{tag}>", home, re.S)[0].replace(' aria-current="page"', "")
-                part = part.replace('href="guide/"', f'href="guide/" aria-current="{"true" if i else "page"}"')
+                part = part.replace(f'href="{menu}"', f'href="{menu}" aria-current="{"true" if i else "page"}"')
                 part = re.sub(
                     r'(href|src)="(?![a-z]+:)([^"]*)"',
                     lambda m: f'{m[1]}="{relative(site_path(lang["home"], m[2]), page.url)}"',
@@ -182,10 +189,12 @@ class Builder:
                     body.append(f'<h2 id="{anchor}">{html.escape(title)}</h2>')
                 elif anchor:
                     body.append(f'<div id="{anchor}"></div>')
-                body.append(self.render(without_lead(title, text) if title else text, page, lang, anchors))
+                body.append(self.render(without_lead(title, text) if title else text, page, site))
 
             toc = []
-            for p in pages:
+            if len(pages) == 1:
+                toc = [f'<li><a href="#{a}">{html.escape(t)}</a></li>' for a, t, _ in page.sections if a]
+            for p in pages if len(pages) > 1 else []:
                 current = ' aria-current="page"' if p is page else ""
                 inner = "".join(f'<li><a href="#{a}">{html.escape(t)}</a></li>' for a, t, _ in p.sections if a)
                 inner = f"\n<ul>{inner}</ul>" if p is page and len(p.sections) > 1 else ""
@@ -196,13 +205,14 @@ class Builder:
                 pager += f'<a href="{relative(pages[i - 1].url, page.url)}" rel="prev">{html.escape(lang["previous"].format(pages[i - 1].title))}</a>'
             if i + 1 < len(pages):
                 pager += f'<a href="{relative(pages[i + 1].url, page.url)}" rel="next">{html.escape(lang["next"].format(pages[i + 1].title))}</a>'
+            pager = f'<nav class="pager">{pager}</nav>\n' if pager else ""
 
             path = self.out / page.url / "index.html"
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(
                 PAGE.format(
                     lang=code, other=other, url=page.url, other_url=other_pages[i].url, online=ONLINE, root=relative("", page.url),
-                    title=html.escape(lang["title"].format(page.title)), skip=lang["skip"], contents=lang["contents"], h1=html.escape(page.title),
+                    title=html.escape(title_format.format(page.title)), skip=lang["skip"], contents=contents, h1=html.escape(page.title),
                     header=frame("header"), footer=frame("footer"), body="\n".join(body), toc="\n".join(toc), pager=pager,
                 ),
                 encoding="utf-8",
@@ -235,12 +245,19 @@ def main():
     shutil.copytree(ROOT / "site", out, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build.py", "__pycache__"))
     shutil.copytree(DOCS / "img", out / "img", dirs_exist_ok=True)
 
-    guides = {code: [read_first_scene(lang), *read_guide(lang)] for code, lang in LANGS.items()}
-    if len({tuple(len(p.sections) for p in pages) for pages in guides.values()}) > 1:
-        sys.exit("The guide does not have the same parts in every language.")
+    guides, helps = {}, {}
+    for code, lang in LANGS.items():
+        guides[code] = [read_article(lang["first"], lambda _: lang["home"] + "guide/"), *read_guide(lang)]
+        helps[code] = [read_article(lang["help"], lambda title: f"{lang['home']}{slug(title)}/")]
+    for name, books in (("guide", guides), ("help", helps)):
+        if len({tuple((len(p.sections), len(p.anchors)) for p in pages) for pages in books.values()}) > 1:
+            sys.exit(f"The {name} does not have the same parts in every language.")
     builder = Builder(out)
-    for code, pages in guides.items():
-        builder.write(code, pages, next(p for c, p in guides.items() if c != code))
+    for code, lang in LANGS.items():
+        other = next(c for c in LANGS if c != code)
+        site = guides[code] + helps[code]
+        builder.write(code, guides[code], guides[other], site, lang["contents"], lang["title"])
+        builder.write(code, helps[code], helps[other], site, lang["help_contents"], lang["help_title"])
 
     broken = list(broken_links(out))
     if broken:

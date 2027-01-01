@@ -556,6 +556,7 @@ Touches par défaut :
 
 - [Ta première scène](docs/first-scene.fr.md) : de la scène vide à la vidéo, pas à pas
 - [Guide détaillé](docs/guide.fr.md) : chaque fonctionnalité en profondeur, avec tous ses réglages
+- [Aide](docs/help.fr.md) : quoi faire quand ça bloque, et les questions avant de télécharger
 - [Limites actuelles et pistes](docs/guide.fr.md#limites)
 - [Documentation technique](docs/technical.fr.md) :
   [outils en ligne de commande](docs/technical.fr.md#outils-en-ligne-de-commande),
