@@ -1024,7 +1024,8 @@ crates/studio       l'éditeur (eframe/egui + wgpu)
   effets, balises (`read_zone` dans `decor.rs`). Une carte absente ou illisible revient à celle de
   2019 ; `--old-map` (case « Carte de 2019 ») la choisit exprès, elle est gardée dans le projet. Les
   personnages, armes et animations restent ceux de 2019. Un fichier absent de 2019 est cherché dans
-  le jeu actuel. Les boucliers et hologrammes de faction ne sont pas dans les `.zone`.
+  le jeu actuel. Ouvert seul, le jeu actuel est son propre jeu récent (`GameData::recent`) : il se
+  reconnaît à ses archives d'Oshur (`is_current_game`). Les boucliers et hologrammes de faction ne sont pas dans les `.zone`.
 - **Textures récentes**, sur une carte de 2019 et hors du décor :
   une trentaine de textures de bâtiments et de mobilier (`Common_Structures_*`, `Common_Props_*`)
   sont lues, si l'utilisateur l'indique, dans le jeu installé, refaites depuis 2019 sur le même
@@ -1348,7 +1349,9 @@ reste vient de `docs/`, et `site/build.py` assemble le tout :
 - les captures sont celles du README, dans `docs/img` ;
 - le guide est fait à partir de `docs/first-scene.fr.md`, puis de `docs/guide.fr.md`, une page par ligne de
   son sommaire (et de leurs versions anglaises) ;
-- le menu et le bas de page du guide sont ceux de l'accueil.
+- l'aide est faite à partir de `docs/help.fr.md` (et de `docs/help.md`), sur une seule page. Chaque question a son ancre,
+  pour donner un lien direct vers une réponse, par exemple `/fr/aide/#avertissement` ;
+- le menu et le bas de page du guide et de l'aide sont ceux de l'accueil.
 
 Le workflow `.github/workflows/pages.yml` publie le site quand `site/` ou `docs/` change sur `main`. Il
 échoue si un lien est cassé, si une partie du guide manque à son sommaire, ou si les deux langues n'ont pas

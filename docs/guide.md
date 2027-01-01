@@ -600,11 +600,12 @@ also saved on their own, every 2 minutes and on closing: this is set in the File
 On first launch, point to the PlanetSide 2 folder with **Browse…** PlanetStudio never searches for it on its own, and
 writes nothing to it. To change it: **File > Change game folder…**
 
-- **With the current game alone**: put its folder in both fields.
-- **With the 2019 version as well**: put it under **Game folder**, and the current game under **Current game**. You then
-  get today's maps, with the characters and animations of 2019.
+- **With the current game alone**: pick its folder, and that is all.
+- **With the 2019 version as well**: add it under **2019 version (optional)**, then click **Open**. You then get today's
+  maps, with the characters and animations of 2019.
 
-Everything is explained in [Game files](../README.md#game-files). The first opening takes a little longer, while the
+Everything is explained in [Game files](../README.md#game-files), including for version 0.13.0 and older, whose window
+was different. The first opening takes a little longer, while the
 files are indexed.
 
 **Language**: English or French, in the **🌐 Langue / Language** menu. It starts with that of Windows.

@@ -37,6 +37,8 @@ pub struct GameData {
     pub materials: materials::MaterialLibrary,
     /// version plus récente du jeu, voir [`Self::set_recent`]
     recent: Option<Box<GameData>>,
+    /// ce dossier est lui-même celui du jeu actuel, voir [`is_current_game`]
+    current: bool,
 }
 
 /// Textures (nom en minuscules) reprises d'un jeu plus récent : bâtiments et mobilier des bases.
@@ -62,6 +64,11 @@ fn assets_dir(root: &Path) -> PathBuf {
     if assets.is_dir() { assets } else { root.to_path_buf() }
 }
 
+/// Ce dossier est-il celui du jeu actuel, et non d'une ancienne version ? Oshur n'est que dans le premier.
+pub fn is_current_game(root: &Path) -> bool {
+    assets_dir(root).join("Oshur_x64_0.pack2").is_file()
+}
+
 impl GameData {
     /// `root` : dossier du jeu (contenant `Resources/Assets`) ou directement le dossier des .pack2.
     pub fn open(root: &Path) -> Result<Self> {
@@ -69,7 +76,7 @@ impl GameData {
         let xml = index.read("materials_3.xml").context("materials_3.xml introuvable")?;
         let materials = materials::MaterialLibrary::parse(&String::from_utf8_lossy(&xml))?;
         index.add_names(["materials_3.xml".to_string()]);
-        Ok(Self { root: root.to_path_buf(), index, materials, recent: None })
+        Ok(Self { root: root.to_path_buf(), index, materials, recent: None, current: is_current_game(root) })
     }
 
     /// Ouvre à côté de ce jeu celui installé en `root`, plus récent (`None` : retour à l'ancien seul).
@@ -86,8 +93,14 @@ impl GameData {
 
     /// Le jeu plus récent, avec ses propres modèles, textures et matériaux : une carte se lit
     /// entière dans le même jeu, car des modèles et leurs textures ont été refaits ensemble.
+    /// Le jeu actuel ouvert seul est son propre jeu récent.
     pub fn recent(&self) -> Option<&GameData> {
-        self.recent.as_deref()
+        self.recent.as_deref().or(self.current.then_some(self))
+    }
+
+    /// Une ancienne version est-elle ouverte avec le jeu actuel ? (Le choix entre leurs cartes a alors un sens.)
+    pub fn has_both_versions(&self) -> bool {
+        self.recent.is_some() && !self.current
     }
 
     /// Charge (ou construit puis met en cache) la liste des noms.

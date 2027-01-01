@@ -49,8 +49,9 @@ use std::time::Instant;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Config {
+    /// jeu qui donne les modèles : la version 2019 si elle est là, sinon le jeu actuel
     game_path: Option<String>,
-    /// jeu installé plus récent, dont on reprend les textures des bâtiments (facultatif)
+    /// le jeu actuel, quand `game_path` est une ancienne version (voir [`game_folders`])
     #[serde(default)]
     recent_path: Option<String>,
     last_project: Option<String>,
@@ -177,11 +178,32 @@ fn is_game_dir(p: &std::path::Path) -> bool {
         || p.join("Assets_000.pack").exists()
 }
 
-/// Guide d'installation de la version 2019 de PlanetSide 2 (section du README).
-const GAME_GUIDE_URL: &str =
-    "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/README.fr.md#installer-planetside-2-version-2019";
-const GAME_GUIDE_URL_EN: &str =
-    "https://github.com/WowiLoveSchwepps/PlanetStudio#installing-planetside-2-2019-version";
+/// Dossiers à ouvrir d'après les deux champs de la fenêtre, le jeu et la version 2019 (facultative) :
+/// celui qui donne les modèles, puis le jeu actuel s'il est à part. Un seul champ rempli suffit.
+fn game_folders<'a>(game: &'a str, old: &'a str) -> (&'a str, Option<&'a str>) {
+    match (game.trim(), old.trim()) {
+        (game, "") => (game, None),
+        ("", old) => (old, None),
+        (game, old) if game == old => (game, None),
+        (game, old) => (old, Some(game)),
+    }
+}
+
+/// L'inverse de [`game_folders`] : les deux champs, d'après les réglages enregistrés. Jusqu'à la
+/// version 0.13.0, le jeu actuel seul se mettait dans les deux.
+fn folder_fields(config: &Config) -> (String, String) {
+    let game = config.game_path.as_deref().unwrap_or_default().trim();
+    match config.recent_path.as_deref().unwrap_or_default().trim() {
+        recent if recent.is_empty() || recent == game => (game.into(), String::new()),
+        recent => (recent.into(), game.into()),
+    }
+}
+
+/// Où trouver les fichiers du jeu, et comment télécharger la version 2019 (sections du README).
+const GAME_FILES_URL: &str = "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/README.fr.md#fichiers-du-jeu";
+const GAME_FILES_URL_EN: &str = "https://github.com/WowiLoveSchwepps/PlanetStudio#game-files";
+const OLD_GAME_URL: &str = "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/README.fr.md#version-2019";
+const OLD_GAME_URL_EN: &str = "https://github.com/WowiLoveSchwepps/PlanetStudio#2019-version";
 
 /// Invitation au serveur Discord (menu Aide). Vide : l'entrée n'est pas affichée.
 const DISCORD_URL: &str = "https://discord.gg/PmNbcgfnD";
@@ -491,8 +513,9 @@ pub struct StudioApp {
     loader: Loader,
     config: Config,
     game: Option<Arc<GameData>>,
+    /// champs de la fenêtre « Dossier de PlanetSide 2 » : le jeu, et la version 2019 (facultative)
     game_path: String,
-    recent_path: String,
+    old_path: String,
     game_error: Option<String>,
     /// fenêtre « Dossier de PlanetSide 2 » ouverte (choix en cours, ou changement demandé)
     game_setup: bool,
@@ -916,11 +939,10 @@ impl StudioApp {
         let renderer = Renderer::new(&rs);
         let loader = Loader::new(ctx);
         crate::i18n::set(config.lang.unwrap_or_else(crate::i18n::Lang::from_system));
-        let recent_path = config.recent_path.clone().unwrap_or_default();
-        let game_path = config.game_path.clone().unwrap_or_default().trim().to_string();
-        let game_ok = !game_path.is_empty() && is_game_dir(std::path::Path::new(&game_path));
-        let game_error = (!game_path.is_empty() && !game_ok).then(|| {
-            trf!("Le dossier enregistré ne contient plus les fichiers du jeu :\n{game_path}", "The saved folder no longer contains the game files:\n{game_path}")
+        let (game_path, old_path) = folder_fields(&config);
+        let (opened, _) = game_folders(&game_path, &old_path);
+        let game_error = (!opened.is_empty() && !is_game_dir(std::path::Path::new(opened))).then(|| {
+            trf!("Le dossier enregistré ne contient plus les fichiers du jeu :\n{opened}", "The saved folder no longer contains the game files:\n{opened}")
         });
         Self {
             rs,
@@ -929,7 +951,7 @@ impl StudioApp {
             config,
             game: None,
             game_path,
-            recent_path,
+            old_path,
             game_error,
             game_setup: false,
             updater: crate::update::Updater::new(),
@@ -1086,23 +1108,25 @@ impl StudioApp {
     }
 
     fn open_game(&mut self) {
-        let root = PathBuf::from(self.game_path.trim());
-        if self.game_path.trim().is_empty() {
+        // les deux versions interverties : chacune retrouve son champ
+        let is_current = |p: &str| forgelight::is_current_game(std::path::Path::new(p.trim()));
+        if !self.old_path.trim().is_empty() && !is_current(&self.game_path) && is_current(&self.old_path) {
+            std::mem::swap(&mut self.game_path, &mut self.old_path);
+        }
+        let (root, recent) = game_folders(&self.game_path, &self.old_path);
+        let (root, recent) = (PathBuf::from(root), recent.map(PathBuf::from));
+        if root.as_os_str().is_empty() {
             self.game_error = Some(tr!("Choisis d'abord le dossier du jeu.", "Choose the game folder first.").into());
             return;
         }
-        if !is_game_dir(&root) {
+        // jeu actuel disparu : signalé si on vient de le choisir ; au démarrage, l'ancienne version s'ouvre seule
+        let missing = recent.iter().filter(|_| self.game_setup).chain([&root]).find(|p| !is_game_dir(p));
+        if let Some(missing) = missing {
             self.game_error = Some(trf!(
                 "Fichiers du jeu introuvables dans ce dossier.\nIl doit contenir Resources\\Assets\\data_x64_0.pack2 (ou Resources\\Assets\\Assets_000.pack pour la version d'août 2014) :\n{}",
                 "Game files not found in this folder.\nIt must contain Resources\\Assets\\data_x64_0.pack2 (or Resources\\Assets\\Assets_000.pack for the August 2014 client):\n{}",
-                root.display()
+                missing.display()
             ));
-            return;
-        }
-        // second dossier disparu : signalé si on vient de le choisir, ignoré au démarrage
-        let recent = Some(PathBuf::from(self.recent_path.trim())).filter(|p| !p.as_os_str().is_empty());
-        if self.game_setup && recent.as_ref().is_some_and(|p| !is_game_dir(p)) {
-            self.game_error = Some(trf!("Fichiers du jeu introuvables dans le dossier du jeu actuel :\n{}", "Game files not found in the current game's folder:\n{}", self.recent_path.trim()));
             return;
         }
         self.game_error = None;
@@ -1860,8 +1884,9 @@ impl StudioApp {
                         self.adr_names.len(),
                         self.dme_names.len()
                     );
-                    self.config.game_path = Some(self.game_path.trim().to_string());
-                    self.config.recent_path = Some(self.recent_path.trim().to_string()).filter(|p| !p.is_empty());
+                    let (root, recent) = game_folders(&self.game_path, &self.old_path);
+                    self.config.game_path = Some(root.into());
+                    self.config.recent_path = recent.map(Into::into);
                     self.config.save();
                     // bruit des champs de force, même sans décor
                     self.renderer.set_noise(crate::sky::noise_volume(&gd).as_deref());
@@ -4389,7 +4414,7 @@ impl StudioApp {
 
     /// Fenêtre « Dossier de PlanetSide 2 » : au premier lancement (aucun jeu chargé) ou depuis
     /// Fichier > Changer de dossier de jeu. Le dossier est choisi par l'utilisateur, jamais cherché
-    /// automatiquement ; le guide explique comment installer la version 2019 du jeu.
+    /// automatiquement. Le jeu actuel suffit ; la version 2019 s'y ajoute si on la veut.
     fn game_setup_ui(&mut self, ctx: &egui::Context) {
         let busy = self.loader.is_busy();
         // ouverture du dossier enregistré au démarrage : la progression s'affiche dans le panneau
@@ -4401,33 +4426,26 @@ impl StudioApp {
         let mut cancel = false;
         let resp = egui::Modal::new(egui::Id::new("game_setup")).show(ctx, |ui| {
             ui.set_width(540.0);
-            ui.heading(tr!("Dossier de PlanetSide 2 (version 2019)", "PlanetSide 2 folder (2019 version)"));
+            ui.heading(tr!("Dossier de PlanetSide 2", "PlanetSide 2 folder"));
             ui.add_space(6.0);
             ui.label(tr!(
-                "PlanetStudio lit les modèles, textures et animations d'une installation de la \
-                 version 2019 de PlanetSide 2 (la version d'août 2014 est aussi acceptée). \
-                 Il ne modifie jamais les fichiers du jeu.",
-                "PlanetStudio reads the models, textures and animations of an install of the \
-                 2019 version of PlanetSide 2 (the August 2014 client works too). \
-                 It never changes the game files."
+                "Choisis le dossier où le jeu est installé. PlanetStudio y lit les cartes, les modèles, \
+                 les textures et les animations, sans jamais rien y modifier.",
+                "Choose the folder where the game is installed. PlanetStudio reads the maps, models, \
+                 textures and animations in it, and never changes anything there."
             ));
             ui.add_space(4.0);
             ui.label(tr!(
-                "Si tu ne l'as pas encore, suis le guide pour la télécharger depuis ton propre \
-                 compte Steam, puis indique son dossier ci-dessous.",
-                "If you don't have it yet, follow the guide to download it from your own \
-                 Steam account, then set its folder below."
+                "Avec Steam : clic droit sur PlanetSide 2 dans ta bibliothèque, puis Gérer > Parcourir \
+                 les fichiers locaux.",
+                "With Steam: right-click PlanetSide 2 in your library, then Manage > Browse local files."
             ));
-            ui.add_space(6.0);
-            if ui.button(tr!("📖 Voir le guide d'installation", "📖 See the install guide")).clicked() {
-                ctx.open_url(egui::OpenUrl::new_tab(tr!(GAME_GUIDE_URL, GAME_GUIDE_URL_EN)));
-            }
-            ui.add_space(12.0);
-            ui.label(egui::RichText::new(tr!("Dossier du jeu", "Game folder")).strong());
+            ui.hyperlink_to(tr!("Où trouver le jeu", "Where to find the game"), tr!(GAME_FILES_URL, GAME_FILES_URL_EN));
+            ui.add_space(10.0);
             ui.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     if ui.button(tr!("📁 Parcourir…", "📁 Browse…")).clicked() {
-                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier de PlanetSide 2 (version 2019)", "PlanetSide 2 folder (2019 version)"));
+                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier de PlanetSide 2", "PlanetSide 2 folder"));
                         let cur = PathBuf::from(self.game_path.trim());
                         if cur.is_dir() {
                             dlg = dlg.set_directory(cur);
@@ -4440,34 +4458,33 @@ impl StudioApp {
                     let edit = ui.add(
                         egui::TextEdit::singleline(&mut self.game_path)
                             .desired_width(f32::INFINITY)
-                            .hint_text(tr!(r"ex. D:\Jeux\PlanetSide 2 (2019)", r"e.g. D:\Games\PlanetSide 2 (2019)")),
+                            .hint_text(tr!(r"ex. C:\Program Files (x86)\Steam\steamapps\common\PlanetSide 2", r"e.g. C:\Program Files (x86)\Steam\steamapps\common\PlanetSide 2")),
                     );
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         open_now = true;
                     }
                 });
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new(tr!("Jeu actuel (facultatif)", "Current game (optional)")).strong());
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new(tr!("Version 2019 (facultatif)", "2019 version (optional)")).strong());
                 ui.label(tr!(
-                    "Si PlanetSide 2 est installé sur ce PC, indique aussi son dossier : le décor \
-                     prendra ses cartes d'aujourd'hui (bases refaites, Oshur…), ses textures et les \
-                     nouveaux ciels d'Amerish, d'Esamir et d'Hossin. Rien n'y est modifié.",
-                    "If PlanetSide 2 is installed on this PC, set its folder too: the scenery will use \
-                     today's maps (rebuilt bases, Oshur…), its textures and the new skies of Amerish, \
-                     Esamir and Hossin. Nothing in it is modified."
+                    "Le jeu actuel suffit. N'ajoute cette ancienne version que si tu veux ses personnages, \
+                     ses armes et ses cartes.",
+                    "The current game is enough. Only add this old version if you want its characters, \
+                     weapons and maps."
                 ));
+                ui.hyperlink_to(tr!("Comment la télécharger", "How to download it"), tr!(OLD_GAME_URL, OLD_GAME_URL_EN));
                 ui.horizontal(|ui| {
                     if ui.button(tr!("📁 Parcourir…", "📁 Browse…")).clicked() {
-                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier du jeu actuel", "Current game folder"));
-                        let cur = PathBuf::from(self.recent_path.trim());
+                        let mut dlg = rfd::FileDialog::new().set_title(tr!("Dossier de la version 2019", "2019 version folder"));
+                        let cur = PathBuf::from(self.old_path.trim());
                         if cur.is_dir() {
                             dlg = dlg.set_directory(cur);
                         }
                         if let Some(dir) = dlg.pick_folder() {
-                            self.recent_path = dir.display().to_string();
+                            self.old_path = dir.display().to_string();
                         }
                     }
-                    ui.add(egui::TextEdit::singleline(&mut self.recent_path).desired_width(f32::INFINITY).hint_text(tr!("vide : cartes, textures et ciel de 2019", "empty: 2019 maps, textures and sky")));
+                    ui.add(egui::TextEdit::singleline(&mut self.old_path).desired_width(f32::INFINITY).hint_text(tr!("laisse vide si tu ne l'as pas", "leave empty if you don't have it")));
                 });
             });
             if busy {
@@ -4495,8 +4512,7 @@ impl StudioApp {
         if can_cancel && (cancel || resp.should_close()) {
             self.game_setup = false;
             self.game_error = None;
-            self.game_path = self.config.game_path.clone().unwrap_or_default();
-            self.recent_path = self.config.recent_path.clone().unwrap_or_default();
+            (self.game_path, self.old_path) = folder_fields(&self.config);
         }
     }
 
@@ -7746,6 +7762,39 @@ fn clip_tree_ui(
         }
         if r.double_clicked() {
             *double = Some(leaf.idx);
+        }
+    }
+}
+
+#[cfg(test)]
+mod folder_tests {
+    use super::*;
+
+    fn config(game: &str, recent: Option<&str>) -> Config {
+        Config { game_path: Some(game.into()), recent_path: recent.map(Into::into), ..Default::default() }
+    }
+
+    /// Un champ suffit ; avec les deux, l'ancienne version donne les modèles.
+    #[test]
+    fn one_folder_is_enough() {
+        assert_eq!(game_folders("jeu", ""), ("jeu", None));
+        assert_eq!(game_folders("", " 2019 "), ("2019", None));
+        assert_eq!(game_folders("jeu", "jeu "), ("jeu", None));
+        assert_eq!(game_folders("jeu", "2019"), ("2019", Some("jeu")));
+        assert_eq!(game_folders(" ", ""), ("", None));
+    }
+
+    /// Les réglages d'avant la fenêtre actuelle retrouvent leurs champs, et rouvrent les mêmes dossiers.
+    #[test]
+    fn saved_folders_keep_their_meaning() {
+        let fields = |game, recent| folder_fields(&config(game, recent));
+        assert_eq!(fields("2019", None), ("2019".into(), String::new()));
+        assert_eq!(fields("jeu", Some("jeu")), ("jeu".into(), String::new()));
+        assert_eq!(fields("2019", Some("jeu")), ("jeu".into(), "2019".into()));
+        assert_eq!(folder_fields(&Config::default()), Default::default());
+        for (game, recent) in [("2019", None), ("2019", Some("jeu"))] {
+            let (a, b) = fields(game, recent);
+            assert_eq!(game_folders(&a, &b), (game, recent));
         }
     }
 }

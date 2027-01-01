@@ -1000,7 +1000,8 @@ crates/studio       the editor (eframe/egui + wgpu)
   textures, effects, beacons (`read_zone` in `decor.rs`). A missing or unreadable map falls back to
   the 2019 one; `--old-map` ("2019 map" checkbox) picks it on purpose, and the project remembers it.
   Characters, weapons and animations stay those of 2019. A file missing from 2019 is looked up in
-  the current game. Faction shields and holograms are not in the `.zone` files.
+  the current game. Opened alone, the current game is its own recent game (`GameData::recent`): it is
+  recognized by its Oshur archives (`is_current_game`). Faction shields and holograms are not in the `.zone` files.
 - **Recent textures**, on a 2019 map and outside the scenery:
   about thirty building and furniture textures (`Common_Structures_*`, `Common_Props_*`) are read, if
   the user sets it, from the installed game, where they were redone since 2019 on the same unwrap.
@@ -1301,7 +1302,9 @@ comes from `docs/`, and `site/build.py` puts it together:
 - the screenshots are those of the README, in `docs/img`;
 - the guide is made from `docs/first-scene.md`, then from `docs/guide.md`, one page per line of its table of
   contents (and their `.fr.md` versions);
-- the menu and the footer of the guide are those of the home page.
+- the help is made from `docs/help.md` (and `docs/help.fr.md`), on a single page. Each question has its anchor, to give a
+  direct link to an answer, for example `/help/#warning`;
+- the menu and the footer of the guide and the help are those of the home page.
 
 The `.github/workflows/pages.yml` workflow publishes the site when `site/` or `docs/` changes on `main`.
 It fails if a link is broken, if a part of the guide is missing from its table of contents, or if the two

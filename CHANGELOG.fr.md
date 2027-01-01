@@ -7,6 +7,16 @@ dans chacune : un test le vérifie. Le sens des lignes, lui, reste à relire.
 À la publication, « Non publié » devient le numéro de version (`## 0.12.0`), ici comme dans
 `CHANGELOG.md`.
 
+## Non publié
+
+### Nouveautés
+
+- Dossier du jeu : la fenêtre est plus simple : choisis le dossier de ton PlanetSide 2 et c'est prêt, la version 2019 n'est plus qu'une option
+
+### Corrections
+
+- Décor : avec le jeu actuel seul, certaines cartes (Hossin, Amerish…) avaient un mauvais ciel et une mauvaise lumière, sauf en indiquant son dossier deux fois ; une seule fois suffit maintenant
+
 ## 0.13.0
 
 ### Nouveautés
