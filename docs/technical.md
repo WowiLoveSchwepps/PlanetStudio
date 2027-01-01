@@ -1304,9 +1304,13 @@ comes from `docs/`, and `site/build.py` puts it together:
   contents (and their `.fr.md` versions);
 - the help is made from `docs/help.md` (and `docs/help.fr.md`), on a single page. Each question has its anchor, to give a
   direct link to an answer, for example `/help/#warning`;
-- the menu and the footer of the guide and the help are those of the home page.
+- the news are made from `CHANGELOG.md` (and `CHANGELOG.fr.md`): one part per version (`/whats-new/#0.13.0`), its lines
+  grouped by their topic, the word before the first colon. "Unreleased" stays hidden, since the site is online before
+  the app. The date of a version is that of the commit that wrote its heading;
+- the menu and the footer of these pages are those of the home page.
 
-The `.github/workflows/pages.yml` workflow publishes the site when `site/` or `docs/` changes on `main`.
+The `.github/workflows/pages.yml` workflow publishes the site when `site/`, `docs/` or a changelog changes on `main`,
+with the whole history of the repository for the dates.
 It fails if a link is broken, if a part of the guide is missing from its table of contents, or if the two
 languages do not have the same parts. The download button always gives the latest Release: it relies on the
 name `PlanetStudio-windows-x64.zip`.

@@ -158,6 +158,13 @@ iframe.video { width: 100%; height: 100%; border: 0; }
 .text code { padding: 1px 6px; background: var(--raised); font: .88em Consolas, monospace; overflow-wrap: anywhere; }
 .text pre { margin-top: 16px; padding: 14px 16px; background: var(--raised); overflow-x: auto; }
 .text pre code { padding: 0; background: none; overflow-wrap: normal; }
+/* News: the topic on the left, its changes on the right. */
+.text .date { margin-top: 6px; color: var(--soft); }
+.changes { margin-top: 14px; }
+.changes div { display: grid; grid-template-columns: 170px minmax(0, 1fr); column-gap: 24px; padding-block: 12px; border-top: 1px solid var(--line); }
+.changes dt { font: 600 18px/1.45 var(--title); }
+.changes dd { grid-column: 2; }
+.changes dd + dd { margin-top: 10px; }
 .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 16px; margin-top: 24px; }
 .shots figcaption { padding-top: 8px; color: var(--soft); font-size: 15px; }
 .pager { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--line); font-family: var(--title); font-size: 18px; }
@@ -172,13 +179,16 @@ iframe.video { width: 100%; height: 100%; border: 0; }
   .text, .toc { grid-area: auto; }
   .toc { position: static; max-height: none; }
   .toc a { padding-block: 11px; }
+  .changes div { grid-template-columns: minmax(0, 1fr); row-gap: 4px; }
+  .changes dd { grid-column: auto; }
   .to-toc { display: inline-block; margin-bottom: 20px; padding-block: 8px; }
 }
 @media (max-width: 700px) {
   /* The menu gets its own row, with room for more pages. */
   .top .wrap { justify-content: space-between; }
-  .menu { order: 1; flex: 0 0 100%; margin-left: -12px; }
-  .menu a { min-height: 46px; }
+  .menu { order: 1; flex: 0 0 100%; gap: 0; margin-left: -10px; }
+  .menu a { min-height: 46px; padding-inline: 10px; }
+  .get li a { white-space: normal; }
   .play { width: 52px; }
   /* No room for the names: the step's title is right above. */
   .keys button { min-height: 52px; padding: 0; font-size: 0; }

@@ -1,8 +1,8 @@
 """Builds the website: python site/build.py [folder, target/site by default]
 
 Copies the pages of site/ and the README's screenshots, then makes the guide out of docs/first-scene*.md
-and docs/guide*.md, and the help out of docs/help*.md: their text has a single source, in docs/. The menu and the footer come from the home
-page of each language. Stops if a page points to a missing file or anchor.
+and docs/guide*.md, the help out of docs/help*.md, and the news out of the changelogs: each text has a single source.
+The menu and the footer come from the home page of each language. Stops if a page points to a missing file or anchor.
 
 Needs: pip install markdown-it-py==4.2.0 pillow==12.3.0
 """
@@ -11,8 +11,10 @@ import html
 import posixpath
 import re
 import shutil
+import subprocess
 import sys
 import unicodedata
+from datetime import date
 from pathlib import Path
 
 from markdown_it import MarkdownIt
@@ -23,11 +25,21 @@ DOCS = ROOT / "docs"
 GITHUB = "https://github.com/WowiLoveSchwepps/PlanetStudio/blob/main/"
 ONLINE = "https://wowiloveschwepps.github.io/PlanetStudio/"
 
+MONTHS_FR = "janvier février mars avril mai juin juillet août septembre octobre novembre décembre".split()
 # "home": folder of the language's home page. Every other path below is also written from the site's root.
 LANGS = {
-    "en": dict(home="", first="first-scene.md", guide="guide.md", help="help.md", contents="Guide contents", help_contents="On this page", title="{} - PlanetStudio guide", help_title="{} - PlanetStudio", previous="Previous: {}", next="Next: {}", skip="Skip to content"),
-    "fr": dict(home="fr/", first="first-scene.fr.md", guide="guide.fr.md", help="help.fr.md", contents="Sommaire du guide", help_contents="Sur cette page", title="{} - Guide de PlanetStudio", help_title="{} - PlanetStudio", previous="Précédent : {}", next="Suivant : {}", skip="Aller au contenu"),
+    "en": dict(home="", first="first-scene.md", guide="guide.md", help="help.md", contents="Guide contents", help_contents="On this page", title="{} - PlanetStudio guide", help_title="{} - PlanetStudio", previous="Previous: {}", next="Next: {}", skip="Skip to content",
+        news="What's new", news_url="whats-new/", changelog="../CHANGELOG.md", version="Version {}",
+        news_intro="What changes in PlanetStudio, version by version. The app offers you the updates when it starts ([how to update](help.md#updating)).",
+        older="The previous versions are [on GitHub](https://github.com/WowiLoveSchwepps/PlanetStudio/releases).",
+        date=lambda d: f"{d:%B} {d.day}, {d.year}"),
+    "fr": dict(home="fr/", first="first-scene.fr.md", guide="guide.fr.md", help="help.fr.md", contents="Sommaire du guide", help_contents="Sur cette page", title="{} - Guide de PlanetStudio", help_title="{} - PlanetStudio", previous="Précédent : {}", next="Suivant : {}", skip="Aller au contenu",
+        news="Nouveautés", news_url="nouveautes/", changelog="../CHANGELOG.fr.md", version="Version {}",
+        news_intro="Ce qui change dans PlanetStudio, version par version. L'appli te propose elle-même les mises à jour au démarrage ([comment mettre à jour](help.fr.md#mettre-a-jour)).",
+        older="Les versions précédentes sont [sur GitHub](https://github.com/WowiLoveSchwepps/PlanetStudio/releases).",
+        date=lambda d: f"{'1er' if d.day == 1 else d.day} {MONTHS_FR[d.month - 1]} {d.year}"),
 }
+MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable("table")
 PAGE = """<!DOCTYPE html>
 <html lang="{lang}">
 <head>
@@ -111,6 +123,40 @@ def read_guide(lang):
     return pages
 
 
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", check=True).stdout.strip()
+
+
+def release_date(version):
+    """Day the version got its title in the changelog, or None before that commit."""
+    days = git("log", "--reverse", "--format=%as", "-G", f"^## {re.escape(version)}$", "--", "CHANGELOG.md").split()
+    return date.fromisoformat(days[0]) if days else None
+
+
+def read_changelog(lang):
+    """One part per released version. Its lines ("Export: the queue…") are grouped by topic."""
+    _, *parts = re.split(r"^## (.+)\n", read(DOCS / lang["changelog"]), flags=re.M)
+    sections = [(None, None, lang["news_intro"])]
+    for version, text in zip(parts[::2], parts[1::2]):
+        if not re.fullmatch(r"\d+\.\d+\.\d+", version):
+            continue  # "Unreleased": the site is online before the app
+        day = release_date(version)
+        body = [f'<p class="date"><time datetime="{day}">{lang["date"](day)}</time></p>'] if day else []
+        _, *kinds = re.split(r"^### (.+)\n", text, flags=re.M)
+        for kind, lines in zip(kinds[::2], kinds[1::2]):
+            topics = {}
+            for line in re.findall(r"^- (.+)$", lines, re.M):
+                topic, change = re.match(r"(?:(.+?)\s?: )?(.+)", line).groups()
+                topics.setdefault(topic or "", []).append(change[0].upper() + change[1:])
+            body += [f"### {kind}", '<dl class="changes">\n' + "\n".join(
+                f"<div><dt>{html.escape(topic)}</dt>" + "".join(f"<dd>{MARKDOWN.renderInline(c)}</dd>" for c in changes) + "</div>"
+                for topic, changes in topics.items()) + "\n</dl>"]
+        sections.append((version, lang["version"].format(version), "\n\n".join(body)))
+    anchor, title, body = sections[-1]
+    sections[-1] = (anchor, title, f'{body}\n\n{lang["older"]}')
+    return Page(lang["changelog"], lang["home"] + lang["news_url"], lang["news"], sections)
+
+
 def without_lead(title, body):
     """The guide repeats each title in bold at the start of the text: "**Photo** : the frame…"."""
     lead = re.match(rf"\s*\*\*{re.escape(title)}\*\*\s?:\s+(\S)", body)
@@ -120,7 +166,6 @@ def without_lead(title, body):
 class Builder:
     def __init__(self, out):
         self.out = out
-        self.markdown = MarkdownIt("commonmark", {"html": True}).enable("table")
 
     def image(self, name):
         """Path of an image of docs/ on the site, and its size. The guide's PNGs become lighter WebPs."""
@@ -147,14 +192,14 @@ class Builder:
         return GITHUB + posixpath.normpath("docs/" + file) + (f"#{anchor}" if anchor else "")
 
     def render(self, text, page, pages):
-        tokens = self.markdown.parse(text)
+        tokens = MARKDOWN.parse(text)
         for token in [child for t in tokens for child in t.children or []]:
             if token.type == "link_open":
                 token.attrs["href"] = self.link(token.attrs["href"], page, pages)
             elif token.type == "image":
                 path, (width, height) = self.image(token.attrs["src"])
                 token.attrs.update(src=relative(path, page.url), width=width, height=height, loading="lazy")
-        result = self.markdown.renderer.render(tokens, self.markdown.options, {})
+        result = MARKDOWN.renderer.render(tokens, MARKDOWN.options, {})
         result = re.sub(r'<p><a id="([^"]+)"></a></p>\n<h3>', r'<h3 id="\1">', result)
 
         # A paragraph of images becomes a group of captioned figures.
@@ -245,19 +290,23 @@ def main():
     shutil.copytree(ROOT / "site", out, dirs_exist_ok=True, ignore=shutil.ignore_patterns("build.py", "__pycache__"))
     shutil.copytree(DOCS / "img", out / "img", dirs_exist_ok=True)
 
-    guides, helps = {}, {}
+    if git("rev-parse", "--is-shallow-repository") == "true":
+        sys.exit("The dates of the versions need the whole history: git fetch --unshallow")
+    guides, helps, news = {}, {}, {}
     for code, lang in LANGS.items():
         guides[code] = [read_article(lang["first"], lambda _: lang["home"] + "guide/"), *read_guide(lang)]
         helps[code] = [read_article(lang["help"], lambda title: f"{lang['home']}{slug(title)}/")]
-    for name, books in (("guide", guides), ("help", helps)):
+        news[code] = [read_changelog(lang)]
+    for name, books in (("guide", guides), ("help", helps), ("changelog", news)):
         if len({tuple((len(p.sections), len(p.anchors)) for p in pages) for pages in books.values()}) > 1:
             sys.exit(f"The {name} does not have the same parts in every language.")
     builder = Builder(out)
     for code, lang in LANGS.items():
         other = next(c for c in LANGS if c != code)
-        site = guides[code] + helps[code]
+        site = guides[code] + helps[code] + news[code]
         builder.write(code, guides[code], guides[other], site, lang["contents"], lang["title"])
         builder.write(code, helps[code], helps[other], site, lang["help_contents"], lang["help_title"])
+        builder.write(code, news[code], news[other], site, lang["help_contents"], lang["help_title"])
 
     broken = list(broken_links(out))
     if broken:

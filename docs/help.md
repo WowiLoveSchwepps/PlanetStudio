@@ -165,7 +165,7 @@ consent.
 ### How do I update it?
 
 When a new version exists, a window tells you on startup: click **Update**. To check yourself, go to **Help > Check for
-updates**. Your projects and settings are kept.
+updates**. Your projects and settings are kept. [What's new](../CHANGELOG.md) lists the changes of each version.
 
 <a id="uninstalling"></a>
 

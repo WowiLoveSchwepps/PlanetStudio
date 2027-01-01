@@ -1,12 +1,12 @@
 # Publishes the website on GitHub Pages: https://wowiloveschwepps.github.io/PlanetStudio/
-# site/build.py puts it together from site/ and docs/, and stops here if a link is broken.
+# site/build.py puts it together from site/, docs/ and the changelogs, and stops here if a link is broken.
 # Needs Settings > Pages > Source: GitHub Actions.
 name: Website
 
 on:
   push:
     branches: [main]
-    paths: ["site/**", "docs/**", ".github/workflows/pages.yml"]
+    paths: ["site/**", "docs/**", "CHANGELOG*.md", ".github/workflows/pages.yml"]
   workflow_dispatch:
 
 permissions:
@@ -25,6 +25,8 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the dates of the versions come from the history
       - uses: actions/setup-python@v7
         with:
           python-version: "3.14"

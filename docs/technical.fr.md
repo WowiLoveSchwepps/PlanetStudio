@@ -1351,10 +1351,13 @@ reste vient de `docs/`, et `site/build.py` assemble le tout :
   son sommaire (et de leurs versions anglaises) ;
 - l'aide est faite à partir de `docs/help.fr.md` (et de `docs/help.md`), sur une seule page. Chaque question a son ancre,
   pour donner un lien direct vers une réponse, par exemple `/fr/aide/#avertissement` ;
-- le menu et le bas de page du guide et de l'aide sont ceux de l'accueil.
+- les nouveautés sont faites à partir de `CHANGELOG.fr.md` (et de `CHANGELOG.md`) : une partie par version
+  (`/fr/nouveautes/#0.13.0`), ses lignes rangées par sujet, le mot placé avant le premier deux-points. « Non publié »
+  reste caché, car le site est en ligne avant l'appli. La date d'une version est celle du commit qui a écrit son titre ;
+- le menu et le bas de page de ces pages sont ceux de l'accueil.
 
-Le workflow `.github/workflows/pages.yml` publie le site quand `site/` ou `docs/` change sur `main`. Il
-échoue si un lien est cassé, si une partie du guide manque à son sommaire, ou si les deux langues n'ont pas
+Le workflow `.github/workflows/pages.yml` publie le site quand `site/`, `docs/` ou un journal change
+sur `main`, avec tout l'historique du dépôt pour les dates. Il échoue si un lien est cassé, si une partie du guide manque à son sommaire, ou si les deux langues n'ont pas
 les mêmes parties. Le bouton de téléchargement donne toujours la dernière Release : il dépend du nom
 `PlanetStudio-windows-x64.zip`.
 
