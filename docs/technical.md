@@ -5,6 +5,7 @@
 - [Command-line tools](#command-line-tools)
 - [Architecture](#architecture)
 - [Decoded formats](#decoded-formats)
+- [Feature details](#feature-details)
 - [Publishing a version](#publishing-a-version)
 - [Website](#website)
 
@@ -1066,6 +1067,220 @@ crates/studio       the editor (eframe/egui + wgpu)
   matched on the dome: Esamir's snow gives more light than Amerish's forest. The
   `Sky_<continent>_colorkey_*.tga` files are color grading tables (16 slices of 16×16), not skies.
 
+
+## Feature details
+
+What the [guide](guide.md) leaves out: file names, methods, values and differences from the game. What concerns
+rendering and formats is above, in [Decoded formats](#decoded-formats).
+
+### Assets and characters
+
+- **Base objects**: nearly 3,400 of these actors are not referenced by any client file, so their name is unknown. It
+  is guessed from the files they reference (model, palette, textures), then checked against the index hash. The names
+  found are kept in `%APPDATA%/PlanetStudio/namelist_acteurs.txt`.
+- **Palette**: the actor's `.dma` palette gives the faction variants of a single model (red `TREquipmentTerminal.dds`
+  screen on a `_TR` terminal, color of a shield). Its material too, when it keeps the same vertex layout: the VS female
+  Heavy's mesh is shared, `Character` in the `.dme`, and the `…_Auraxium_Lod0.dma` palette is what makes it an Auraxium
+  armor (`AuraxiumCharacter`).
+- **Shields added by hand** (`ForceField*` materials: shields, IFF doors, warpgate dome): a hexagon grid that fades with
+  distance, no cast shadow.
+- **Fog sheet**: `Common_Props_Vol_Fog`, which no map places. It thickens where the ground lies more than a meter below
+  it, and fades where it touches the scenery.
+- **Teleporters**: the game only has particle effects (`TeleportTube_*.xml`), with no model.
+- **Full-face helmet**: `<CoveredSlots name="CustomizationHead"/>` in its `.adr` hides the head of the same character
+  (the TR infiltrator's hood, for example).
+- **NSO robots**: they are called "Common" in the files. Three merged pieces: the body `Armor_Common_Male_Skins_Base`,
+  the class armor `Armor_Common_Male_Skins_<class>_001` and the head `Helmet_Common_Male_All_Look001`.
+- **MAX**: the exosuit has its own skeleton. The body is `Armor_<faction>_Male_Max_Look001` (NSO:
+  `Armor_Common_Male_MAX_Base`, the Defector, with the armor `Armor_Common_Male_Skins_MAX_001`), topped with
+  `Helmet_<faction>_Male_Max_Look001` (NSO: `Helmet_Common_Male_All_MAX_001`). A
+  `Weapon_<faction>_MaxAntiInfantryLeft001` or `Right001` weapon is linked to the `L_WEAPON` and `R_WEAPON` bones.
+  Another MAX weapon (`Weapon_*_Max*`) can be linked to the Defector.
+- **Armor and Helmet lists**: `Look00x` armors, `Look001UpgradeNN` upgrades (Auraxium, Holographic, Gold, biome
+  variants), `Armor_<faction>_Skins_*` skins (PS_AVA, Arbiter, Havoc, Operative…), class helmets and `All` helmets, and
+  for the robots SecurityForce and Aurax armors and Bot, Operative… heads. `*_UI` interface models and female NSO
+  helmets (the robot only has a male body) are not offered, and MAX pieces only for the MAX class. The armor goes on top
+  of the class's base suit, which keeps its boots and gloves. The dance troupe keeps the default equipment.
+- **Game names**: they come from `ClientItemDefinitions.txt` and `Locale/en_us_data.dat`. A variant without its own name
+  takes the base armor's ("… (Lit)"); a model the game does not name keeps a name made from the file. The file name stays
+  in the tooltip, and the filters accept both.
+- **Skins section of the inspector**: it appears when the body is a base outfit (`Armor_<faction>_<sex>_<class>_Base`,
+  `…_StealthBase`, `Armor_Common_Male_Skins_Base`) or a MAX body. Only the first armor and the first helmet merged are
+  replaced: a soldier assembled by hand with two armors keeps the second one.
+- **Merging** (like Source's bonemerge): each bone with the same name takes the parent bone's deformation (world matrix ×
+  inverse bind), not its world matrix. About 290 pieces (`CommissarHat` caps, `Look005Upgrade*`…) come from a skeleton
+  with different bind orientations: they came out rotated by 90° in front of the face.
+- **Default camos**: Digital (TR), African Forest (NC), Forest Greyscale (VS). It takes a character material with a camo
+  slot and a relief map. The slot of the TR, VS and NSO infiltrators only contains `norm.dds` (a filler), and the mask of
+  their `_N` does not follow the outfit's pieces: the pattern fell there in randomly cut patches. The NC infiltrator has
+  its own (AfricanForest).
+- **Default decals**: PowerHouse (TR and NC), NS logo (NSO).
+
+### Pose and animation
+
+- **Standing on relief**: if the cursor aims at the bevelled edge or a rib of a prop, the character goes to the nearest
+  flat spot, up to 60 cm away. Vegetation does not carry anyone.
+- **Between two keys on the ground**, the root follows the relief step by step instead of the straight line, otherwise it
+  would go under a staircase. A wall, a railing, furniture or a slope that is too steep stops it.
+- **Feet on a slope**: leg IK, for display only. The pelvis lowers and the leg of the higher foot bends.
+- **Automatic walk**: cycles from `ThirdPerson.mrn`, at the pace of the distance covered, computed for display. The game's
+  saw-toothed cycles are left out. The character turns toward the destination just before leaving, or on the spot if it
+  came from somewhere else.
+- **Delayed arrival**: all the character's later keys shift by the same amount, those of bones, attached parts and shots
+  included.
+- **Frames per second**: keys, shots, range and marks move with the rate. With looping off, playback stops on the out
+  point; camera recording keeps the full range.
+- **Blending**: the mode and body part come from the clip's name (`_Additive`, `_PartialUpper`). The upper body starts at
+  SPINELOWER.
+- **FBX**: a *With Skin* export works too, the mesh is ignored. Of the file's two takes ("Take 001", empty, and
+  "mixamo.com"), the animated one is kept. The hips' motion is scaled to the soldier's legs. Recognized bones: Mixamo's
+  (`mixamorig:Hips`, `LeftArm`…) and Unreal's (`pelvis`, `spine_01`, `thigh_l`, `upperarm_r`, `index_01_l`…). If the
+  forearm or shin has another name (`upperarm_twist_01_r`, `RightUpLegTwist`), the parent of the hand or foot is used.
+- **Horse dance**: computed with inverse kinematics, feet and hands placed first. A bounce on every beat, alternating
+  steps, fists crossed as if on reins, the lasso above the head every 8 beats.
+
+### Shots, grenades and sounds
+
+- **A weapon's effects**: the client does not say which ones it uses, they are deduced from its name. Bullet speed and
+  spread are studio values; the muzzle light is stronger than the game's, which would not be visible.
+- **A weapon's sound**: no game table gives it. It is deduced from its family, empire and fire rate. An automatic weapon
+  plays the sound the game made for its fire rate, then its end of burst. Far away, the sound's distant version replaces
+  it. The echo is part of the game's sounds, not of the place, and a distant sound does not arrive late: it stays in step
+  with the image.
+- **Impact sounds**: the one the game gives to the material hit (metal, dirt, rock, snow, ice, wood, glass, flesh); VS
+  weapons have their own. Rockets and grenades explode with debris and echo, and switch to their distant version between
+  175 and 250 m. For a shotgun, one pellet in three is heard.
+- **Material beyond the loaded radius**: unknown, it is then the map's most common one. A shot keeps the material saved
+  with it.
+- **Grenades**: the gesture, effects, sounds, fuse and highest throwing speed are the game's, the bounces are studio values
+  (snow, sand and grass give back less momentum). The effect is deduced from the model's name. The work view shows a circle
+  per bounce and a sphere where it goes off.
+- **Impacts**: the game gives one material per object, and one per square meter of terrain. Rendering follows its
+  `ProjDecal` shader: projection in a box, color and relief from the `DecalSheet` atlas, fading at the box edges, with
+  distance and at grazing angles. Frame and rotation are random, as in the game. No map contains any: the game only adds
+  them in combat.
+- **Footsteps**: read from the motion of the feet. Running from 2.5 m/s, landing when both feet come down together; on the
+  spot, a run may therefore sound like a walk. MAX units have footsteps per empire.
+- **Objects with no material**: the game gives none to some of them (cargo containers, catwalks of modular walls).
+  Following its table, a bullet leaves a metal hole there, but a footstep sounds like dirt.
+
+### Cameras and export
+
+- **Preset camera**: the keys are close enough for the spline to stay on the circle and follow the speed curve. The preview
+  writes nothing: exports always use the real camera, and driving it by hand pauses the preview until the next setting
+  (except an onboard camera, which is set in the preview).
+- **Speed curves**: one `.pscurve` file each, in `Documents/PlanetStudio/curves`. An imported curve with the same name as
+  another one gets a number and does not replace it.
+- **Photos in tiles**: the whole image is first rendered small. Ambient occlusion reads there what lies outside the tile,
+  otherwise a tile's edge would get brighter near a character.
+- **"Game (live)" look**: the game's tone mapping and vignette, its color grading table by hour (the sky's `<Post>`), and
+  +0.8 EV, matched on captures of Indar from the live server (desert, canyons, savanna at sunset). Contrast, saturation and
+  tint stay neutral. The desert sand is not clipped there, whereas the neutral studio burns it.
+- **Lens**: one grain per pixel of the exported image, new on every frame. The background blur is a % of the image height.
+- **Encoders**: in Rust, without ffmpeg, H.264 with OpenH264 (built from its sources, High profile), AV1 with rav1e, and MP4
+  muxing written by hand. ffmpeg can be used instead, with the graphics card's encoders, if the user chooses to download it;
+  it is never installed silently. HEVC always goes through it (NVENC, AMF, Quick Sync or x265).
+- **2-pass VBR**: the frames wait in a temporary file next to the video, deleted at the end. The first pass measures the
+  complexity of each second, the second one distributes the bitrate. A stopped export still goes through both, unless you
+  click "Abandon". Closing PlanetStudio abandons it too.
+- **Frame rates**: 10, 12, 15, 23.976, 24, 25, 29.97, 30, 50, 59.94, 60, 119.88 and 120 frames per second. The animation is
+  resampled.
+- **Sound**: a 192 kbit/s stereo AAC track, encoded by Windows, or by ffmpeg when it encodes the video. Without Windows'
+  encoder ("N" editions), the sound goes to a `.wav` alongside. If nothing is heard in the range, the video has no audio
+  track.
+
+### Rendering and light
+
+- **Texture maps**: color `_C`, relief `_N` (seams, plates, rivets) and `_S` (metal, gloss, reflection occlusion). The B
+  channel of `_S` gives the glowing areas, with the color of `_C` alone, no camo and no repeated detail. An LED painted dark
+  and saturated (VS turquoise, TR red, NC yellow) is brought back toward full intensity, then pushed beyond the bloom
+  threshold (×4). Occlusion does not darken these lights. On the scenery, the glow follows the game's rule and keeps the
+  painted color.
+- **In capture mode**: `--no-relief` and `--no-emissive` turn relief and lights off, `--emissive 1.5` sets their intensity.
+- **Auraxium**: `Look001Upgrade02_Auraxium` armors, `Weapon_*_Auraxium` weapons and `*_Attachment_LitTrim*_Auraxium` vehicle
+  trims (Prowler, Sunderer, Galaxy, quad…).
+- **Graphics quality**: shadows at 1024 (sharp edges), 2048 or 4096, and 4096 with softer edges on ultra; ground detail
+  visible from 60 to 350 m; particles from ×0.5 to ×1.5. Where one texel covers several pixels, bicubic filtering is a
+  Catmull-Rom. In a supersampled image, finer textures are read, up to one mip level. On low flora, foliage has its original
+  sharp cutout.
+- **Presets**: "Preview" has the view at 75%, medium shadows, 1/2 textures, medium terrain and particles, with no occlusion or
+  screen reflections (the game's "SSLR"). "Final render" has ultra shadows and terrain.
+- **Animated sun**: the azimuth turns the shortest way. After the last key is deleted, the sun stays where that key put it.
+- **Indar's panoramas**: there is no `indar_ambient_c.dds`. They are named `indar_canyons_c.dds` (the one cited by the
+  `<Probe>` of `sky_Indar.xml`) and `indar_highlands_c.dds` (highlands, savanna trees). Intensity also works in Studio mode, on
+  the dome and the fill light.
+
+### Scenery
+
+- **Radius and horizon**: from 30 m to 6 km. The terrain has one point every 2 m and 25 cm per texture pixel within the radius,
+  one point every 8 m beyond, up to 2.5 km or the radius + 1 km. Without terrain, the ground height is estimated from the
+  objects placed near the place.
+- **Ground detail**: up to about 240 m (adjustable), the blend of the `Terrain5LayerLod` shader: color, relief and specular of
+  each ecosystem, bounded by the settings of the `.zone`. It is projected onto the plane the slope faces most (top or side),
+  with a fade only near edges. Between two ecosystems, the blend height makes pebbles and tufts break through before the
+  hollows. The game's tint (a color per vertex) is recovered to within 2 m; beyond the detail, the specular is an average.
+  Without `.cnk0`, there is only one ground detail and one rock detail per 128 m quarter, faded over 16 m with its neighbors.
+- **Ground flora**: placed up to 60 m around the work view and the shot camera, and placed again when one of them moves 20 m
+  away.
+- **Drawing**: with instancing, one matrix per object and one draw call per model. Soft shadows go on up to 1.5 km beyond the
+  precise area. The objects' levels of detail are not read: always the base model.
+- **Water** (`Water2013`): opaque at 25 m deep, it fades out over the last centimeters at the shore. Swamps (`SwampWater`):
+  algae from `Hossin_Props_Water_Algae_OC.dds`, foam from `water_foam_algae_C.dds`. The rivers of the recent maps keep the old
+  rendering.
+- **Sky**: the sun's disc stays where the shadows are, even with a sun set by hand or animated. If the sun is animated, changing
+  the hour sets a key. The halo of the low sun comes from `<Lens><Haze SunStr>` (Amerish, Esamir, Nexus). Ambient light from the
+  sky counts the dome, the continent's distant relief and the haze; projects saved before this setting keep their ambiance.
+- **Haze**: denser near the ground, it takes the sky's color in the viewing direction and the sunlight it scatters. In the
+  distance, the scenery fades into it before the edge of the loaded terrain. Sun rays are the game's "Fog Shadows" setting;
+  without fog, the air alone makes the beams.
+- **Personal Indar look**: the settings made in PlanetSideLocal. It and "As in the game" also set the exposure and temperature of
+  the post-processing.
+- **Lamps**: the 128 closest among those lighting the view, without shadows (10 m median range). Those at the limit fade in and
+  out. With the map's sky, their strength follows the hour.
+- **Wind**: each vertex's weight comes from its color (zero at the base, up to 0.4 in the crowns), or from its height for grass.
+  The rhythm comes from `<Wind><Sway>`, in the map's sky: gusts every 90 m at 14 m/s on Indar, Amerish and Hossin, wider and
+  faster on Esamir. The motion is a drifting 3D noise, as in the game's shaders. Shadows follow.
+- **Red beacons** of antennas and towers (`Lights_CommunicationEquip_*_red.xml`, `Lights_OutpostTower_red.xml`): lit for half a
+  second every second and a half, they grow with distance to stay visible up to 800 m. When the scenery effects are shown, the
+  original lights replace them.
+- **Scenery effects**: read from the game's `.fxd` and `.xml`. At most 256 copies of each effect, the closest to the camera.
+  Those the game spawns at random around the player (sand, snow, leaves) have the same density, but their positions only depend
+  on time and the camera, so that two exports are identical. Their spotlights have no shadows, and the Auraxmas effect is not
+  played. Checked for a new scenery, they stay unchecked in older projects.
+- **Glowing materials**: holographic screens (`BumpRigidHologram*`), bulbs (`SimpleEmissive`) and the grid of the Biolab tanks
+  (`GlowBlend*`) add their light, and black is transparent there. The `Glow` panels of warpgates and Esamir's corrupted trees are
+  opaque and dark. All of them follow the intensity of the emissive areas.
+- **Scenery shields**: `ForceField` domes, `ForceField_planar` doors tinted in the faction's color, and `AdditiveGlow` for the VR
+  shooting range and Esamir's antennas.
+- **Ambient particles**: the game's textures (`leaves_strip_02.dds`, `Sand.dds`, `leaves_desert.dds`, `snow_strip.dds`,
+  `smoke_mist.dds`, `Bugs_Butterflies_strip.dds`). Their layers are described in `particles.rs`, with the orders of magnitude of
+  the game's `.xml` (`Leaves_green_HossinTreeBig_30m_loop`, `Sand_GroundCover`, `Leaves_Desert_Blowing`, `Snow_Blowing_01`,
+  `Nexus_Snow_Standard_01`, `Bugs_Butterflies_01`), without reading them. They receive the scenery's shadows and the haze.
+- `flcli audit` lists, map by map, the scenery's effects and materials, and what cannot be displayed.
+
+### Files and settings
+
+- **Project**: a `.psproj` (JSON) in `Documents/PlanetStudio`. Without a name, autosave writes `sans_titre_N.psproj`.
+- **Configuration**: the game folder, language, keys, flight camera and graphics quality are in
+  `%APPDATA%/PlanetStudio/config.json`.
+- **Name index**: about 158,000 names for 170,000 files, built once and kept in the `namelist*.txt` files of
+  `%APPDATA%/PlanetStudio`.
+- **Movement keys**: read by their position on the keyboard (`W` `A` `S` `D` on QWERTY are `Z` `Q` `S` `D` on AZERTY). A key already
+  used is removed from the other action.
+- **Update**: the archive is downloaded, its SHA-256 checksum verified, and the executable replaced on restart. A version built from
+  source never updates itself.
+
+### What is still missing
+
+- `Helmet_NC_Male_All_Look013` is listed, but its mesh (`_LOD0.dme`) is not in the archives. The Auraxium rocket launcher
+  (`Weapon_Common_RocketLauncher001_Auraxium`, `Model_RigidSkinned_2Overlay` material with an `Auraxium_4.dds` table) keeps the look
+  of an ordinary model.
+- The characters' repeated detail relief (`Shared_Characters_*`, chosen by `_DS`).
+- The ambiance panorama as a background: it is only 256×128 pixels, too blurry for a backdrop. The grid keeps its color at night, and
+  the ground shadow assumes flat ground at y = 0.
+- The scale, position and rotation of a decal.
+- The sounds of vehicles, ambience, rockets in flight and MAX servos.
+- Vehicles made of several `.adr` (chassis, turret…) do not assemble themselves.
 
 ## Publishing a version
 
